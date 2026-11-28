@@ -21,7 +21,7 @@ const state = {
   mainYear: null,
   calendarYearKey: '',
   yearSnapshots: new Map(),
-  calendarOverview: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), shown: new Set(), emptyList: null},
+  calendarOverview: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), shown: new Set()},
   dayState: new Map(),
   coverage: {
     supported: false, bands: [], yearDays: new Map(), month: null, dayData: null,
@@ -941,7 +941,10 @@ function renderCalendar(waiting = false) {
   if (!waiting) renderProductCoverageViz();
 }
 
-function createCalendarProductHeading(product, interactive) {
+function createCalendarPanel(product, interactive = false) {
+  const section = document.createElement('section');
+  section.className = 'satellite-year-calendar';
+  section.dataset.product = product.id;
   const title = document.createElement(interactive ? 'button' : 'div');
   title.className = 'year-product-heading';
   if (interactive) {
@@ -949,14 +952,6 @@ function createCalendarProductHeading(product, interactive) {
     title.addEventListener('click', () => selectCalendarProduct(product));
   }
   title.title = title.textContent = calendarProductLabel(product);
-  return title;
-}
-
-function createCalendarPanel(product, interactive = false) {
-  const section = document.createElement('section');
-  section.className = 'satellite-year-calendar';
-  section.dataset.product = product.id;
-  const title = createCalendarProductHeading(product, interactive);
   const frame = document.createElement('div');
   frame.className = 'year-calendar';
   const axis = document.createElement('div');
@@ -1086,13 +1081,13 @@ function loadCalendarOverview(refresh = false) {
 function resetOverviewFrames(key) {
   const overview = state.calendarOverview;
   overview.shown.clear();
-  overview.emptyList = null;
   overview.observer?.disconnect();
   overview.observer = null;
   overview.defer = null;
   showYearSkeleton(gridEl);
   gridEl.dataset.overviewKey = key;
-  $('#year-product-heading').textContent = '';
+  const heading = $('#year-product-heading');
+  heading.title = heading.textContent = '';
   $('#satellite-year-calendars').replaceChildren();
   if (typeof IntersectionObserver === 'undefined') return;
   const panels = new WeakMap();
@@ -1164,20 +1159,8 @@ function renderOverviewGrid(grid, year, spans, product) {
 function finishCalendarOverview() {
   finishYearFrame(gridEl);
   const overview = state.calendarOverview;
-  if (!overview.emptyList && overview.shown.size < overview.products.size) {
-    const list = document.createElement('div');
-    list.className = 'calendar-empty-products';
-    for (const product of overview.products.values()) {
-      if (overview.shown.has(product.id)) continue;
-      const title = createCalendarProductHeading(product, true);
-      title.classList.add('calendar-empty-product');
-      title.textContent += ' · 暂无日历记录';
-      list.append(title);
-    }
-    $('#satellite-year-calendars').append(list);
-    overview.emptyList = list;
-  }
-  $('#coverage-status').textContent = overview.products.size ? '' : '当前筛选暂无产品';
+  const emptyMessage = overview.products.size ? '所选年份暂无日历记录' : '当前筛选暂无产品';
+  $('#coverage-status').textContent = overview.shown.size ? '' : emptyMessage;
 }
 
 function renderYearGrid(grid, days, year, open, coverage = false) {

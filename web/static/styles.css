@@ -239,8 +239,6 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .calendar-overview-grid>.c{z-index:0;animation:none}
 .calendar-overview-grid>.c.indexing{outline:1px dashed var(--muted);outline-offset:-1px}
 .calendar-overview-grid>.c:focus-visible{outline:2px solid var(--info-fg);outline-offset:1px}
-.calendar-empty-products{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:0 12px;padding-top:8px;margin-top:8px;border-top:1px solid var(--line)}
-.calendar-empty-products>.calendar-empty-product{color:var(--muted);font-weight:400}
 .year-grid>.c:focus-visible{outline:2px solid #0969da;outline-offset:1px}
 .calendar-retry{margin-inline-start:6px;padding:3px 8px}
 @media(prefers-reduced-motion:no-preference){
