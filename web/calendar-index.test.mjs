@@ -468,19 +468,28 @@ test('year snapshots paint progressively and an unchanged revision resumes witho
   assert.equal(grid.querySelector('[data-day="2025-01-01"]'), first);
 });
 
-test('all products show recorded statuses and skip products without dated records', async () => {
+test('all products show recorded statuses in the appropriate year grid and skip products without dated records', async () => {
   const h = harness(); family(h);
   h.run(`state.sources = ['goes16','goes18','goes19'].map(id=>({id}));
+    state.collections.push({id:'goes18:GLM-L2-LCFA',source_id:'goes18',satellite:'GOES-18',
+      instrument:'GLM',level:'L2',product:'GLM-L2-LCFA',metadata:{}});
     sourceEl.value='goes';state.selected=null;
     rebuildFilters('source',false,{product:ALL_PRODUCTS});`);
   assert.ok(h.element('#product').options.some(option => option.value === 'goes16:ABI-L1b-RadF'));
-  const rows = [{product:'goes18:ABI-L1b-RadF',spans:[[3,5,1], [5,6,10], [6,7,6], [7,8,25]]},
-    {product:'missing-catalog',spans:[[0,1,0]]},{product:'goes19:ABI-L1b-RadF',spans:[[59,60,5]]},{done:true}];
+  const goes19 = {product:'goes19:ABI-L1b-RadF',spans:[[59,60,5]]};
+  const rows = [
+    {product:'goes18:ABI-L1b-RadF',spans:[[3,5,1], [5,6,10], [6,7,6], [7,8,25]]},
+    {product:'missing-catalog',spans:[[0,1,0]]}, goes19,
+    {product:'goes18:GLM-L2-LCFA',spans:[[0,1,10]]}, {done:true},
+  ];
   h.context.fetch = async (url, options) => {
     h.requests.push({url,...options});
     return {ok:true,json:async () => rows};
   };
-  await h.context.loadYear(true);
+  const overview = h.context.loadYear(true);
+  const frame = h.element('#year-calendar');
+  assert.equal(frame.hidden, true);
+  await overview;
   assert.equal(h.requests.length, 1);
   assert.match(h.requests[0].url, /^\/api\/calendar\/overview\?/);
   const main = h.element('#year-grid');
@@ -488,13 +497,25 @@ test('all products show recorded statuses and skip products without dated record
   assert.equal(main.children[0].dataset.day, '2025-01-04');
   assert.equal(main.children[0].className, 'c complete');
   assert.deepEqual(main.children.slice(2).map(child => child.className), ['c downloading', 'c processing', 'c unknown indexing']);
-  assert.equal(h.element('#satellite-year-calendars').children.length, 1);
+  assert.equal(frame.hidden, false);
+  assert.equal(frame.classList.contains('year-calendar-compact'), false);
+  const panels = h.element('#satellite-year-calendars').children;
+  assert.equal(panels.length, 2);
+  assert.equal(panels[0].children[1].classList.contains('year-calendar-compact'), false);
+  assert.equal(panels[1].children[1].classList.contains('year-calendar-compact'), true);
   assert.equal(h.element('#coverage-status').textContent, '');
+  h.run(`instrumentEl.value='GLM';`);
+  await h.context.loadYear(true);
+  assert.equal(frame.classList.contains('year-calendar-compact'), true);
+  assert.equal(main.children[0].className, 'c downloading');
+  assert.equal(h.element('#calendar-months').children[1].style.gridColumn, '5');
+  h.run(`instrumentEl.value='';`);
   h.run(`satelliteEl.value='GOES-16';`);
   await h.context.loadYear(true);
   assert.equal(h.requests.length, 1);
   assert.equal(main.children.length, 0);
   assert.equal(h.element('#satellite-year-calendars').children.length, 0);
+  assert.equal(frame.hidden, true);
   assert.equal(h.element('#coverage-status').textContent, '所选年份暂无日历记录');
   h.run(`satelliteEl.value='GOES-19';`);
   await h.context.loadYear(true);
@@ -505,7 +526,7 @@ test('all products show recorded statuses and skip products without dated record
   assert.equal(h.element('#satellite-year-calendars').children.length, 0);
   assert.equal(h.element('#coverage-status').textContent, '');
   h.run(`state.calendarOverview.cache.get('goes|2025').loadedAt -= 31_000;`);
-  rows[2].spans = [[59,60,10]];
+  goes19.spans = [[59,60,10]];
   await h.context.loadYear(true);
   assert.equal(h.requests.length, 2);
   assert.equal(main.children[0].className, 'c downloading');

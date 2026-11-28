@@ -10,6 +10,8 @@ const yearEl = $('#year');
 const monthEl = $('#month');
 const timezoneEl = $('#timezone');
 const gridEl = $('#year-grid');
+const yearFrameEl = $('#year-calendar');
+const yearMonthsEl = $('#calendar-months');
 const tipEl = $('#tip');
 const detailEl = $('#day-detail');
 const state = {
@@ -654,6 +656,7 @@ function updateSelectedProduct({year} = {}) {
     $('#coverage-status').textContent = '';
     $('#year-product-heading').textContent = '';
     $('#satellite-year-calendars').replaceChildren();
+    yearFrameEl.hidden = state.calendarHydrated;
     showYearSkeleton(gridEl);
     if (state.calendarHydrated) finishYearFrame(gridEl);
     return;
@@ -914,25 +917,46 @@ function fitYearCalendar() {
   layout.style.setProperty('--gap', (cell / 4).toFixed(4) + 'px');
 }
 
+function configureYearFrame(frame, months, year, banded) {
+  frame.hidden = false;
+  frame.classList.toggle('year-calendar-compact', !banded);
+  if (banded || months.dataset.year === String(year)) return;
+
+  const start = Date.UTC(year, 0, 1);
+  const firstWeekday = new Date(start).getUTCDay();
+  const labels = document.createDocumentFragment();
+  for (let month = 0; month < 12; month++) {
+    const days = (Date.UTC(year, month, 1) - start) / 86400000;
+    const label = document.createElement('span');
+    label.style.gridColumn = String(Math.floor((firstWeekday + days) / 7) + 1);
+    label.textContent = `${month + 1}月`;
+    labels.append(label);
+  }
+  months.replaceChildren(labels);
+  months.dataset.year = String(year);
+}
+
 function renderCalendar(waiting = false) {
   const products = selectedCalendarProducts();
   const multiple = products.length > 1;
+  const year = Number(yearEl.value || defaultYear());
   const heading = $('#year-product-heading');
   heading.textContent = multiple ? calendarProductLabel(state.selected) : '';
   const calendars = $('#satellite-year-calendars');
   calendars.replaceChildren();
   fitYearCalendar();
+  const banded = state.coverage.supported || bandCoverageSupported(state.selected);
+  configureYearFrame(yearFrameEl, yearMonthsEl, year, banded);
   if (waiting) showYearSkeleton(gridEl);
   if (state.coverage.supported) {
     if (!waiting) renderCoverageYear();
     return;
   }
-  const year = Number(yearEl.value || defaultYear());
   gridEl.classList.remove('coverage-year');
   if (!waiting) renderYearGrid(gridEl, state.dayState, year, day => queryCalendarDay(state.selected, day));
   for (const product of products.slice(1)) {
     const entry = state.satelliteYears.get(product.id);
-    const {section, title, grid} = createCalendarPanel(product);
+    const {section, title, grid} = createCalendarPanel(product, year);
     if (waiting) showYearSkeleton(grid);
     else renderYearGrid(grid, entry?.days || new Map(), year, day => queryCalendarDay(product, day));
     if (entry) Object.assign(entry, {grid, heading: title});
@@ -941,7 +965,7 @@ function renderCalendar(waiting = false) {
   if (!waiting) renderProductCoverageViz();
 }
 
-function createCalendarPanel(product, interactive = false) {
+function createCalendarPanel(product, year, interactive = false) {
   const section = document.createElement('section');
   section.className = 'satellite-year-calendar';
   section.dataset.product = product.id;
@@ -954,21 +978,32 @@ function createCalendarPanel(product, interactive = false) {
   title.title = title.textContent = calendarProductLabel(product);
   const frame = document.createElement('div');
   frame.className = 'year-calendar';
-  const axis = document.createElement('div');
-  axis.className = 'calendar-axis';
-  axis.setAttribute('aria-hidden', 'true');
-  for (const text of ['日', '一', '二', '三', '四', '五', '六']) {
-    const label = document.createElement('span');
-    label.textContent = text;
-    axis.append(label);
-  }
+  const banded = bandCoverageSupported(product);
   const wrap = document.createElement('div');
   wrap.className = 'calendar-wrap';
+  let months;
+  if (banded) {
+    const axis = document.createElement('div');
+    axis.className = 'calendar-axis';
+    axis.setAttribute('aria-hidden', 'true');
+    for (const text of ['日', '一', '二', '三', '四', '五', '六']) {
+      const label = document.createElement('span');
+      label.textContent = text;
+      axis.append(label);
+    }
+    frame.append(axis);
+  } else {
+    months = document.createElement('div');
+    months.className = 'calendar-months';
+    months.setAttribute('aria-hidden', 'true');
+    wrap.append(months);
+  }
   const grid = document.createElement('div');
   grid.className = 'year-grid';
   grid.setAttribute('aria-label', title.textContent + ' 年度数据日历');
   wrap.append(grid);
-  frame.append(axis, wrap);
+  frame.append(wrap);
+  configureYearFrame(frame, months, year, banded);
   section.append(title, frame);
   return {section, title, grid};
 }
@@ -1029,7 +1064,7 @@ function loadCalendarOverview(refresh = false) {
   if (refresh || filter !== overview.filter || key !== gridEl.dataset.overviewKey) {
     overview.filter = filter;
     overview.products = new Map(candidates.map(item => [item.id, item]));
-    resetOverviewFrames(key);
+    resetOverviewFrames(key, year);
     renderOverviewBatch(snapshot?.rows || overview.rows, year);
   }
   if (snapshot || !candidates.length) {
@@ -1045,7 +1080,7 @@ function loadCalendarOverview(refresh = false) {
   overview.request = request;
   if (overview.rows.length) {
     overview.rows = [];
-    resetOverviewFrames(key);
+    resetOverviewFrames(key, year);
   }
   $('#coverage-status').textContent = '读取产品年历…';
   request.promise = (async () => {
@@ -1078,12 +1113,17 @@ function loadCalendarOverview(refresh = false) {
   return request.promise;
 }
 
-function resetOverviewFrames(key) {
+function resetOverviewFrames(key, year) {
   const overview = state.calendarOverview;
   overview.shown.clear();
   overview.observer?.disconnect();
   overview.observer = null;
   overview.defer = null;
+  const products = [...overview.products.values()];
+  const banded = bandCoverageSupported(products[0]);
+  configureYearFrame(yearFrameEl, yearMonthsEl, year, banded);
+  // Mixed families have no known first layout until a product has dated records.
+  yearFrameEl.hidden = products.some(product => bandCoverageSupported(product) !== banded);
   showYearSkeleton(gridEl);
   gridEl.dataset.overviewKey = key;
   const heading = $('#year-product-heading');
@@ -1114,12 +1154,13 @@ function renderOverviewBatch(rows, year) {
     const first = overview.shown.size === 0;
     overview.shown.add(product.id);
     if (first) {
+      configureYearFrame(yearFrameEl, yearMonthsEl, year, bandCoverageSupported(product));
       const heading = $('#year-product-heading');
       heading.title = heading.textContent = calendarProductLabel(product);
       renderOverviewGrid(gridEl, year, row.spans, product);
       continue;
     }
-    const {section, title, grid} = createCalendarPanel(product, true);
+    const {section, title, grid} = createCalendarPanel(product, year, true);
     showYearSkeleton(grid);
     fragment.append(section);
     const paint = () => {
@@ -1159,6 +1200,7 @@ function renderOverviewGrid(grid, year, spans, product) {
 function finishCalendarOverview() {
   finishYearFrame(gridEl);
   const overview = state.calendarOverview;
+  yearFrameEl.hidden = !overview.shown.size;
   const emptyMessage = overview.products.size ? '所选年份暂无日历记录' : '当前筛选暂无产品';
   $('#coverage-status').textContent = overview.shown.size ? '' : emptyMessage;
 }
@@ -1524,7 +1566,9 @@ function loadCoverageYear() {
 }
 
 function renderCoverageYear() {
-  renderYearGrid(gridEl, state.dayState, Number(yearEl.value || defaultYear()), queryDay, true);
+  const year = Number(yearEl.value || defaultYear());
+  configureYearFrame(yearFrameEl, yearMonthsEl, year, true);
+  renderYearGrid(gridEl, state.dayState, year, queryDay, true);
   fitYearCalendar();
   renderProductCoverageViz();
 }
@@ -2403,7 +2447,7 @@ async function loadSources(hydrateCalendar = ($('#calendar-view')?.classList?.co
     return;
   }
 
-  const request = beginCatalogLoad();
+  const request = beginCatalogLoad(preferred);
   const products = [];
   let family, done = false;
   try {
@@ -2431,7 +2475,7 @@ async function loadSources(hydrateCalendar = ($('#calendar-view')?.classList?.co
   }
 }
 
-function beginCatalogLoad() {
+function beginCatalogLoad(family) {
   state.catalogRequest?.abort();
   const request = new AbortController();
   state.catalogRequest = request;
@@ -2442,6 +2486,11 @@ function beginCatalogLoad() {
   resetCalendarYear();
   $('#year-product-heading').textContent = '';
   $('#satellite-year-calendars').replaceChildren();
+  const saved = readFamilyFilters(family);
+  const [source_id, product] = String(saved.product || '').split(':', 2);
+  const banded = source_id && product ? bandCoverageSupported({source_id, product}) : family === 'goes' || family === 'himawari';
+  configureYearFrame(yearFrameEl, yearMonthsEl, Number(yearEl.value || defaultYear()), banded);
+  yearFrameEl.hidden = saved.product === ALL_PRODUCTS && banded;
   showYearSkeleton(gridEl);
   $('#year-layout').classList.remove('hidden');
   setCatalogLoading(true);
@@ -2454,7 +2503,7 @@ function beginCatalogLoad() {
 
 async function loadCatalog() {
   const family = sourceEl.value;
-  const request = beginCatalogLoad();
+  const request = beginCatalogLoad(family);
   try {
     if (familyCatalogCache.has(family)) {
       applyCatalog(null, family);
