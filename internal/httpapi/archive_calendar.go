@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -81,6 +82,14 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 }
 
 func (s *Server) archiveCalendar(w http.ResponseWriter, r *http.Request) {
+	s.serveCalendarProducts(w, r, s.store.VisitArchiveCalendar)
+}
+
+func (s *Server) calendarOverview(w http.ResponseWriter, r *http.Request) {
+	s.serveCalendarProducts(w, r, s.store.VisitCalendarOverview)
+}
+
+func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, read func(context.Context, []string, int, func(state.CalendarProductSpans) error) error) {
 	started := time.Now()
 	query := r.URL.Query()
 	year, err := strconv.Atoi(query.Get("year"))
@@ -94,8 +103,8 @@ func (s *Server) archiveCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if query.Get("stream") != "1" {
-		result := []state.ArchiveCalendarProduct{}
-		err := s.store.VisitArchiveCalendar(r.Context(), sources, year, func(row state.ArchiveCalendarProduct) error {
+		result := []state.CalendarProductSpans{}
+		err := read(r.Context(), sources, year, func(row state.CalendarProductSpans) error {
 			result = append(result, row)
 			return nil
 		})
@@ -107,7 +116,7 @@ func (s *Server) archiveCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stream := &ndjsonWriter{w: w}
-	visit := func(row state.ArchiveCalendarProduct) error {
+	visit := func(row state.CalendarProductSpans) error {
 		if !stream.started {
 			w.Header().Set("Server-Timing", fmt.Sprintf("calendar;dur=%.1f", float64(time.Since(started))/float64(time.Millisecond)))
 		}
@@ -121,11 +130,11 @@ func (s *Server) archiveCalendar(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	if err := s.store.VisitArchiveCalendar(r.Context(), sources, year, visit); err != nil {
+	if err := read(r.Context(), sources, year, visit); err != nil {
 		if !stream.started {
 			writeError(w, http.StatusInternalServerError, err)
 		} else if r.Context().Err() == nil {
-			stream.failure("archive calendar stream interrupted")
+			stream.failure("calendar stream interrupted")
 		}
 		return
 	}

@@ -155,6 +155,7 @@ main.calendar-wide{width:100%}
 .c.partial{background:var(--orange)}
 .c.missing{background:#fff}
 .c.processing{background:repeating-linear-gradient(135deg,var(--yellow) 0 4px,#fff4b8 4px 7px);animation:pulse 1.5s ease-in-out infinite}
+.c.downloading{background:repeating-linear-gradient(45deg,var(--yellow) 0 4px,#fff4b8 4px 7px)}
 .c.indexing{animation:index-breath 1.9s ease-in-out infinite}
 .c.official_missing{background:repeating-linear-gradient(135deg,#b7bec7 0 3px,#f6f8fa 3px 6px)}
 .c.error{background:var(--red)}
@@ -231,11 +232,15 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .calendar-wrap{overflow-x:auto;padding:3px 0 7px}
 .year-grid{position:relative;display:grid;grid-auto-flow:column;grid-template:repeat(7,var(--cell))/repeat(var(--year-columns),minmax(0,1fr));gap:var(--gap);width:max(100%,calc(var(--year-units) * 12px));height:var(--year-height)}
 .year-grid>.c{width:100%;height:100%}
-.placeholder-grid::before,.archive-grid::before{content:"";position:absolute;inset:0;pointer-events:none;background:var(--soft)}
+.placeholder-grid::before,.calendar-overview-grid::before{content:"";position:absolute;inset:0;pointer-events:none;background:var(--soft)}
 @supports(mask-composite:intersect){
-  .placeholder-grid::before,.archive-grid::before{mask-image:repeating-linear-gradient(90deg,#000 0 var(--cell),transparent var(--cell) calc(var(--cell) + var(--gap))),repeating-linear-gradient(#000 0 var(--cell),transparent var(--cell) calc(var(--cell) + var(--gap)));mask-composite:intersect}
+  .placeholder-grid::before,.calendar-overview-grid::before{mask-image:repeating-linear-gradient(90deg,#000 0 var(--cell),transparent var(--cell) calc(var(--cell) + var(--gap))),repeating-linear-gradient(#000 0 var(--cell),transparent var(--cell) calc(var(--cell) + var(--gap)));mask-composite:intersect}
 }
-.archive-grid>.c{z-index:0}
+.calendar-overview-grid>.c{z-index:0;animation:none}
+.calendar-overview-grid>.c.indexing{outline:1px dashed var(--muted);outline-offset:-1px}
+.calendar-overview-grid>.c:focus-visible{outline:2px solid var(--info-fg);outline-offset:1px}
+.calendar-empty-products{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:0 12px;padding-top:8px;margin-top:8px;border-top:1px solid var(--line)}
+.calendar-empty-products>.calendar-empty-product{color:var(--muted);font-weight:400}
 .year-grid>.c:focus-visible{outline:2px solid #0969da;outline-offset:1px}
 .calendar-retry{margin-inline-start:6px;padding:3px 8px}
 @media(prefers-reduced-motion:no-preference){

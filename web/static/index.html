@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=38">
+  <link rel="stylesheet" href="/styles.css?v=39">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -60,6 +60,7 @@
             <span class="legend-item"><i class="c partial"></i>部分</span>
             <span class="legend-item"><i class="c missing"></i>无数据</span>
             <span class="legend-item"><i class="c processing"></i>处理中</span>
+            <span class="legend-item"><i class="c downloading"></i>下载中</span>
             <span class="legend-item"><i class="c official_missing"></i>官方缺</span>
             <span class="legend-item"><i class="c unknown"></i>待索引</span>
             <button type="button" class="icon-button guide-trigger" popovertarget="calendar-legend-guide" aria-label="完整图例说明" title="完整图例说明"><svg class="icon" aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
@@ -72,7 +73,8 @@
                 <span><i class="c hourly_complete_official_gap"></i>整点·官方缺次：整点完整但官方序列存在缺次</span>
                 <span><i class="c partial"></i>部分覆盖：已有部分有效文件或仅部分波段</span>
                 <span><i class="c missing"></i>整日无数据：官方有发布但本地暂无文件</span>
-                <span><i class="c processing"></i>处理中：存在下载或索引任务</span>
+                <span><i class="c processing"></i>处理中：文件处理中或下载请求待完成</span>
+                <span><i class="c downloading"></i>下载中：该日有处于传输阶段的下载任务</span>
                 <span><i class="c official_missing"></i>官方缺：上游官方未发布有效数据</span>
                 <span><i class="c error"></i>错误：校验或索引异常</span>
                 <span><i class="c unknown"></i>待索引：尚未索引官方目录</span>
@@ -459,6 +461,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=54"></script>
+  <script type="module" src="/app.js?v=55"></script>
 </body>
 </html>

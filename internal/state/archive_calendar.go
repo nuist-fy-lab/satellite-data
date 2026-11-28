@@ -7,18 +7,28 @@ import (
 	"time"
 )
 
-type ArchiveCalendarProduct struct {
+type CalendarProductSpans struct {
 	Product string `json:"product"`
-	// Each span is [first UTC day of year, exclusive end, status]. Ordinals
-	// start at zero. Statuses are partial (0), complete (1), complete with
-	// official gaps (2), hourly complete (3), hourly with gaps (4).
+	// Each span is [first UTC day of year, exclusive end, status code].
+	// Ordinals start at zero. See calendarStatusCodes for the wire encoding.
 	Spans [][3]int `json:"spans"`
+}
+
+func (row *CalendarProductSpans) addDay(ordinal, code int) {
+	if count := len(row.Spans); count > 0 {
+		last := &row.Spans[count-1]
+		if last[1] == ordinal && last[2] == code {
+			last[1]++
+			return
+		}
+	}
+	row.Spans = append(row.Spans, [3]int{ordinal, ordinal + 1, code})
 }
 
 // VisitArchiveCalendar visits only products and UTC days with at least one
 // valid local file. It jumps to the next day using the slot index, so a dense
 // archive does not require reading all its files or scheduling official work.
-func (s *Store) VisitArchiveCalendar(ctx context.Context, sources []string, year int, visit func(ArchiveCalendarProduct) error) error {
+func (s *Store) VisitArchiveCalendar(ctx context.Context, sources []string, year int, visit func(CalendarProductSpans) error) error {
 	if year < 1970 || year > 2100 || len(sources) == 0 {
 		return errors.New("invalid archive calendar selection")
 	}
@@ -50,7 +60,7 @@ func (s *Store) VisitArchiveCalendar(ctx context.Context, sources []string, year
 		return err
 	}
 	defer rows.Close()
-	var current ArchiveCalendarProduct
+	var current CalendarProductSpans
 	for rows.Next() {
 		var product, day, status string
 		if err := rows.Scan(&product, &day, &status); err != nil {
@@ -66,17 +76,9 @@ func (s *Store) VisitArchiveCalendar(ctx context.Context, sources []string, year
 					return err
 				}
 			}
-			current = ArchiveCalendarProduct{Product: product}
+			current = CalendarProductSpans{Product: product}
 		}
-		ordinal, code := at.YearDay()-1, archiveCalendarStatus(status)
-		if count := len(current.Spans); count > 0 {
-			last := &current.Spans[count-1]
-			if last[1] == ordinal && last[2] == code {
-				last[1]++
-				continue
-			}
-		}
-		current.Spans = append(current.Spans, [3]int{ordinal, ordinal + 1, code})
+		current.addDay(at.YearDay()-1, archiveCalendarStatus(status))
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -88,16 +90,8 @@ func (s *Store) VisitArchiveCalendar(ctx context.Context, sources []string, year
 }
 
 func archiveCalendarStatus(status string) int {
-	switch status {
-	case "complete":
-		return 1
-	case "complete_official_gap":
-		return 2
-	case "hourly_complete":
-		return 3
-	case "hourly_complete_official_gap":
-		return 4
-	default:
-		return 0
+	if code := calendarStatusCodes[status]; code <= 4 {
+		return code
 	}
+	return calendarStatusCodes["partial"]
 }

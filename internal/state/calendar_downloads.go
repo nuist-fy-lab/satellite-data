@@ -14,8 +14,9 @@ import (
 // calendarDownloadIntent describes active download requests, not index jobs.
 // A selected UTC time is marked as processing only while its file is absent.
 type calendarDownloadIntent struct {
-	allBands map[int]struct{}
-	times    map[string]map[int]struct{}
+	allBands     map[int]struct{}
+	times        map[string]map[int]struct{}
+	transferring bool
 }
 
 func (i *calendarDownloadIntent) matches(at time.Time, band int) bool {
@@ -44,6 +45,10 @@ func (i *calendarDownloadIntent) count() int {
 		return 0
 	}
 	return len(i.times)
+}
+
+func (i *calendarDownloadIntent) hasSelection() bool {
+	return i != nil && (len(i.allBands) > 0 || len(i.times) > 0)
 }
 
 func (i *calendarDownloadIntent) matchesAny(at time.Time) bool {
@@ -108,17 +113,22 @@ func (i *calendarDownloadIntent) revision() string {
 // Keep this as a read-only overlay so an order cannot turn unselected slots
 // yellow, and a completed/failed/cancelled order cannot remain processing.
 func (s *Store) activeCalendarDownloads(ctx context.Context, product string, start, end time.Time) (map[string]*calendarDownloadIntent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT start_ts,end_ts,selection_json FROM download_requests
-		WHERE collection_id=? AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
-		AND start_ts<? AND end_ts>?`, product, formatTime(end), formatTime(start))
+	products, err := s.calendarDownloadIntents(ctx, `collection_id=?`, []any{product}, start, end)
+	return products[product], err
+}
+
+func (s *Store) calendarDownloadIntents(ctx context.Context, scope string, args []any, start, end time.Time) (map[string]map[string]*calendarDownloadIntent, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT collection_id,start_ts,end_ts,selection_json,state FROM download_requests
+		WHERE `+scope+` AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
+		AND start_ts<? AND end_ts>?`, append(args, formatTime(end), formatTime(start))...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := make(map[string]*calendarDownloadIntent)
+	result := make(map[string]map[string]*calendarDownloadIntent)
 	for rows.Next() {
-		var first, last, encoded string
-		if err := rows.Scan(&first, &last, &encoded); err != nil {
+		var product, first, last, encoded, state string
+		if err := rows.Scan(&product, &first, &last, &encoded, &state); err != nil {
 			return nil, err
 		}
 		from, err := time.Parse(time.RFC3339Nano, first)
@@ -144,49 +154,55 @@ func (s *Store) activeCalendarDownloads(ctx context.Context, product string, sta
 		if until.After(end) {
 			until = end
 		}
-		for day := dayFloor(from); day.Before(until); day = day.AddDate(0, 0, 1) {
-			key := day.Format(time.DateOnly)
-			clocks := selection.Times
-			if len(selection.Scenes) > 0 {
-				clocks = selection.Scenes[key]
-				if len(clocks) == 0 {
-					continue
-				}
-			}
-			intent := result[key]
-			if intent == nil {
-				intent = &calendarDownloadIntent{allBands: make(map[int]struct{}), times: make(map[string]map[int]struct{})}
-				result[key] = intent
-			}
+		if result[product] == nil {
+			result[product] = make(map[string]*calendarDownloadIntent)
+		}
+		mergeCalendarDownloadDays(result[product], selection, from, until, state == "transferring")
+	}
+	return result, rows.Err()
+}
+
+func mergeCalendarDownloadDays(result map[string]*calendarDownloadIntent, selection downloadfilter.Selection, from, until time.Time, transferring bool) {
+	for day := dayFloor(from); day.Before(until); day = day.AddDate(0, 0, 1) {
+		key := day.Format(time.DateOnly)
+		clocks := selection.Times
+		if len(selection.Scenes) > 0 {
+			clocks = selection.Scenes[key]
 			if len(clocks) == 0 {
-				intent.allBands[selection.Band] = struct{}{}
 				continue
 			}
-			for _, clock := range clocks {
-				clockTime, parseErr := time.Parse("15:04", clock)
-				if parseErr != nil {
-					clockTime, parseErr = time.Parse("15:04:05", clock)
+		}
+		intent := result[key]
+		if intent == nil {
+			intent = &calendarDownloadIntent{allBands: make(map[int]struct{}), times: make(map[string]map[int]struct{})}
+			result[key] = intent
+		}
+		if len(clocks) == 0 {
+			intent.allBands[selection.Band] = struct{}{}
+			intent.transferring = intent.transferring || transferring
+			continue
+		}
+		for _, clock := range clocks {
+			clockTime, parseErr := time.Parse("15:04", clock)
+			if parseErr != nil {
+				clockTime, parseErr = time.Parse("15:04:05", clock)
+			}
+			if parseErr != nil {
+				continue
+			}
+			at := day.Add(time.Duration(clockTime.Hour())*time.Hour + time.Duration(clockTime.Minute())*time.Minute + time.Duration(clockTime.Second())*time.Second)
+			if !at.Before(from) && at.Before(until) {
+				if clockTime.Second() == 0 {
+					clock = clockTime.Format("15:04")
 				}
-				if parseErr != nil {
-					continue
+				if intent.times[clock] == nil {
+					intent.times[clock] = make(map[int]struct{})
 				}
-				at := day.Add(time.Duration(clockTime.Hour())*time.Hour + time.Duration(clockTime.Minute())*time.Minute + time.Duration(clockTime.Second())*time.Second)
-				if !at.Before(from) && at.Before(until) {
-					if clockTime.Second() == 0 {
-						clock = clockTime.Format("15:04")
-					}
-					if intent.times[clock] == nil {
-						intent.times[clock] = make(map[int]struct{})
-					}
-					intent.times[clock][selection.Band] = struct{}{}
-				}
+				intent.times[clock][selection.Band] = struct{}{}
+				intent.transferring = intent.transferring || transferring
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return result, nil
 }
 
 func (s *Store) calendarIntentForDay(ctx context.Context, product, day string) (*calendarDownloadIntent, error) {

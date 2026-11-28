@@ -195,8 +195,8 @@ test('modernized HTML keeps unified icons, native overlays, and pre-paint view a
   for (const sym of ['menu', 'calendar', 'download', 'layers', 'book', 'activity', 'key', 'help', 'globe']) {
     assert.match(iconsSVG, new RegExp(`id="${sym}"`));
   }
-  assert.match(loginHTML, /href="\/styles\.css\?v=38"/);
-  assert.match(indexHTML, /href="\/styles\.css\?v=38"/);
+  assert.match(loginHTML, /href="\/styles\.css\?v=39"/);
+  assert.match(indexHTML, /href="\/styles\.css\?v=39"/);
 });
 
 test('egress stream applies fresh metrics for an active primary proxy', () => {

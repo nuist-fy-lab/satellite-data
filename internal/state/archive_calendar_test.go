@@ -41,14 +41,14 @@ func TestArchiveCalendarUsesVerifiedLocalDaysAndCoalescesSpans(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var got []ArchiveCalendarProduct
-	if err := s.VisitArchiveCalendar(t.Context(), []string{"modis"}, 2024, func(row ArchiveCalendarProduct) error {
+	var got []CalendarProductSpans
+	if err := s.VisitArchiveCalendar(t.Context(), []string{"modis"}, 2024, func(row CalendarProductSpans) error {
 		got = append(got, row)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []ArchiveCalendarProduct{{Product: "modis:a", Spans: [][3]int{{58, 60, 0}, {60, 61, 3}, {365, 366, 0}}}}
+	want := []CalendarProductSpans{{Product: "modis:a", Spans: [][3]int{{58, 60, 0}, {60, 61, 3}, {365, 366, 0}}}}
 	if !reflect.DeepEqual(want, got) {
 		t.Fatalf("archive snapshot = %+v, want %+v", got, want)
 	}

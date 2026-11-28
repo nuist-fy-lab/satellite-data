@@ -384,10 +384,13 @@ test('MTG level-one options include the precise product type and precede other p
     {id:'normal',satellite:'MTG',instrument:'FCI',level:'L1c',product:'EO:EUM:DAT:0662',metadata:{product_type:'FCI-1C-RRAD-FDHSI-FD'}},
     {id:'high',satellite:'MTG',instrument:'FCI',level:'L1c',product:'EO:EUM:DAT:0665',metadata:{product_type:'FCI-1C-RRAD-HRFI-FD'}}];
     rebuildFilters('source', false);`);
-  assert.deepEqual(h.element('#product').options.map(option => option.value), ['normal', 'high', 'l2', ':all-archived:']);
+  assert.deepEqual(h.element('#product').options.map(option => option.value), [':all-archived:', 'normal', 'high', 'l2']);
   assert.equal(h.element('#product').value, 'normal');
-  assert.match(h.element('#product').options[0].text, /L1c.*FDHSI.*0662/);
-  assert.match(h.element('#product').options[1].text, /L1c.*HRFI.*0665/);
+  assert.equal(h.element('#product').options[0].text, '全部');
+  assert.match(h.element('#product').options[1].text, /L1c.*FDHSI.*0662/);
+  assert.match(h.element('#product').options[2].text, /L1c.*HRFI.*0665/);
+  h.run(`rebuildFilters('source', false, {product: ':all-archived:'});`);
+  assert.equal(h.element('#product').value, ':all-archived:');
 });
 
 test('all satellites use the same scientific product and version, including MODIS and VIIRS counterparts', () => {
@@ -465,30 +468,39 @@ test('year snapshots paint progressively and an unchanged revision resumes witho
   assert.equal(grid.querySelector('[data-day="2025-01-01"]'), first);
 });
 
-test('archive view renders only known products and days and reuses its snapshot across facets', async () => {
+test('all products show downloads, processing, indexing and catalog-only products from one snapshot', async () => {
   const h = harness(); family(h);
   h.run(`state.sources = ['goes16','goes18','goes19'].map(id=>({id}));
-    sourceEl.value='goes';productEl.value=ALL_ARCHIVED_PRODUCTS;state.selected=null;`);
-  const rows = [{product:'goes18:ABI-L1b-RadF',spans:[[3,5,1]]},
-    {product:'missing-catalog',spans:[[0,1,0]]},{product:'goes19:ABI-L1b-RadF',spans:[[59,60,0]]},{done:true}];
+    sourceEl.value='goes';productEl.value=ALL_PRODUCTS;state.selected=null;`);
+  const rows = [{product:'goes18:ABI-L1b-RadF',spans:[[3,5,1], [5,6,10], [6,7,6], [7,8,25]]},
+    {product:'missing-catalog',spans:[[0,1,0]]},{product:'goes19:ABI-L1b-RadF',spans:[[59,60,5]]},{done:true}];
   h.context.fetch = async (url, options) => {
     h.requests.push({url,...options});
     return {ok:true,json:async () => rows};
   };
   await h.context.loadYear(true);
   assert.equal(h.requests.length, 1);
-  assert.match(h.requests[0].url, /^\/api\/calendar\/archive\?/);
+  assert.match(h.requests[0].url, /^\/api\/calendar\/overview\?/);
   const main = h.element('#year-grid');
-  assert.equal(main.children.length, 2);
+  assert.equal(main.children.length, 5);
   assert.equal(main.children[0].dataset.day, '2025-01-04');
   assert.equal(main.children[0].className, 'c complete');
-  assert.equal(h.element('#satellite-year-calendars').children.length, 1);
+  assert.deepEqual(main.children.slice(2).map(child => child.className), ['c downloading', 'c processing', 'c unknown indexing']);
+  assert.equal(h.element('#satellite-year-calendars').children.length, 2);
+  const empty = h.element('#satellite-year-calendars').children[1];
+  assert.match(empty.children[0].textContent, /GOES-16.*暂无日历记录/);
   h.run(`satelliteEl.value='GOES-19';`);
   await h.context.loadYear(true);
   assert.equal(h.requests.length, 1);
   assert.equal(main.children.length, 1);
   assert.equal(main.children[0].dataset.day, '2025-03-01');
+  assert.equal(main.children[0].className, 'c missing');
   assert.equal(h.element('#satellite-year-calendars').children.length, 0);
+  h.run(`state.calendarOverview.cache.get('goes|2025').loadedAt -= 31_000;`);
+  rows[2].spans = [[59,60,10]];
+  await h.context.loadYear(true);
+  assert.equal(h.requests.length, 2);
+  assert.equal(main.children[0].className, 'c downloading');
 });
 
 test('month index priority applies to every displayed satellite, not only the first', async () => {

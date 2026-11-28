@@ -21,7 +21,7 @@ const state = {
   mainYear: null,
   calendarYearKey: '',
   yearSnapshots: new Map(),
-  archiveCalendar: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), shown: 0},
+  calendarOverview: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), shown: new Set(), emptyList: null},
   dayState: new Map(),
   coverage: {
     supported: false, bands: [], yearDays: new Map(), month: null, dayData: null,
@@ -68,8 +68,10 @@ const SIDEBAR_KEY = 'satellite-data-sidebar-expanded';
 const FILTER_KEY = 'satellite-data-filters-v1';
 const FAMILY_FILTER_KEY = 'satellite-data-family-filters-v1';
 const CALENDAR_YEARS_KEY = 'satellite-data-calendar-years-v1';
-const ALL_ARCHIVED_PRODUCTS = ':all-archived:';
-const archiveDayStatuses = ['partial', 'complete', 'complete_official_gap', 'hourly_complete', 'hourly_complete_official_gap'];
+const ALL_PRODUCTS = ':all-archived:'; // Also used by saved calendar filters.
+const overviewDayStatuses = ['partial', 'complete', 'complete_official_gap', 'hourly_complete', 'hourly_complete_official_gap',
+  'missing', 'processing', 'official_missing', 'error', 'unknown', 'downloading'];
+const OVERVIEW_INDEXING = 16;
 const yearGrids = new WeakMap();
 function storedDisplayZone(key, fallback) {
   const zone = localStorage.getItem(key);
@@ -85,6 +87,7 @@ const statusLabels = {
   partial: '部分完成',
   error: '错误',
   processing: '处理中',
+  downloading: '下载任务进行中',
   indexing: '索引中',
   official_missing: '官方缺失',
   unknown: '待索引',
@@ -246,7 +249,7 @@ function setView(id) {
   }
   if (id !== 'calendar-view') {
     stopIndexStream();
-    stopArchiveCalendarRequest();
+    stopCalendarOverviewRequest();
   }
   if (id !== 'downloads-view') {
     clearTimeout(state.downloads.poll);
@@ -280,7 +283,7 @@ function loadViewContent(id) {
   if (id === 'calendar-view') {
     if (!state.calendarHydrated && state.sources.length) {
       loadCatalog();
-    } else if (state.selected || allArchivedProducts()) {
+    } else if (state.selected || allCalendarProducts()) {
       loadYear(true);
     }
   }
@@ -310,8 +313,8 @@ function selectedCollection() {
   return state.collections.find(item => item.id === productEl.value) || null;
 }
 
-function allArchivedProducts() {
-  return productEl.value === ALL_ARCHIVED_PRODUCTS;
+function allCalendarProducts() {
+  return productEl.value === ALL_PRODUCTS;
 }
 
 function uniqueSorted(values) {
@@ -577,17 +580,15 @@ function rebuildFilters(changed = 'source', update = true, saved = {}) {
   });
   const previous = saved.product ?? (changed === 'source' ? '' : productEl.value);
   productEl.replaceChildren();
+  if (state.collections.length) productEl.add(new Option('全部', ALL_PRODUCTS));
   for (const item of products) {
     const option = new Option(productOptionLabel(item), item.id);
     option.title = item.metadata?.title || item.product;
     productEl.add(option);
   }
-  if (products.length || (state.collections.length && previous === ALL_ARCHIVED_PRODUCTS)) {
-    productEl.add(new Option('全部产品（已有归档）', ALL_ARCHIVED_PRODUCTS));
-  }
   if ([...productEl.options].some(option => option.value === previous)) productEl.value = previous;
   else if (counterpart && products.some(item => calendarProductType(item) === counterpart)) productEl.value = products.find(item => calendarProductType(item) === counterpart).id;
-  else if (productEl.options.length) productEl.selectedIndex = 0;
+  else if (products.length) productEl.value = products[0].id;
   const reanalysis = sourceEl.value === 'era5';
   $('#satellite-filter-label').textContent = reanalysis ? '机构' : '卫星';
   $('#instrument-filter-label').textContent = reanalysis ? '数据集' : '仪器';
@@ -619,14 +620,14 @@ function fillMonths() {
 function updateSelectedProduct({year} = {}) {
   const previous = state.selected;
   const product = selectedCollection();
-  const all = allArchivedProducts();
+  const all = allCalendarProducts();
   state.selected = product;
   renderSatelliteTimelines();
   if (!all) {
-    stopArchiveCalendarRequest();
-    state.archiveCalendar.observer?.disconnect();
-    state.archiveCalendar.observer = null;
-    state.archiveCalendar.defer = null;
+    stopCalendarOverviewRequest();
+    state.calendarOverview.observer?.disconnect();
+    state.calendarOverview.observer = null;
+    state.calendarOverview.defer = null;
   }
   if (year) restoreSelect(yearEl, year);
   else if (product && product.id !== previous?.id) selectCalendarYear(product);
@@ -640,10 +641,10 @@ function updateSelectedProduct({year} = {}) {
   $('#year-layout').classList.toggle('hidden', onDemand);
   if (all) {
     $('#product-title').textContent = '全部产品';
-    $('#product-meta').textContent = '仅显示所选年份已有本地归档的产品和日期';
+    $('#product-meta').textContent = '';
     $('#product-details').classList.add('hidden');
     persistFilters();
-    loadArchiveCalendar();
+    loadCalendarOverview();
     return;
   }
   if (!product) {
@@ -940,17 +941,22 @@ function renderCalendar(waiting = false) {
   if (!waiting) renderProductCoverageViz();
 }
 
-function createCalendarPanel(product, archive = false) {
-  const section = document.createElement('section');
-  section.className = 'satellite-year-calendar';
-  section.dataset.product = product.id;
-  const title = document.createElement(archive ? 'button' : 'div');
+function createCalendarProductHeading(product, interactive) {
+  const title = document.createElement(interactive ? 'button' : 'div');
   title.className = 'year-product-heading';
-  if (archive) {
+  if (interactive) {
     title.type = 'button';
     title.addEventListener('click', () => selectCalendarProduct(product));
   }
   title.title = title.textContent = calendarProductLabel(product);
+  return title;
+}
+
+function createCalendarPanel(product, interactive = false) {
+  const section = document.createElement('section');
+  section.className = 'satellite-year-calendar';
+  section.dataset.product = product.id;
+  const title = createCalendarProductHeading(product, interactive);
   const frame = document.createElement('div');
   frame.className = 'year-calendar';
   const axis = document.createElement('div');
@@ -979,8 +985,8 @@ function calendarBaseStatus(item) {
 
 function showYearSkeleton(grid) {
   yearGrids.delete(grid);
-  delete grid.dataset.archiveKey;
-  grid.classList.remove('archive-grid', 'calendar-ready', 'coverage-year');
+  delete grid.dataset.overviewKey;
+  grid.classList.remove('calendar-overview-grid', 'calendar-ready', 'coverage-year');
   grid.classList.add('placeholder-grid');
   grid.replaceChildren();
   grid.setAttribute('aria-busy', 'true');
@@ -1002,93 +1008,96 @@ function createCalendarCell(day) {
   return cell;
 }
 
-function stopArchiveCalendarRequest() {
-  const archive = state.archiveCalendar;
-  archive.request?.controller.abort();
-  archive.request = null;
+function stopCalendarOverviewRequest() {
+  const overview = state.calendarOverview;
+  overview.request?.controller.abort();
+  overview.request = null;
 }
 
-function loadArchiveCalendar(refresh = false) {
+function loadCalendarOverview(refresh = false) {
   if (!$('#calendar-view').classList.contains('active')) return;
-  const archive = state.archiveCalendar;
+  const overview = state.calendarOverview;
   const family = sourceEl.value;
   const year = Number(yearEl.value);
   const key = family + '|' + year;
   const candidates = filteredCollections(5);
   const filter = candidates.map(item => item.id).join('|');
-  if (key !== archive.key || refresh) {
-    stopArchiveCalendarRequest();
-    archive.key = key;
-    archive.rows = [];
-    if (refresh) archive.cache.delete(key);
+  const cached = overview.cache.get(key);
+  if (cached && Date.now() - cached.loadedAt >= 30_000) refresh = true;
+  if (key !== overview.key || refresh) {
+    stopCalendarOverviewRequest();
+    overview.key = key;
+    overview.rows = [];
+    if (refresh) overview.cache.delete(key);
   }
-  const cached = archive.cache.get(key);
-  if (refresh || filter !== archive.filter || key !== gridEl.dataset.archiveKey) {
-    archive.filter = filter;
-    archive.products = new Map(candidates.map(item => [item.id, item]));
-    resetArchiveFrames(key);
-    renderArchiveBatch(cached || archive.rows, year);
+  const snapshot = overview.cache.get(key);
+  if (refresh || filter !== overview.filter || key !== gridEl.dataset.overviewKey) {
+    overview.filter = filter;
+    overview.products = new Map(candidates.map(item => [item.id, item]));
+    resetOverviewFrames(key);
+    renderOverviewBatch(snapshot?.rows || overview.rows, year);
   }
-  if (cached || !candidates.length) {
-    finishArchiveCalendar();
+  if (snapshot || !candidates.length) {
+    finishCalendarOverview();
     return;
   }
-  if (archive.request) return archive.request.promise;
+  if (overview.request) return overview.request.promise;
 
   const sources = familySources(family).map(item => item.id);
-  if (!sources.length) { finishArchiveCalendar(); return; }
+  if (!sources.length) { finishCalendarOverview(); return; }
   const param = new URLSearchParams({sources: sources.join(','), year, stream: '1'});
   const request = {controller: new AbortController()};
-  archive.request = request;
-  if (archive.rows.length) {
-    archive.rows = [];
-    resetArchiveFrames(key);
+  overview.request = request;
+  if (overview.rows.length) {
+    overview.rows = [];
+    resetOverviewFrames(key);
   }
-  $('#coverage-status').textContent = '读取已有归档…';
+  $('#coverage-status').textContent = '读取产品年历…';
   request.promise = (async () => {
     let done = false;
     try {
-      await streamNDJSON('/api/calendar/archive?' + param, batch => {
-        if (archive.request !== request) return;
+      await streamNDJSON('/api/calendar/overview?' + param, batch => {
+        if (overview.request !== request) return;
         const rows = [];
         for (const row of batch) {
           if (row.error) throw new Error(row.error);
           if (row.done) done = true;
           else if (row.product && row.spans?.length) rows.push(row);
         }
-        archive.rows.push(...rows);
-        renderArchiveBatch(rows, year);
+        overview.rows.push(...rows);
+        renderOverviewBatch(rows, year);
       }, {signal: request.controller.signal, batchSize: 8, flushOnRead: true});
-      if (archive.request !== request) return;
+      if (overview.request !== request) return;
       if (!done) throw new Error('连接中断');
-      archive.cache.set(key, archive.rows);
-      if (archive.cache.size > 8) archive.cache.delete(archive.cache.keys().next().value);
-      finishArchiveCalendar();
+      overview.cache.set(key, {rows: overview.rows, loadedAt: Date.now()});
+      if (overview.cache.size > 8) overview.cache.delete(overview.cache.keys().next().value);
+      finishCalendarOverview();
     } catch (error) {
-      if (archive.request !== request) return;
+      if (overview.request !== request) return;
       finishYearFrame(gridEl);
-      renderCalendarFailure('归档日历读取失败 · ' + error.message);
+      renderCalendarFailure('产品年历读取失败 · ' + error.message);
     } finally {
-      if (archive.request === request) archive.request = null;
+      if (overview.request === request) overview.request = null;
     }
   })();
   return request.promise;
 }
 
-function resetArchiveFrames(key) {
-  const archive = state.archiveCalendar;
-  archive.shown = 0;
-  archive.observer?.disconnect();
-  archive.observer = null;
-  archive.defer = null;
+function resetOverviewFrames(key) {
+  const overview = state.calendarOverview;
+  overview.shown.clear();
+  overview.emptyList = null;
+  overview.observer?.disconnect();
+  overview.observer = null;
+  overview.defer = null;
   showYearSkeleton(gridEl);
-  gridEl.dataset.archiveKey = key;
+  gridEl.dataset.overviewKey = key;
   $('#year-product-heading').textContent = '';
   $('#satellite-year-calendars').replaceChildren();
   if (typeof IntersectionObserver === 'undefined') return;
   const panels = new WeakMap();
   const observer = new IntersectionObserver(entries => {
-    if (archive.observer !== observer) return;
+    if (overview.observer !== observer) return;
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       observer.unobserve(entry.target);
@@ -1097,67 +1106,83 @@ function resetArchiveFrames(key) {
       panels.delete(entry.target);
     }
   }, {rootMargin: '260px 0px'});
-  archive.observer = observer;
-  archive.defer = (section, paint) => { panels.set(section, paint); observer.observe(section); };
+  overview.observer = observer;
+  overview.defer = (section, paint) => { panels.set(section, paint); observer.observe(section); };
 }
 
-function renderArchiveBatch(rows, year) {
-  const archive = state.archiveCalendar;
+function renderOverviewBatch(rows, year) {
+  const overview = state.calendarOverview;
   const fragment = document.createDocumentFragment();
   for (const row of rows) {
-    const product = archive.products.get(row.product);
-    if (!product) continue;
-    if (archive.shown++ === 0) {
+    const product = overview.products.get(row.product);
+    if (!product || overview.shown.has(product.id)) continue;
+    const first = overview.shown.size === 0;
+    overview.shown.add(product.id);
+    if (first) {
       const heading = $('#year-product-heading');
       heading.title = heading.textContent = calendarProductLabel(product);
-      renderArchiveGrid(gridEl, year, row.spans, product);
+      renderOverviewGrid(gridEl, year, row.spans, product);
       continue;
     }
     const {section, title, grid} = createCalendarPanel(product, true);
     showYearSkeleton(grid);
     fragment.append(section);
     const paint = () => {
-      if (grid.classList.contains('placeholder-grid')) renderArchiveGrid(grid, year, row.spans, product);
+      if (grid.classList.contains('placeholder-grid')) renderOverviewGrid(grid, year, row.spans, product);
     };
     title.addEventListener('focus', paint, {once:true});
-    if (archive.observer) archive.defer(section, paint);
+    if (overview.observer) overview.defer(section, paint);
     else paint();
   }
   if (fragment.children.length) $('#satellite-year-calendars').append(fragment);
 }
 
-function renderArchiveGrid(grid, year, spans, product) {
+function renderOverviewGrid(grid, year, spans, product) {
   const start = new Date(Date.UTC(year, 0, 1));
   const offset = start.getUTCDay();
   const fragment = document.createDocumentFragment();
   for (const [first, end, code] of spans) {
-    const status = archiveDayStatuses[code] || 'partial';
+    const indexing = Boolean(code & OVERVIEW_INDEXING);
+    const status = overviewDayStatuses[code & (OVERVIEW_INDEXING - 1)] || 'unknown';
     for (let index = first; index < end; index++) {
       const position = index + offset;
       const day = new Date(Date.UTC(year, 0, index + 1)).toISOString().slice(0, 10);
       const cell = createCalendarCell(day);
-      cell.className = 'c ' + status;
+      cell.className = 'c ' + status + (indexing ? ' indexing' : '');
       cell.dataset.status = status;
       cell.style.gridArea = (position % 7 + 1) + '/' + (Math.floor(position / 7) + 1);
-      cell.setAttribute('aria-label', day + ' · ' + statusLabels[status]);
+      cell.setAttribute('aria-label', day + ' · ' + statusLabels[status] + (indexing ? ' · 索引中' : ''));
       fragment.append(cell);
     }
   }
   grid.replaceChildren(fragment);
-  grid.classList.add('archive-grid');
-  yearGrids.set(grid, {archive: true, open: day => queryCalendarDay(product, day)});
+  grid.classList.add('calendar-overview-grid');
+  yearGrids.set(grid, {overview: true, open: day => queryCalendarDay(product, day)});
   finishYearFrame(grid);
 }
 
-function finishArchiveCalendar() {
+function finishCalendarOverview() {
   finishYearFrame(gridEl);
-  const count = state.archiveCalendar.shown;
-  $('#coverage-status').textContent = count ? '' : '所选年份和筛选条件下暂无已归档产品';
+  const overview = state.calendarOverview;
+  if (!overview.emptyList && overview.shown.size < overview.products.size) {
+    const list = document.createElement('div');
+    list.className = 'calendar-empty-products';
+    for (const product of overview.products.values()) {
+      if (overview.shown.has(product.id)) continue;
+      const title = createCalendarProductHeading(product, true);
+      title.classList.add('calendar-empty-product');
+      title.textContent += ' · 暂无日历记录';
+      list.append(title);
+    }
+    $('#satellite-year-calendars').append(list);
+    overview.emptyList = list;
+  }
+  $('#coverage-status').textContent = overview.products.size ? '' : '当前筛选暂无产品';
 }
 
 function renderYearGrid(grid, days, year, open, coverage = false) {
   let layout = yearGrids.get(grid);
-  if (layout?.year !== year || layout.coverage !== coverage || layout.archive) {
+  if (layout?.year !== year || layout.coverage !== coverage || layout.overview) {
     layout = {year, coverage, cells: new Map()};
     yearGrids.set(grid, layout);
     const fragment = document.createDocumentFragment();
@@ -1183,7 +1208,7 @@ function renderYearGrid(grid, days, year, open, coverage = false) {
 
 async function queryCalendarDay(product, day) {
   if (!product) return;
-  if (allArchivedProducts() || selectedCalendarProducts().length > 1) selectCalendarProduct(product);
+  if (allCalendarProducts() || selectedCalendarProducts().length > 1) selectCalendarProduct(product);
   await queryDay(day);
 }
 
@@ -1305,7 +1330,7 @@ function renderCoverageShell() {
   const band = $('#coverage-band');
   band.disabled = !visible || !coverage.bands.length;
   if (!visible) {
-    band.replaceChildren(new Option(allArchivedProducts() ? '全部波段' : '无波段维度', '0'));
+    band.replaceChildren(new Option(allCalendarProducts() ? '全部波段' : '无波段维度', '0'));
     coverage.band = 0;
     coverage.view = 'year';
     coverage.time = 'all';
@@ -1602,7 +1627,7 @@ function requestYear(product, year) {
 }
 
 function loadYear(watch = true, refresh = false) {
-  if (allArchivedProducts()) return loadArchiveCalendar(refresh);
+  if (allCalendarProducts()) return loadCalendarOverview(refresh);
   if (!state.selected || state.selected.metadata?.availability_mode === 'on-demand') return;
 
   const products = selectedCalendarProducts();
@@ -2289,7 +2314,7 @@ function closeDetail() {
 }
 
 function showTip(event, cell, layout) {
-  tipEl.textContent = layout.archive ? cell.getAttribute('aria-label') : dayTip(cell.dataset.day, layout.days);
+  tipEl.textContent = layout.overview ? cell.getAttribute('aria-label') : dayTip(cell.dataset.day, layout.days);
   tipEl.classList.remove('hidden');
   moveTip(event);
 }
@@ -2368,7 +2393,7 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
   if (!Object.hasOwn(restored, 'satellite') && restored.source) {
     restored.satellite = state.sources.find(item => item.id === restored.source)?.name || '';
   }
-  if (restored.product === ALL_ARCHIVED_PRODUCTS) restoreSelect(yearEl, restored.year);
+  if (restored.product === ALL_PRODUCTS) restoreSelect(yearEl, restored.year);
   setCatalogLoading(false);
   rebuildFilters('source', false, restored);
   updateSelectedProduct();
@@ -2427,7 +2452,7 @@ function beginCatalogLoad() {
   state.catalogRequest?.abort();
   const request = new AbortController();
   state.catalogRequest = request;
-  stopArchiveCalendarRequest();
+  stopCalendarOverviewRequest();
   state.selected = null;
   state.collections = [];
   state.calendarHydrated = false;
@@ -2549,7 +2574,7 @@ function changeCalendarYear(manual = true) {
 }
 
 function persistFilters() {
-  if (!state.selected && !allArchivedProducts()) return;
+  if (!state.selected && !allCalendarProducts()) return;
   const family = state.catalogFamily || sourceEl.value;
   const record = {
     family,
@@ -5036,7 +5061,7 @@ function bind() {
     localStorage.setItem('satellite-data-zone', state.displayZone);
     persistFilters();
     closeDetail();
-    if (!allArchivedProducts()) renderCalendar(state.mainYear && !yearGrids.has(gridEl));
+    if (!allCalendarProducts()) renderCalendar(state.mainYear && !yearGrids.has(gridEl));
     if (state.coverage.supported && state.coverage.view === 'day') renderCoverageDay();
     if (state.monitor.payload) renderMonitor();
   });
