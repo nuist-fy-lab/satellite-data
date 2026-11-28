@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
@@ -43,6 +44,46 @@ func TestProductsSupportsMultipleSources(t *testing.T) {
 	}
 	if len(products) != 2 || products[0].SourceID != "goes16" || products[1].SourceID != "goes18" {
 		t.Fatalf("products=%+v", products)
+	}
+}
+
+func TestCalendarOverviewStreamsActiveDatesWithoutAnArchive(t *testing.T) {
+	s, err := state.Open(filepath.Join(t.TempDir(), "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	product := model.Product{ProductKey: "cloudsat:fixture", SourceID: "cloudsat"}
+	if err := s.UpsertProducts(t.Context(), product.SourceID, []model.Product{product}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2025, time.January, 2, 0, 0, 0, 0, time.UTC)
+	if _, err := s.EnqueueDownloadRequest(t.Context(), product.SourceID, product.SourceID, product.ProductKey, start, start.AddDate(0, 0, 2)); err != nil {
+		t.Fatal(err)
+	}
+	handler := New(nil, s)
+	get := func(endpoint string) *httptest.ResponseRecorder {
+		t.Helper()
+		result := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, endpoint+"?year=2025&sources=cloudsat&stream=1", nil)
+		handler.ServeHTTP(result, request)
+		if result.Code != http.StatusOK || !strings.HasPrefix(result.Header().Get("Content-Type"), "application/x-ndjson") {
+			t.Fatalf("%s response: %d %v", endpoint, result.Code, result.Header())
+		}
+		return result
+	}
+	response := get("/api/calendar/overview")
+	decoder := json.NewDecoder(response.Body)
+	var row state.CalendarProductSpans
+	if err := decoder.Decode(&row); err != nil || row.Product != product.ProductKey || len(row.Spans) != 1 || row.Spans[0] != [3]int{1, 3, 6} {
+		t.Fatalf("overview frame: %+v, %v", row, err)
+	}
+	var end struct{ Done bool }
+	if err := decoder.Decode(&end); err != nil || !end.Done {
+		t.Fatalf("overview completion: %+v, %v", end, err)
+	}
+	if body := get("/api/calendar/archive").Body.String(); strings.TrimSpace(body) != "{\"done\":true}" {
+		t.Fatalf("archive endpoint included unarchived dates: %s", body)
 	}
 }
 

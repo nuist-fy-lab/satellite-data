@@ -114,6 +114,7 @@ func newHandler(registry *provider.Registry, store *state.Store, downloaderClien
 	mux.HandleFunc("GET /api/products", s.products)
 	mux.HandleFunc("GET /api/year", s.year)
 	mux.HandleFunc("GET /api/calendar/archive", s.archiveCalendar)
+	mux.HandleFunc("GET /api/calendar/overview", s.calendarOverview)
 	mux.HandleFunc("GET /api/day", s.day)
 	mux.HandleFunc("GET /api/coverage/year", s.coverageYear)
 	mux.HandleFunc("GET /api/coverage/month", s.coverageMonth)

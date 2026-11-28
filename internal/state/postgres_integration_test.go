@@ -51,7 +51,7 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 		t.Fatalf("PostgreSQL product local date bounds: %+v", products[0])
 	}
 	archived := 0
-	if err := s.VisitArchiveCalendar(ctx, []string{"goes18", "modis"}, 2006, func(row ArchiveCalendarProduct) error {
+	if err := s.VisitArchiveCalendar(ctx, []string{"goes18", "modis"}, 2006, func(row CalendarProductSpans) error {
 		archived++
 		if row.Product != product.ProductKey || len(row.Spans) != 1 || row.Spans[0] != [3]int{203, 204, 0} {
 			t.Fatalf("PostgreSQL archive calendar: %+v", row)
@@ -59,6 +59,14 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 		return nil
 	}); err != nil || archived != 1 {
 		t.Fatalf("PostgreSQL archive calendar products: %d, %v", archived, err)
+	}
+	var overview []CalendarProductSpans
+	if err := s.VisitCalendarOverview(ctx, []string{"goes18", "modis"}, 2006, func(row CalendarProductSpans) error {
+		overview = append(overview, row)
+		return nil
+	}); err != nil || len(overview) != 1 || overview[0].Product != product.ProductKey ||
+		len(overview[0].Spans) != 1 || overview[0].Spans[0] != [3]int{203, 204, 0} {
+		t.Fatalf("PostgreSQL calendar overview: %+v, %v", overview, err)
 	}
 	start := time.Date(2006, 7, 23, 0, 0, 0, 0, time.UTC)
 	assets := []model.Asset{
