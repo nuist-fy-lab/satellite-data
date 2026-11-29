@@ -215,18 +215,30 @@ window.calendarSizingFixture = async function(source, product, supported, year) 
   yearEl.replaceChildren(new Option(String(year),String(year)));
   renderCoverageShell();
   renderSatelliteTimelines();renderCalendar(true);
-  const skeleton=$('#year-grid').getBoundingClientRect().toJSON();
+  const grid=$('#year-grid'),months=$('#calendar-months'),wrap=$('.calendar-wrap');
+  const skeleton=grid.getBoundingClientRect().toJSON();
+  const skeletonStyle=getComputedStyle(grid);
+  const skeletonAppearance={gradient:skeletonStyle.backgroundImage, radius:skeletonStyle.borderTopLeftRadius,
+    duration:skeletonStyle.animationDuration};
+  const monthNodes=[...months.children];
   renderCalendar();
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  const grid=$('#year-grid'),wrap=$('.calendar-wrap'),cell=grid.querySelector('[data-day]');
+  const cell=grid.querySelector('[data-day]');
   const box=grid.getBoundingClientRect(),rect=cell.getBoundingClientRect();
   const gap=parseFloat(getComputedStyle(grid).columnGap);
   const timeline=$('#satellite-timelines').getBoundingClientRect();
-  return {available:wrap.clientWidth,width:box.width,cellWidth:rect.width,cellHeight:rect.height,gap,
+  const weekdayAxis=$('.calendar-axis');
+  return {available:wrap.clientWidth,scrollWidth:wrap.scrollWidth,width:box.width,height:box.height,
+    cellWidth:rect.width,cellHeight:rect.height,cellRadius:getComputedStyle(cell).borderTopLeftRadius,gap,
+    compact:yearFrameEl.classList.contains('year-calendar-compact'),skeletonAppearance,
     skeletonShift:Math.max(...['left','top','width','height'].map(key=>Math.abs(skeleton[key]-box[key]))),
+    monthsVisible:getComputedStyle(months).display!=='none',monthsStable:monthNodes.every((node,i)=>months.children[i]===node),
+    monthLabels:[...months.children].map(node=>({label:node.textContent,left:node.getBoundingClientRect().left-box.left})),
+    reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,
     columns:yearGridColumns(year),timelineWidth:timeline.width,timelineLeft:timeline.left,timelineRight:timeline.right,
     gridLeft:box.left,gridRight:box.right,
-    axisLeft:$('.calendar-axis').getBoundingClientRect().left,sidebarRight:$('.sidebar').getBoundingClientRect().right,
+    weekdaysVisible:getComputedStyle(weekdayAxis).display!=='none',axisLeft:weekdayAxis.getBoundingClientRect().left,
+    sidebarRight:$('.sidebar').getBoundingClientRect().right,
     scroll:document.documentElement.scrollWidth,viewport:innerWidth};
 };
 window.calendarIndexFixture = async function(mode, wide) {
@@ -551,13 +563,33 @@ try {
     await writeFile('dist/visual/calendar-events-'+width+'.png',Buffer.from(await viewportScreenshot(),'base64'));
     for (const [source,product,supported] of [['goes18','ABI-L1b-RadF',true],['goes18','GLM-L2-LCFA',false],
       ['himawari9','AHI-L1b-FLDK',true],['earthcare','ACM_CAP_2B',false],['cloudsat','2B-GEOPROF',false],
-      ['modis','MOD021KM',false],['viirs','VNP02MOD',false],['mtg','FCI-L1c',true]]) {
+      ['modis','MOD021KM',false],['viirs','VNP02MOD',false],['mtg','FCI-L1c',false]]) {
       for (const year of [2026,2000]) {
         const size=await driver.executeScript('return window.calendarSizingFixture(...arguments)',source,product,supported,year);
         assert.ok(size.skeletonShift<.1,product+' skeleton differs from its rendered year: '+JSON.stringify(size));
         assert.ok(Math.abs(size.cellWidth-size.cellHeight)<.1,product+' cells not square');
         assert.ok(Math.abs(size.cellWidth-size.gap*4)<.1,product+' spacing not proportional: '+JSON.stringify(size));
         assert.ok(size.scroll<=size.viewport+1,product+' year calendar overflows page');
+        assert.equal(size.compact,!supported,product+' year grid layout');
+        assert.equal(size.weekdaysVisible,supported);
+        assert.equal(size.monthsVisible,!supported);
+        if (!supported) {
+          assert.equal(size.cellWidth,12);
+          assert.equal(size.gap,3);
+          assert.equal(size.width,size.columns*15);
+          assert.equal(size.height,102);
+          assert.equal(size.cellRadius,'3px');
+          assert.equal(size.skeletonAppearance.radius,'6px');
+          assert.match(size.skeletonAppearance.gradient,/^linear-gradient/);
+          assert.equal(size.skeletonAppearance.duration,size.reducedMotion?'0s':'1.4s');
+          assert.ok(size.scrollWidth>=size.width);
+          assert.equal(size.monthsStable,true);
+          const jan=Date.UTC(year,0,1), weekday=new Date(jan).getUTCDay();
+          assert.deepEqual(size.monthLabels,Array.from({length:12},(_,month)=>({
+            label:`${month+1}月`, left:Math.floor(((Date.UTC(year,month,1)-jan)/86400000+weekday)/7)*15,
+          })));
+          continue;
+        }
         assert.ok(size.axisLeft>=size.sidebarRight-.5,product+' weekday labels overlap sidebar');
         if (size.available>=size.columns*12+(size.columns-1)*3) {
           assert.ok(Math.abs(size.width-size.available)<1,product+' does not fill year width: '+JSON.stringify(size));

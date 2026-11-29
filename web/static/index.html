@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=39">
+  <link rel="stylesheet" href="/styles.css?v=41">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -111,14 +111,38 @@
         </div>
         <div id="year-layout">
           <div id="year-product-heading" class="year-product-heading"></div>
-          <div class="year-calendar">
+          <div id="year-calendar" class="year-calendar">
             <div class="calendar-axis" aria-hidden="true">
               <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
             </div>
             <div class="calendar-wrap">
+              <div id="calendar-months" class="calendar-months" aria-hidden="true"></div>
               <div id="year-grid" class="year-grid placeholder-grid" aria-label="年度数据日历" aria-busy="true"></div>
             </div>
           </div>
+          <script>
+            if (document.documentElement.dataset.view === 'calendar-view') {
+              try {
+                const saved = JSON.parse(localStorage.getItem('satellite-data-filters-v1') || '{}');
+                const family = saved.family || saved.source || 'goes';
+                const overview = saved.product === ':all-archived:';
+                const banded = saved.product && !overview
+                  ? /^(?:goes\d+:ABI-L1b-Rad[FMC]|himawari[89]:AHI-L1b-FLDK)$/.test(saved.product)
+                  : /^(?:goes\d*|himawari[89]?)$/.test(family);
+                const frame = document.getElementById('year-calendar');
+                frame.classList.toggle('year-calendar-compact', !banded);
+                frame.hidden = overview && banded;
+                const currentYear = new Date().getUTCFullYear();
+                const year = Number(saved.year) || currentYear;
+                if (Number.isInteger(year) && year >= 2000 && year <= currentYear) {
+                  const start = new Date(Date.UTC(year, 0, 1));
+                  const days = (Date.UTC(year + 1, 0, 1) - start.getTime()) / 86400000;
+                  const columns = Math.ceil((start.getUTCDay() + days) / 7);
+                  document.getElementById('year-layout').style.setProperty('--year-columns', String(columns));
+                }
+              } catch {}
+            }
+          </script>
           <div id="satellite-year-calendars"></div>
         </div>
         <span id="coverage-status" role="status"></span>
@@ -461,6 +485,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=55"></script>
+  <script type="module" src="/app.js?v=57"></script>
 </body>
 </html>
