@@ -150,7 +150,7 @@ internal/
   provider/                    Source adapters (calipso, cloudsat, earthcare, era5, eumetsat: MTG + IASI, goes, himawari, laads)
   state/                       SQLite & lossless PostgreSQL persistence layer
 web/                           Embedded dependency-free web interface
-deploy/                        User-level systemd units, c2ln1 host guards & maintenance tools
+deploy/                        Legacy systemd units, historical c2ln1 host guards & maintenance tools
 docs/                          Architecture and operations documentation
 ```
 
@@ -158,7 +158,9 @@ docs/                          Architecture and operations documentation
 
 GitHub Actions tests and builds affected modules (`CGO_ENABLED=0`, `GOAMD64=v1` static binaries). `ci-latest` always contains all four binaries plus `deployment.tar.gz`: unchanged assets are reused after digest and dependency checks, with each asset's actual source commit recorded in `build-manifest.json`. See [Module CI/CD](docs/ci-cd.md) for selection rules, release verification and manual full builds. The legacy [satellite-data-downloader repository](https://github.com/nuist-fy-lab/satellite-data-downloader) is archived; development and releases use this monorepo.
 
-Production cluster node `c2ln1` runs user-level `systemd` units restricted to `c2ln1` via both `ConditionHost=c2ln1` (`deploy/systemd/c2ln1/*.conf`) and `SATELLITE_REQUIRE_HOST=c2ln1`.
+Production cluster node `c2ln6` runs the service stack under the `c2ln6-satellite` Process Compose project. The older `deploy/systemd/c2ln1/` units and their `c2ln1` host guard are legacy deployment assets; do not use them as the current production topology.
+
+Production egress uses the node's direct connection, nine iStoreOS WAN routes, and the East-HPC proxy group. The iStoreOS paths use a single SSH hop to a scheduler-assigned HPC login node and a GOST RTCP reverse connection through the private c2ln4 relay. See [download egress transport](docs/download-egress-ssh.md) for port mappings and operational checks.
 
 Key environment variables for `satellited`:
 
