@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish complete rolling bundles while reusing verified, unaffected binaries."""
+"""Publish, verify and stage CI release assets."""
 
 import argparse
 import hashlib
@@ -14,6 +14,8 @@ import tempfile
 import plan
 
 MANAGED = tuple(plan.BINARIES.values()) + ("deployment.tar.gz",)
+SERVICES = tuple(plan.BINARIES[module] for module in ("control", "downloader", "sidecar"))
+PROOF = ("build-manifest.json", "SHA256SUMS")
 SHA = re.compile(r"[0-9a-f]{40}")
 HISTORY = re.compile(r"(satellite|satellited|satellite-data-downloader|satellite-checksum-sidecar)-prev([12])-([0-9a-f]{12})")
 
@@ -43,16 +45,24 @@ def valid_name(name):
     return name in MANAGED + ("build-manifest.json", "SHA256SUMS") or HISTORY.fullmatch(name) or re.fullmatch(r"[A-Za-z0-9_-]+\.png", name)
 
 
-def verify_download(meta, directory):
+def verify_download(meta, directory, selected=None):
     assets = meta["assets"]
     names = [asset["name"] for asset in assets]
     if not names or len(names) != len(set(names)):
         raise ValueError("Missing or duplicate release assets")
+    if selected is not None and not selected <= set(names):
+        raise ValueError("Missing selected release assets")
+    digests = {}
     for asset in assets:
         name = asset["name"]
-        if not valid_name(name) or not (directory / name).is_file():
+        if not valid_name(name):
             raise ValueError("Unexpected or missing release asset: " + name)
-        if asset.get("digest") != "sha256:" + digest(directory / name):
+        if selected is not None and name not in selected:
+            continue
+        if not (directory / name).is_file():
+            raise ValueError("Unexpected or missing release asset: " + name)
+        digests[name] = digest(directory / name)
+        if asset.get("digest") != "sha256:" + digests[name]:
             raise ValueError("Invalid GitHub release digest: " + name)
     manifest_path = directory / "build-manifest.json"
     manifest = None
@@ -66,7 +76,7 @@ def verify_download(meta, directory):
         if set(manifest["assets"]) != expected:
             raise ValueError("Manifest asset set does not match release")
         for name, entry in manifest["assets"].items():
-            if not SHA.fullmatch(entry["source_sha"]) or entry["sha256"] != digest(directory / name):
+            if not SHA.fullmatch(entry["source_sha"]) or (name in digests and entry["sha256"] != digests[name]):
                 raise ValueError("Invalid asset provenance: " + name)
         checksums = {}
         for line in (directory / "SHA256SUMS").read_text().splitlines():
@@ -76,8 +86,8 @@ def verify_download(meta, directory):
             checksums[name] = checksum
         if set(checksums) != set(names) - {"SHA256SUMS"}:
             raise ValueError("Incomplete release checksums")
-        for name, checksum in checksums.items():
-            if checksum != digest(directory / name):
+        for name, checksum in digests.items():
+            if name != "SHA256SUMS" and checksums[name] != checksum:
                 raise ValueError("Invalid release checksum: " + name)
     slots = {0: set(), 1: set(), 2: set()}
     commits = {}
@@ -152,6 +162,33 @@ def download_verified(repo, tag, directory):
     gh("release", "download", tag, "--repo", repo, "--dir", str(directory))
     verify_download(meta, directory)
     return meta
+
+
+def stage_services(repo, tag, expected, directory):
+    if not SHA.fullmatch(expected) or (tag != "ci-latest" and not re.fullmatch(
+        r"ci-pr-[1-9][0-9]*-" + expected[:12], tag
+    )):
+        raise ValueError("Expected ci-latest or a matching CI PR tag and a full commit SHA")
+    meta = metadata(repo, tag)
+    if meta is None or meta.get("draft") or meta["tag_name"] != tag or meta["target_commitish"] != expected:
+        raise ValueError("Release is unavailable or targets an unexpected commit")
+
+    names = {asset["name"] for asset in meta["assets"]}
+    services = [name for name in SERVICES if name in names]
+    selected = (*PROOF, *services)
+    if not services or not set(selected) <= names or (tag == "ci-latest" and not set(MANAGED) <= names):
+        raise ValueError("Release is missing required deployment assets")
+    directory.mkdir()
+    patterns = [arg for name in selected for arg in ("--pattern", name)]
+    gh("release", "download", tag, "--repo", repo, "--dir", str(directory), *patterns)
+    manifest = verify_download(meta, directory, set(selected))
+    if manifest["partial"] != (tag != "ci-latest"):
+        raise ValueError("Unexpected release bundle type")
+    for name in services:
+        source = manifest["assets"][name]["source_sha"]
+        if manifest["partial"] and source != expected:
+            raise ValueError("PR release contains an inherited service: " + name)
+        print(name, "source", source, "SHA256", manifest["assets"][name]["sha256"])
 
 
 def verify(repo, tag, expected, directory):
@@ -234,14 +271,19 @@ def publish(repo, target, dist, pr):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("publish", "verify"))
+    parser.add_argument("command", choices=("publish", "verify", "stage-services"))
     parser.add_argument("--tag", default="ci-latest")
     parser.add_argument("--expected-sha", default="")
+    parser.add_argument("--directory", type=Path)
     args = parser.parse_args()
     repo = os.environ.get("REPO", os.environ.get("GITHUB_REPOSITORY", ""))
     if args.command == "publish":
         publish(repo, os.environ.get("TARGET_SHA", os.environ.get("GITHUB_SHA", "")),
                 Path(os.environ.get("DIST_DIR", "dist")), os.environ.get("PR_NUMBER", ""))
+    elif args.command == "stage-services":
+        if args.directory is None:
+            parser.error("stage-services requires --directory")
+        stage_services(repo, args.tag, args.expected_sha, args.directory)
     else:
         with tempfile.TemporaryDirectory(prefix="satellite-verify-") as temporary:
             verify(repo, args.tag, args.expected_sha, Path(temporary) / "release")

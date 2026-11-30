@@ -157,7 +157,7 @@ docs/                          架构与运维说明文档
 
 项目通过 GitHub Actions 按改动涉及的模块测试并构建静态二进制（`CGO_ENABLED=0`，`GOAMD64=v1`）。`ci-latest` 始终包含全部四个二进制及 `deployment.tar.gz`；未受影响的产物经过摘要与依赖检查后复用，实际构建来源记录在 `build-manifest.json`。模块触发规则、发布校验与手动全量构建见 [模块化 CI/CD](docs/ci-cd.md)。旧 [satellite-data-downloader 仓库](https://github.com/nuist-fy-lab/satellite-data-downloader) 已归档，后续开发与发布统一使用本单仓。
 
-在共享 GPFS `$HOME` 的集群环境中，当前生产服务运行在 `c2ln6`，由 `c2ln6-satellite` Process Compose 项目管理。`deploy/systemd/c2ln1/` 下的旧 systemd 单元及 `c2ln1` 主机守卫属于历史部署资产，不代表当前生产拓扑。
+生产服务运行在 `c2ln6`，由 `c2ln6-satellite` Process Compose 项目管理。通过[部署脚本](docs/ci-cd.md#production-install--生产安装)安装经校验的 CI 发布。`deploy/systemd/c2ln1/` 保留历史 systemd 单元。
 
 生产出口包括节点直连、iStoreOS 的九条 WAN 和 East-HPC 代理组。经 iStoreOS 的线路通过单层 SSH 接入调度器分配的 HPC 登录节点，再经 c2ln4 上的 GOST RTCP Relay 建立反向连接。端口映射和运维检查见[下载出口传输架构](docs/download-egress-ssh.md)。
 

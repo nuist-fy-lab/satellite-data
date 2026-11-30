@@ -38,6 +38,7 @@ jobs:
         run: |
           python3 -m unittest discover -s deploy/ci/tests -v
           bash -n deploy/publish-ci-release.sh
+          bash -n deploy.sh
       - name: Select affected modules
         id: plan
         env:
@@ -192,10 +193,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Test historical EarthCARE verification and normalization
+      - name: Test deployment and maintenance tools
         run: python3 -m unittest discover -s deploy/tests -p 'test_*.py'
-      - name: Check historical verifier on production Python 3.6
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace python:3.6.15-slim python3 -m unittest discover -s deploy/tests -p 'test_verify_earthcare_archive.py'
+      - name: Check installer and historical verifier on production Python 3.6
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace python:3.6.15-slim python3 -m unittest deploy.tests.test_apply_release deploy.tests.test_verify_earthcare_archive
       - name: Verify user units and c2ln1 host guards
         run: |
           systemd-analyze verify deploy/systemd/earthcare-verification.service deploy/systemd/earthcare-verification.timer

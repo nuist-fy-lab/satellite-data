@@ -85,6 +85,12 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(result["deploy"])
         self.assertFalse(result["release"])
 
+    def test_deploy_entrypoint_runs_deployment_checks_only(self):
+        result = self.select("deploy.sh")
+        self.assertEqual(self.modules(result), set())
+        self.assertTrue(result["deploy"])
+        self.assertFalse(result["release"])
+
     def test_dependency_and_ci_changes_force_all(self):
         for path in ("go.mod", "go.sum", ".github/workflows/ci.yml", "deploy/ci/plan.py", "new-build-input"):
             with self.subTest(path=path):

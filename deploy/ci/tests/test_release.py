@@ -110,6 +110,32 @@ class BundleTests(unittest.TestCase):
         manifest = release.verify_download(meta(self.dist, NEW), self.dist)
         self.assertTrue(manifest["partial"])
 
+    def test_stage_services_downloads_only_current_services_and_proof(self):
+        self.assemble(selection())
+        current = meta(self.dist, NEW)
+        current["tag_name"] = "ci-latest"
+        staged = self.root / "staged"
+
+        def download(*args):
+            for index, arg in enumerate(args):
+                if arg == "--pattern":
+                    name = args[index + 1]
+                    shutil.copyfile(self.dist / name, staged / name)
+
+        with patch.object(release, "metadata", return_value=current), patch.object(release, "gh", side_effect=download):
+            release.stage_services("owner/repo", "ci-latest", NEW, staged)
+        self.assertEqual({path.name for path in staged.iterdir()}, set(release.SERVICES + release.PROOF))
+        (staged / "satellited").write_text("corrupted")
+        with self.assertRaisesRegex(ValueError, "Invalid GitHub release digest"):
+            release.verify_download(current, staged, set(release.SERVICES + release.PROOF))
+
+    def test_stage_services_rejects_wrong_target_without_downloading(self):
+        current = dict(self.old_meta, tag_name="ci-latest")
+        with patch.object(release, "metadata", return_value=current), patch.object(release, "gh") as gh:
+            with self.assertRaisesRegex(ValueError, "unexpected commit"):
+                release.stage_services("owner/repo", "ci-latest", NEW, self.root / "staged")
+            gh.assert_not_called()
+
     def test_corrupted_previous_asset_blocks_reuse(self):
         (self.old / "satellited").write_text("corruption")
         with self.assertRaisesRegex(ValueError, "Invalid GitHub release digest"):

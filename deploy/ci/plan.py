@@ -112,6 +112,8 @@ def select(paths, graph, force=False):
                 changed.add(path.parent.as_posix())
             else:
                 full = True
+        elif name == "deploy.sh":
+            deploy = True
         elif name.startswith("deploy/"):
             if path.suffix != ".md":
                 deploy = True

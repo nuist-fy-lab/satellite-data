@@ -31,6 +31,7 @@
 ### 发布与回滚
 
 - GitHub Actions 发布并读回校验产物。生产安装与重启单独执行。安装前核对发布目标提交、`build-manifest.json` 和 `SHA256SUMS`。
+- 从工作站运行 `./deploy.sh [--dry-run] <CI 发布标签> <完整提交 SHA>` 安装二进制。预检在本地下载并校验产物。执行安装时通过 `c2ln1` 连接 `c2ln6`，按二进制变化重启进程，验收失败时尝试恢复上一个发布。
 - 生产版本安装到 `~/.local/opt/satellite-data/releases/` 下的独立目录，通过 `~/.config/c2ln6-satellite/release` 原子切换，保留原链接目标和配置以供回滚。以节点主机名和实际链接为准，迁移前的产物目录可能仍带 `satellite-ln5-` 前缀。共享的 `~/.local/opt/satellite-data/current` 属于旧部署。
 - 按变更范围重启进程。出口策略和监控由 `satellited` 加载，可单独重启控制面。控制面与数据面协议有变更时，部署匹配版本，按 `satellited`、下载器、校验进程的顺序重启。切换后核对 Process Compose 状态、控制面 `/healthz`、下载器私有 Socket 及相关功能读回。
 - 涉及数据库、凭据或归档目录迁移时，先停受影响的进程并备份。保留历史数据、主密钥和队列状态。

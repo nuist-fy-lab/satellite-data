@@ -31,6 +31,7 @@ JSON profiles and Web assets, invalidate their consumers.
 | `web/static/` | Control plane (embedded assets) | JavaScript, styles, HTML, desktop/mobile Firefox |
 | `web/*.test.mjs`, `web/visual-check.mjs` | — | Web checks only |
 | `deploy/systemd/` | — | Deployment tests, host guards, deployment archive |
+| `deploy.sh` | — | Deployment tests / 部署检查 |
 | Migration scripts / 数据库迁移脚本 | — | PostgreSQL + deployment checks and archive |
 | `README*`, `docs/` | — | Selection and final status only |
 | `go.mod`, `go.sum`, CI infrastructure, unknown root inputs | All / 全量 | All / 全量 |
@@ -99,6 +100,26 @@ or restart production services.
 发布完成后会重新下载验证；若创建或读回校验失败，尝试恢复上一套发布。
 此流水线发布可部署产物，不会自动重启生产服务。
 
+## Production install / 生产安装
+
+Run from the workstation with Bash, Python 3, GitHub CLI and SSH access via
+`c2ln1` to `c2ln6`. Use the full commit SHA of the CI release.
+
+```sh
+./deploy.sh --dry-run ci-latest <full-commit-sha>
+./deploy.sh ci-latest <full-commit-sha>
+```
+
+校验 GitHub 发布目标、资产 SHA-256、构建清单和 `SHA256SUMS` 后，脚本在
+`c2ln6` 安装服务二进制并原子切换 `~/.config/c2ln6-satellite/release`。仅重启
+内容变化的服务，按控制面、下载器、校验进程的顺序执行。检查运行中的二进制、
+控制面 HTTP 和下载器 Unix Socket。激活失败时尝试切回上一个版本并恢复已尝试
+重启的服务。`--dry-run` 只下载和校验，适用于部署前核对提交和产物来源。
+
+也可以指定 `ci-pr-<number>-<sha12>`。部分发布沿用当前版本中未提供的服务
+二进制，安装前须核对其与发布基线的兼容性。使用此脚本执行二进制更新，
+数据库迁移和站点配置变更按各自运维流程执行。
+
 ## Operations / 操作
 
 For a PostgreSQL-backed control plane, set
@@ -119,8 +140,9 @@ Local checks for the CI implementation require only Python 3.9+ and Bash:
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/ci/tests -v
 bash -n deploy/publish-ci-release.sh
+bash -n deploy.sh
 python3 deploy/ci/plan.py --base <published-or-merge-base-sha> --head HEAD
 ```
 
-Builds and service integration tests run in GitHub Actions. Production nodes
-consume the verified cloud artifacts; do not rebuild on `c2ln1`.
+Builds and service integration tests run in GitHub Actions. Production
+installations on `c2ln6` consume the verified CI artifacts.
