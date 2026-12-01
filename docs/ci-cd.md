@@ -7,6 +7,13 @@ This repository is public and uses GitHub-hosted runners. Private
 `nuist-fy-lab` repositories use the c2ln1 organization runner scale set
 `c2ln1-org`, fixed to Slurm partition `p1shr`, 4 CPUs and 16 GiB.
 
+## Local Git hooks / 本地 Git 钩子
+
+在每个工作树运行一次 `npm ci` 安装 Husky。提交时检查暂存差异的空白问题，并对暂存的
+Go 文件运行 `gofmt` 检查，对 JavaScript、Python 和 Shell 文件检查语法。修改 Python
+文件时使用 Python 3.11 或更新版本，可通过 `SATELLITE_DEPLOY_PYTHON` 指定解释器。
+检查保留工作区和暂存区的内容，完整测试由开发者按改动范围运行，并由 CI 复验。
+
 ## Selection / 模块触发
 
 Every PR and push to `main` runs a small selection job and the final `test`
@@ -33,7 +40,7 @@ JSON profiles and Web assets, invalidate their consumers.
 | `deploy/systemd/` | — | Deployment tests, host guards, deployment archive |
 | `deploy.sh` | — | Deployment tests / 部署检查 |
 | Migration scripts / 数据库迁移脚本 | — | PostgreSQL + deployment checks and archive |
-| `README*`, `docs/` | — | Selection and final status only |
+| `README*`, `docs/`, `.husky/`, root npm configuration | — | Selection and final status only |
 | `go.mod`, `go.sum`, CI infrastructure, unknown root inputs | All / 全量 | All / 全量 |
 
 Related modules test their command and transitive dependency packages; race

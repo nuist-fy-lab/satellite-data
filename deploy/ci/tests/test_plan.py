@@ -27,6 +27,13 @@ class SelectionTests(unittest.TestCase):
         for job in ("web", "postgres", "deploy", "release"):
             self.assertFalse(result[job])
 
+    def test_local_hooks_skip_builds_and_releases(self):
+        result = self.select(".husky/pre-commit", ".husky/check-staged.mjs", ".gitignore",
+                             "package.json", "package-lock.json")
+        self.assertEqual(self.modules(result), set())
+        for job in ("web", "postgres", "deploy", "release"):
+            self.assertFalse(result[job])
+
     def test_cli_only(self):
         result = self.select("cmd/satellite/config.go")
         self.assertEqual(self.modules(result), {"cli"})

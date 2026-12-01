@@ -2,6 +2,7 @@
 /verify/
 /release/
 /_artifacts/
+/node_modules/
 /*.db
 /*.db-shm
 /*.db-wal

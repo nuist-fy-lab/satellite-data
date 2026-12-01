@@ -119,6 +119,9 @@ def select(paths, graph, force=False):
                 deploy = True
                 deployment |= not name.startswith("deploy/tests/")
                 postgres |= name in MIGRATION
+        elif name.startswith(".husky/") or name in (".gitignore", "package.json", "package-lock.json"):
+            # Local Git tooling is outside the CI build and release inputs.
+            continue
         elif name.startswith("docs/") or path.suffix == ".md" or name == "LICENSE":
             continue
         else:
