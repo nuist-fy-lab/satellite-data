@@ -2,7 +2,11 @@ const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const unique = values => [...new Set(values)].sort((a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true}));
 const bytes = value => value >= 1073741824 ? (value/1073741824).toFixed(1)+' GiB' : value >= 1048576 ? (value/1048576).toFixed(1)+' MiB' : value+' B';
-const datasetName = id => id==='era5:unclassified'?'历史文件 · 数据集待识别':id.replace(/^era5:reanalysis-/,'').replaceAll('-',' ');
+const datasetName = id => {
+  if (id === 'cams:cams-global-reanalysis-eac4') return 'CAMS EAC4';
+  if (id.endsWith(':unclassified')) return (id.startsWith('cams:') ? 'CAMS' : 'ERA5') + ' · 数据集待识别';
+  return id.replace(/^era5:reanalysis-/,'').replaceAll('-',' ');
+};
 const areaName = area => area?.length===4 ? `N ${area[0]} / W ${area[1]} / S ${area[2]} / E ${area[3]}` : '区域未记录';
 let inventory = {files:[]}, bound = false;
 
@@ -17,7 +21,7 @@ export function intersectsMonth(file,year,month) {
 }
 
 export function inventorySummary(files) {
-  return {files:files.length,verified:files.filter(file=>file.verified).length,bytes:files.reduce((sum,file)=>sum+file.bytes,0),datasets:new Set(files.filter(file=>file.dataset!=='era5:unclassified').map(file=>file.dataset)).size,
+  return {files:files.length,verified:files.filter(file=>file.verified).length,bytes:files.reduce((sum,file)=>sum+file.bytes,0),datasets:new Set(files.filter(file=>!file.dataset.endsWith(':unclassified')).map(file=>file.dataset)).size,
     variables:new Set(files.flatMap(file=>file.variables || [])).size,unknownDates:files.filter(file=>!interval(file)).length};
 }
 
@@ -37,7 +41,7 @@ function select(id,values,label,format=value=>value) {
   if(values.includes(previous)) node.value=previous;
 }
 
-function fileLevels(file) {return file.levels?.length?file.levels:[file.dataset.includes('pressure-levels')?'层未记录':'不适用'];}
+function fileLevels(file) {return file.levels?.length?file.levels.map(level => file.level_type === 'model' ? '模式层 '+level : level):[file.dataset.includes('pressure-levels')?'层未记录':'不适用'];}
 
 function filteredFiles() {
   return inventory.files.filter(file=>{

@@ -171,17 +171,17 @@ func (i *Indexer) verifyOfficialCorrespondence(ctx context.Context, event archiv
 			}
 		}
 		return "", errors.New("archive file has no matching official EarthCARE collection/item/asset")
-	case "era5":
-		job, ok := strings.CutPrefix(event.GranuleID, "era5:")
+	case "era5", "cams":
+		job, ok := strings.CutPrefix(event.GranuleID, event.SourceID+":")
 		if !ok || job == "" || filepath.Base(filepath.Dir(event.ArchivePath)) != safeJobPath(job) {
-			return "", errors.New("ERA5 archive has no matching CDS job directory")
+			return "", errors.New("archive has no matching Copernicus job directory")
 		}
-		assetID, matched, err := i.store.ERA5ResultEvidence(ctx, event.TaskID, job, event.CollectionID, event.Filename, event.Size)
+		assetID, matched, err := i.store.OnDemandResultEvidence(ctx, event.TaskID, event.SourceID, job, event.CollectionID, event.Filename)
 		if err != nil {
 			return "", err
 		}
 		if !matched {
-			return "", errors.New("ERA5 archive has no matching official CDS job result")
+			return "", errors.New("archive has no matching official Copernicus job result")
 		}
 		return assetID, nil
 	}
@@ -647,7 +647,11 @@ func (i *Indexer) walkArchiveRoot(ctx context.Context, root string, shared bool,
 		}
 		name := entry.Name()
 		if strings.HasSuffix(name, ".part") || strings.Contains(name, ".part.") || strings.HasSuffix(name, ".lock") ||
-			strings.HasSuffix(name, ".tmp") || strings.HasPrefix(name, ".") || (shared && strings.EqualFold(filepath.Ext(name), ".zip")) {
+			strings.HasSuffix(name, ".tmp") || strings.HasPrefix(name, ".") {
+			return nil
+		}
+		if shared && strings.EqualFold(filepath.Ext(name), ".zip") &&
+			(root != i.sharedRoots[1] || !strings.HasPrefix(path, filepath.Join(root, "CDS")+string(filepath.Separator))) {
 			return nil
 		}
 		if root == i.sharedRoots[2] && !strings.EqualFold(filepath.Ext(name), ".bz2") {
@@ -694,6 +698,8 @@ func checkSharedFile(path string, size int64) (string, string) {
 	case ".nc":
 	case ".grib":
 		expected = []byte("GRIB")
+	case ".zip":
+		expected = []byte("PK\x03\x04")
 	case ".hdr", ".eof":
 		expected = []byte("<?xml")
 	default:

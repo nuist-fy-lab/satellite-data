@@ -19,11 +19,11 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/egress"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 var ErrNoRoute = errors.New("no usable central account; configure this provider in Access Credentials")
-var ErrChangedCredential = errors.New("CDS job credential changed; restore the original credential before querying this job")
+var ErrChangedCredential = errors.New("Copernicus job credential changed; restore the original credential before querying this job")
 
 type Service struct {
 	Store         *Store
@@ -32,6 +32,7 @@ type Service struct {
 	proxyEgress   *http.Client
 	mu            sync.Mutex
 	authorizers   map[string]Authorizer
+	dataStores    map[string]*copernicus.Provider
 	// Each pool belongs to one MODIS account, credential revision and network
 	// route. Never share authentication cookies or connections across routes.
 	modisPools map[string]*modisPool
@@ -57,7 +58,11 @@ type modisPool struct {
 }
 
 func NewService(store *Store, clients ...*http.Client) *Service {
-	s := &Service{Store: store, authorizers: make(map[string]Authorizer), modisPools: make(map[string]*modisPool)}
+	s := &Service{Store: store, authorizers: make(map[string]Authorizer), modisPools: make(map[string]*modisPool),
+		dataStores: map[string]*copernicus.Provider{
+			copernicus.ERA5: copernicus.New(copernicus.ERA5, nil),
+			copernicus.CAMS: copernicus.New(copernicus.CAMS, nil),
+		}}
 	if len(clients) > 0 && clients[0] != nil {
 		s.clientFactory = func(*url.URL) *http.Client { copy := *clients[0]; return &copy }
 	}
@@ -81,7 +86,7 @@ type route struct {
 	client                                                       *http.Client
 	keepIdleConnections                                          bool
 	release                                                      func()
-	provider                                                     *era5.Provider
+	provider                                                     *copernicus.Provider
 	authorizer                                                   Authorizer
 }
 
@@ -282,7 +287,11 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 				return route{}, err
 			}
 		}
-		return route{accountID: account.ID, credentialID: credential.ID, proxyID: proxyID, accountVersion: account.UpdatedAt, credentialVersion: credential.UpdatedAt, proxyVersion: proxyVersion, fingerprint: fingerprint, credentialKind: credential.Kind, client: client, keepIdleConnections: keepIdleConnections, release: release, authorizer: authorizer, provider: era5.NewWithToken(client, secret.Token)}, nil
+		r := route{accountID: account.ID, credentialID: credential.ID, proxyID: proxyID, accountVersion: account.UpdatedAt, credentialVersion: credential.UpdatedAt, proxyVersion: proxyVersion, fingerprint: fingerprint, credentialKind: credential.Kind, client: client, keepIdleConnections: keepIdleConnections, release: release, authorizer: authorizer}
+		if p := s.dataStores[source]; p != nil {
+			r.provider = p.WithToken(client, secret.Token)
+		}
+		return r, nil
 	}
 	return route{}, ErrNoRoute
 }
@@ -325,10 +334,14 @@ func (s *Service) leaseMODISTransport(ctx context.Context, key string, proxyURL 
 	}
 }
 
-func (s *Service) Submit(ctx context.Context, submission era5.Submission) (era5.Job, error) {
-	route, err := s.resolve(ctx, "era5", nil)
+func (s *Service) Submit(ctx context.Context, submission copernicus.Submission) (copernicus.Job, error) {
+	source, err := copernicus.CollectionSource(submission.CollectionID)
 	if err != nil {
-		return era5.Job{}, err
+		return copernicus.Job{}, err
+	}
+	route, err := s.resolve(ctx, source, nil)
+	if err != nil {
+		return copernicus.Job{}, err
 	}
 	defer route.client.CloseIdleConnections()
 	s.Store.markUsed(ctx, route)
@@ -336,35 +349,39 @@ func (s *Service) Submit(ctx context.Context, submission era5.Submission) (era5.
 	job, err := route.provider.Submit(ctx, submission)
 	if err != nil {
 		s.recordProviderOutcome(route, err)
-		return era5.Job{}, err
+		return copernicus.Job{}, err
 	}
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := s.Store.SaveBinding(persistCtx, job.ID, Binding{AccountID: route.accountID, CredentialID: route.credentialID, TokenHash: route.fingerprint}); err != nil {
-		return job, fmt.Errorf("%w: CDS accepted job %s but the centre route could not be saved", era5.ErrSubmissionUncertain, job.ID)
+	if err := s.Store.SaveBinding(persistCtx, source, job.ID, Binding{AccountID: route.accountID, CredentialID: route.credentialID, TokenHash: route.fingerprint}); err != nil {
+		return job, fmt.Errorf("%w: upstream accepted job %s but the centre route could not be saved", copernicus.ErrSubmissionUncertain, job.ID)
 	}
-	s.Store.markResult(context.WithoutCancel(ctx), route, true)
+	s.Store.markResult(persistCtx, route, true)
 	return job, nil
 }
 
-func (s *Service) Process(ctx context.Context, collection string) (era5.Process, error) {
-	route, err := s.resolve(ctx, "era5", nil)
+func (s *Service) Process(ctx context.Context, collection string) (copernicus.Process, error) {
+	source, err := copernicus.CollectionSource(collection)
 	if err != nil {
-		return era5.Process{}, err
+		return copernicus.Process{}, err
+	}
+	route, err := s.resolve(ctx, source, nil)
+	if err != nil {
+		return copernicus.Process{}, err
 	}
 	defer route.client.CloseIdleConnections()
 	route.client.Timeout = 60 * time.Second
 	return route.provider.Process(ctx, collection)
 }
 
-func (s *Service) Job(ctx context.Context, id string) (era5.Job, error) {
-	binding, err := s.Store.Binding(ctx, id)
+func (s *Service) Job(ctx context.Context, source, id string) (copernicus.Job, error) {
+	binding, err := s.Store.Binding(ctx, source, id)
 	if err != nil {
-		return era5.Job{}, err
+		return copernicus.Job{}, err
 	}
-	route, err := s.resolve(ctx, "era5", &binding)
+	route, err := s.resolve(ctx, source, &binding)
 	if err != nil {
-		return era5.Job{}, err
+		return copernicus.Job{}, err
 	}
 	defer route.client.CloseIdleConnections()
 	s.Store.markUsed(ctx, route)
@@ -374,12 +391,12 @@ func (s *Service) Job(ctx context.Context, id string) (era5.Job, error) {
 	return job, err
 }
 
-func (s *Service) Result(ctx context.Context, id string) (model.Asset, error) {
-	binding, err := s.Store.Binding(ctx, id)
+func (s *Service) Result(ctx context.Context, source, id string) (model.Asset, error) {
+	binding, err := s.Store.Binding(ctx, source, id)
 	if err != nil {
 		return model.Asset{}, err
 	}
-	route, err := s.resolve(ctx, "era5", &binding)
+	route, err := s.resolve(ctx, source, &binding)
 	if err != nil {
 		return model.Asset{}, err
 	}
@@ -398,7 +415,7 @@ func (s *Service) recordProviderOutcome(route route, err error) {
 		s.Store.markResult(ctx, route, true)
 		return
 	}
-	var response *era5.HTTPError
+	var response *copernicus.HTTPError
 	if errors.As(err, &response) && (response.Status == http.StatusUnauthorized || response.Status == http.StatusForbidden) {
 		s.Store.markResult(ctx, route, false)
 	}

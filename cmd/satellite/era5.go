@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 var era5JobID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
@@ -27,8 +27,16 @@ func (c *client) era5Schema(args []string) error {
 	if set.NArg() != 0 || *collection == "" {
 		return errors.New("--collection is required; no positional arguments")
 	}
-	var schema era5.Process
-	if err := c.get("/api/v1/era5/schema?collection="+url.QueryEscape(*collection), &schema); err != nil {
+	return c.showRequestSchema(copernicus.ERA5, *collection)
+}
+
+func (c *client) showRequestSchema(source, collection string) error {
+	endpoint := "/api/v1/reanalysis/schema"
+	if source == copernicus.ERA5 {
+		endpoint = "/api/v1/era5/schema"
+	}
+	var schema copernicus.Process
+	if err := c.get(endpoint+"?collection="+url.QueryEscape(collection), &schema); err != nil {
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(schema)
@@ -113,8 +121,8 @@ func (c *client) era5Submit(args []string) error {
 	if len(inputs) == 0 {
 		return errors.New("specify CDS inputs with flags or --inputs-file")
 	}
-	var job era5.Job
-	if err := c.post("/api/v1/era5/requests", era5.Submission{CollectionID: *collection, Inputs: inputs}, &job); err != nil {
+	var job copernicus.Job
+	if err := c.post("/api/v1/era5/requests", copernicus.Submission{CollectionID: *collection, Inputs: inputs}, &job); err != nil {
 		return err
 	}
 	if !era5JobID.MatchString(job.ID) {
@@ -145,7 +153,7 @@ func (c *client) era5Status(args []string) error {
 	if err != nil {
 		return err
 	}
-	var job era5.Job
+	var job copernicus.Job
 	if err := c.get("/api/v1/era5/requests/"+id, &job); err != nil {
 		return err
 	}

@@ -7,11 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 const downloadGroupsSchema = `
@@ -91,10 +92,24 @@ func (s *Store) EnqueueDownloadGroup(ctx context.Context, owner string, start, e
 				return DownloadGroup{}, false, errors.New("scene date lies outside the requested UTC interval")
 			}
 		}
-		if spec.Source == "era5" {
-			if err := era5.ValidateOrder(spec.Collection, from, until, spec.Inputs); err != nil {
+		if copernicus.SupportsSource(spec.Source) {
+			if len(selection.Scenes) > 0 || len(selection.GranuleIDs) > 0 {
+				return DownloadGroup{}, false, fmt.Errorf("%w: on-demand orders use UTC ranges and recurring times", copernicus.ErrInvalidRequest)
+			}
+			if len(selection.Times) > 0 {
+				if _, exists := spec.Inputs["time"]; exists {
+					return DownloadGroup{}, false, fmt.Errorf("%w: time must be specified once", copernicus.ErrInvalidRequest)
+				}
+				inputs := make(map[string]json.RawMessage, len(spec.Inputs)+1)
+				maps.Copy(inputs, spec.Inputs)
+				inputs["time"], _ = json.Marshal(selection.Times)
+				spec.Inputs = inputs
+			}
+			if err := copernicus.ValidateOrder(spec.Source, spec.Collection, from, until, spec.Inputs); err != nil {
 				return DownloadGroup{}, false, err
 			}
+		} else if len(spec.Inputs) > 0 {
+			return DownloadGroup{}, false, errors.New("inputs require an on-demand product")
 		}
 		spec.Start, spec.End = &from, &until
 		if earliest.IsZero() || from.Before(earliest) {
@@ -178,7 +193,7 @@ func (s *Store) EnqueueDownloadGroup(ctx context.Context, owner string, start, e
 			if err != nil {
 				return DownloadGroup{}, false, err
 			}
-			if spec.Source == "era5" {
+			if copernicus.SupportsSource(spec.Source) {
 				data, err := json.Marshal(spec.Inputs)
 				if err != nil {
 					return DownloadGroup{}, false, err

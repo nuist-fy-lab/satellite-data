@@ -17,7 +17,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/producttime"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
@@ -27,17 +27,17 @@ type Coordinator struct {
 	registry   *provider.Registry
 	store      *state.Store
 	downloader *downloader.Client
-	cds        CDSOrders
+	onDemand   OnDemandOrders
 	wg         sync.WaitGroup
 }
 
-func New(registry *provider.Registry, store *state.Store, client *downloader.Client, cds ...CDSOrders) (*Coordinator, error) {
+func New(registry *provider.Registry, store *state.Store, client *downloader.Client, onDemand ...OnDemandOrders) (*Coordinator, error) {
 	if registry == nil || store == nil || client == nil {
 		return nil, errors.New("download coordinator requires registry, store and downloader client")
 	}
 	c := &Coordinator{registry: registry, store: store, downloader: client}
-	if len(cds) > 0 {
-		c.cds = cds[0]
+	if len(onDemand) > 0 {
+		c.onDemand = onDemand[0]
 	}
 	return c, nil
 }
@@ -62,7 +62,7 @@ func ProviderForSource(sourceID string) (string, bool) {
 	switch sourceID {
 	case "goes16", "goes17", "goes18", "goes19":
 		return "goes", true
-	case "modis", "viirs", "mtg", "iasi", "iasi-ng", "earthcare", "calipso", "cloudsat", "gpm", "era5":
+	case "modis", "viirs", "mtg", "iasi", "iasi-ng", "earthcare", "calipso", "cloudsat", "gpm", "era5", "cams":
 		return sourceID, true
 	case "himawari8", "himawari9":
 		return sourceID, true
@@ -93,9 +93,9 @@ func (c *Coordinator) discoveryLoop(ctx context.Context, providerID string) {
 			continue
 		}
 		if err := c.advanceDiscovery(ctx, request); err != nil {
-			var response *era5.HTTPError
+			var response *copernicus.HTTPError
 			invalidInputs := errors.As(err, &response) && (response.Status == 400 || response.Status == 422)
-			if errors.Is(err, era5.ErrSubmissionUncertain) || errors.Is(err, era5.ErrInvalidRequest) || invalidInputs {
+			if errors.Is(err, copernicus.ErrSubmissionUncertain) || errors.Is(err, copernicus.ErrInvalidRequest) || invalidInputs {
 				_ = c.store.FailDownloadOrder(context.WithoutCancel(ctx), request.ID, err)
 				timer.Reset(25 * time.Millisecond)
 				continue
@@ -111,8 +111,8 @@ func (c *Coordinator) discoveryLoop(ctx context.Context, providerID string) {
 }
 
 func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.DownloadRequest) error {
-	if request.ProviderID == "era5" {
-		return c.advanceERA5(ctx, request)
+	if copernicus.SupportsSource(request.SourceID) {
+		return c.advanceOnDemand(ctx, request)
 	}
 	p, err := c.registry.Provider(request.SourceID)
 	if err != nil {

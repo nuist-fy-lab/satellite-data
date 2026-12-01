@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -642,25 +642,25 @@ func TestCDSJobPinsCredentialAcrossRestartAndRejectsMutation(t *testing.T) {
 		return reply(200, `{"jobID":"fixture-job","status":"successful"}`), nil
 	})}
 	service := NewService(s, client)
-	job, err := service.Submit(t.Context(), era5.Submission{CollectionID: "era5:reanalysis-era5-single-levels", Inputs: map[string]json.RawMessage{"variable": json.RawMessage(`["2m_temperature"]`)}})
+	job, err := service.Submit(t.Context(), copernicus.Submission{CollectionID: "era5:reanalysis-era5-single-levels", Inputs: map[string]json.RawMessage{"variable": json.RawMessage(`["2m_temperature"]`)}})
 	if err != nil || job.ID != "fixture-job" {
 		t.Fatal("CDS submission failed", err)
 	}
 	restarted := NewService(s, client)
-	if _, err := restarted.Job(t.Context(), job.ID); err != nil {
+	if _, err := restarted.Job(t.Context(), "era5", job.ID); err != nil {
 		t.Fatal("restart lost job binding", err)
 	}
 	if _, err := s.UpsertCredential(t.Context(), CredentialSpec{ID: id, Alias: "era5", Kind: "cds", Secret: Secret{Token: "changed-fixture"}, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	before := calls
-	if _, err := restarted.Job(t.Context(), job.ID); !errors.Is(err, ErrChangedCredential) {
+	if _, err := restarted.Job(t.Context(), "era5", job.ID); !errors.Is(err, ErrChangedCredential) {
 		t.Fatal("changed credential accepted", err)
 	}
 	if calls != before {
 		t.Fatal("changed identity reached CDS")
 	}
-	if _, err := restarted.Job(t.Context(), "unowned-job"); err == nil {
+	if _, err := restarted.Job(t.Context(), "era5", "unowned-job"); err == nil {
 		t.Fatal("unowned job queried")
 	}
 }

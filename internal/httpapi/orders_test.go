@@ -13,6 +13,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/app"
 	"github.com/nuist-fy-lab/satellite-data/internal/authstore"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
@@ -45,9 +46,13 @@ func TestOneProductOnlyOrderForEveryRegisteredSource(t *testing.T) {
 		t.Run(source.ID, func(t *testing.T) {
 			product := source.ID + ":fixture-product"
 			inputs := map[string]any{}
-			if source.ID == "era5" {
+			switch source.ID {
+			case copernicus.ERA5:
 				product = "era5:reanalysis-era5-single-levels"
 				inputs["variable"] = []string{"2m_temperature"}
+			case copernicus.CAMS:
+				product = "cams:" + copernicus.EAC4
+				inputs["variable"] = []string{"particulate_matter_2.5um"}
 			}
 			if err := s.UpsertProducts(t.Context(), source.ID, []model.Product{{ProductKey: product, SourceID: source.ID}}); err != nil {
 				t.Fatal(err)
@@ -85,7 +90,7 @@ func TestOneProductOnlyOrderForEveryRegisteredSource(t *testing.T) {
 		t.Fatalf("all-source catalogue: %d %s", w.Code, w.Body.String())
 	}
 	for _, item := range catalog.Products {
-		if item.SourceID == "era5" && item.OrderMode != "on-demand" {
+		if copernicus.SupportsSource(item.SourceID) && item.OrderMode != "on-demand" {
 			t.Fatal("on-demand catalogue incorrectly advertises a granule archive")
 		}
 	}

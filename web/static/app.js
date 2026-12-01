@@ -430,6 +430,8 @@ function selectedCalendarProducts() {
   return [selected, ...bySatellite.values()];
 }
 
+const onDemandSource = source => source === 'era5' || source === 'cams';
+
 const sourceFamilyLabels = Object.freeze({
   goes: 'GOES',
   himawari: 'Himawari',
@@ -443,6 +445,7 @@ const sourceFamilyLabels = Object.freeze({
   'iasi-ng': 'IASI-NG / Metop-SG',
   mtg: 'MTG',
   era5: 'ERA5',
+  cams: 'CAMS EAC4',
 });
 const sourceFamilyOrder = Object.keys(sourceFamilyLabels);
 function sourceFamilyID(sourceID) {
@@ -459,7 +462,7 @@ function familySources(familyID) {
 function sourceFamilies() {
   const grouped = new Map();
   for (const source of state.sources) {
-    if (source.id === 'era5') continue;
+    if (onDemandSource(source.id)) continue;
     const id = sourceFamilyID(source.id);
     if (!grouped.has(id)) grouped.set(id, []);
     grouped.get(id).push(source);
@@ -611,7 +614,7 @@ function rebuildFilters(changed = 'source', update = true, saved = {}) {
     productEl.value = variant?.id || ALL_PRODUCTS;
   } else if (counterpart && products.some(item => calendarProductType(item) === counterpart)) productEl.value = products.find(item => calendarProductType(item) === counterpart).id;
   else if (products.length) productEl.value = products[0].id;
-  const reanalysis = sourceEl.value === 'era5';
+  const reanalysis = onDemandSource(sourceEl.value);
   $('#satellite-filter-label').textContent = reanalysis ? '机构' : '卫星';
   $('#instrument-filter-label').textContent = reanalysis ? '数据集' : '仪器';
   $('#level-filter-label').textContent = reanalysis ? '类型' : '级别';
@@ -699,7 +702,7 @@ function updateSelectedProduct({year} = {}) {
     resetCalendarYear();
     clearTimeout(state.dayPoll);
     $('#product-title').textContent = product.metadata.title || product.product;
-    $('#product-meta').textContent = [product.metadata.temporal_start?.slice(0, 10), product.metadata.temporal_end?.slice(0, 10)].filter(Boolean).join(' 至 ') + ' · CDS 按需生成 · 本地未归档';
+    $('#product-meta').textContent = [product.metadata.temporal_start?.slice(0, 10), product.metadata.temporal_end?.slice(0, 10)].filter(Boolean).join(' 至 ') + ' · 按需生成';
     return;
   }
   loadYear();
@@ -745,37 +748,82 @@ function renderProductDetails(product) {
   productEl.title = rows.map(([label, value]) => `${label}: ${value}`).join('\n');
 }
 
+function reanalysisEnums(schema, key) {
+  const definition = schema.inputs[key]?.schema || {};
+  return definition.enum || definition.items?.enum || [];
+}
+
+function reanalysisOptions(node, values, labels = {}) {
+  node.replaceChildren(...values.map(value => new Option(labels[value] || String(value).replaceAll('_', ' '), value)));
+  node.disabled = !values.length;
+}
+
+function reanalysisLevelKey(schema) {
+  if (schema.variables_by_level) return $('#era5-vertical').value;
+  return schema.inputs.pressure_level ? 'pressure_level' : 'single';
+}
+
+function setReanalysisLevel() {
+  const schema = state.era5.schema;
+  if (!schema) return;
+  const key = reanalysisLevelKey(schema);
+  reanalysisOptions($('#era5-variables'), schema.variables_by_level?.[key] || reanalysisEnums(schema, 'variable'));
+  const levels = key === 'single' ? [] : [...reanalysisEnums(schema, key)].sort((a, b) => Number(a) - Number(b));
+  const list = $('#era5-pressure');
+  reanalysisOptions(list, levels);
+  list.required = levels.length > 0;
+  $('#era5-pressure-field').classList.toggle('hidden', !levels.length);
+  $('#era5-pressure-label').textContent = key === 'model_level' ? '模式层' : '气压层 (hPa)';
+}
+
+function setReanalysisSubmitState() {
+  const {schema, selected, submitting} = state.era5;
+  $('#era5-submit').disabled = !schema || submitting;
+  $('#era5-raw-submit').disabled = !schema || submitting || !selected || isCAMS(selected);
+}
+
+function isCAMS(product) { return product.id.startsWith('cams:'); }
+
 async function prepareERA5(product, seq) {
-  $('#era5-status').textContent = '读取 CDS 参数…';
+  const cams = isCAMS(product);
+  const store = cams ? 'ADS' : 'CDS';
+  $('#era5-status').textContent = `读取 ${store} 参数…`;
   try {
-    const schema = await json('/api/v1/era5/schema?collection=' + encodeURIComponent(product.id));
+    const endpoint = cams ? '/api/v1/reanalysis/schema' : '/api/v1/era5/schema';
+    const schema = await json(endpoint + '?collection=' + encodeURIComponent(product.id));
     if (seq !== state.era5.seq) return;
     state.era5.schema = schema;
-    for (const [id, key] of [['variables', 'variable'], ['pressure', 'pressure_level'], ['type', 'product_type'], ['format', 'data_format'], ['time', 'time']]) {
+    const vertical = $('#era5-vertical');
+    vertical.value = 'single';
+    vertical.disabled = !schema.variables_by_level;
+    $('#era5-vertical-field').classList.toggle('hidden', vertical.disabled);
+    setReanalysisLevel();
+    for (const [id, key] of [['type', 'product_type'], ['format', 'data_format'], ['time', 'time']]) {
       const node = $('#era5-' + id);
-      const definition = schema.inputs[key]?.schema || {};
-      const values = definition.enum || definition.items?.enum || [];
-      node.replaceChildren();
-      for (const value of values) node.add(new Option(String(value).replaceAll('_', ' '), value));
-      node.disabled = !values.length;
-      if (definition.default && !node.multiple) node.value = definition.default;
+      const values = reanalysisEnums(schema, key);
+      reanalysisOptions(node, values, {netcdf: 'NetCDF', netcdf_zip: 'NetCDF（ZIP）', grib: 'GRIB'});
+      const defaultValue = schema.inputs[key]?.schema?.default;
+      if (defaultValue && !node.multiple) node.value = defaultValue;
+      if (cams && key === 'data_format' && values.includes('netcdf_zip')) node.value = 'netcdf_zip';
       if (key === 'time') for (const option of node.options) option.selected = product.cadence !== 'monthly' || option.value === '00:00';
     }
     const monthly = product.cadence === 'monthly';
-    const date = $('#era5-date');
-    date.type = monthly ? 'month' : 'date';
-    date.min = (product.metadata.temporal_start || '').slice(0, monthly ? 7 : 10);
-    date.max = (product.metadata.temporal_end || '').slice(0, monthly ? 7 : 10);
-    date.value = date.max;
-    $('#era5-pressure-field').classList.toggle('hidden', !schema.inputs.pressure_level);
-    $('#era5-pressure').required = Boolean(schema.inputs.pressure_level);
+    for (const id of ['#era5-date', '#era5-end']) {
+      const date = $(id);
+      date.type = monthly ? 'month' : 'date';
+      date.placeholder = monthly ? 'YYYY-MM' : 'YYYY-MM-DD';
+      date.min = (product.metadata.temporal_start || '').slice(0, monthly ? 7 : 10);
+      date.max = (product.metadata.temporal_end || '').slice(0, monthly ? 7 : 10);
+      date.value = date.max;
+    }
     $('#era5-type-field').classList.toggle('hidden', !schema.inputs.product_type);
     $('#era5-time-field').classList.toggle('hidden', !schema.inputs.time);
     $('#era5-time').required = Boolean(schema.inputs.time);
     $('#era5-area').disabled = !schema.inputs.area;
+    $('#era5-job-panel').classList.toggle('hidden', cams);
     $('#era5-status').textContent = '';
-    $('#era5-submit').disabled = state.era5.submitting;
-    $('#era5-job-id').value ||= localStorage.getItem('satellite-data-era5-job') || '';
+    setReanalysisSubmitState();
+    if (!cams) $('#era5-job-id').value ||= localStorage.getItem('satellite-data-era5-job') || '';
   } catch (error) {
     if (seq === state.era5.seq) $('#era5-status').textContent = error.message;
   }
@@ -783,18 +831,47 @@ async function prepareERA5(product, seq) {
 
 function selectedValues(node) { return [...node.selectedOptions].map(option => option.value); }
 
+function reanalysisDate(value, monthly) {
+  if (!(monthly ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/).test(value)) return null;
+  const [year, month, day = 1] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, monthly ? 7 : 10) !== value) return null;
+  return date;
+}
+
 async function submitERA5(event) {
   event.preventDefault();
-  if (!state.era5.schema || state.era5.submitting) return;
-  const schema = state.era5.schema;
-  const collection = state.era5.selected?.id;
-  if (!collection) return;
-  const seq = state.era5.seq;
-  const date = $('#era5-date').value.split('-');
-  const inputs = {variable: selectedValues($('#era5-variables')), year: [date[0]], month: [date[1]]};
-  if (schema.inputs.day) inputs.day = [date[2]];
+  const {selected: product, schema, seq, submitting} = state.era5;
+  if (!product || !schema || submitting) return;
+  const raw = event.submitter?.value === 'raw' && !isCAMS(product);
+  const monthly = product.cadence === 'monthly';
+  const startField = $('#era5-date');
+  const endField = raw ? startField : $('#era5-end');
+  const first = reanalysisDate(startField.value, monthly);
+  const last = reanalysisDate(endField.value, monthly);
+  for (const [field, date] of [[startField, first], [endField, last]]) {
+    const invalid = !date || (field.min && field.value < field.min) || (field.max && field.value > field.max);
+    if (!invalid) continue;
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
+    $('#era5-status').textContent = monthly ? '请选择可用月份，格式为 YYYY-MM' : '请选择可用数据日期';
+    return;
+  }
+  if (last < first) {
+    endField.setAttribute('aria-invalid', 'true');
+    endField.focus();
+    $('#era5-status').textContent = '末日期须等于或晚于起始日期';
+    return;
+  }
+  const end = new Date(last);
+  if (monthly) end.setUTCMonth(end.getUTCMonth() + 1);
+  else end.setUTCDate(end.getUTCDate() + 1);
+  const count = monthly ? (last.getUTCFullYear() - first.getUTCFullYear()) * 12 + last.getUTCMonth() - first.getUTCMonth() + 1 :
+    (end - first) / 86400000;
+  const inputs = {variable: selectedValues($('#era5-variables'))};
   if (schema.inputs.time) inputs.time = selectedValues($('#era5-time'));
-  if (schema.inputs.pressure_level) inputs.pressure_level = selectedValues($('#era5-pressure'));
+  const vertical = reanalysisLevelKey(schema);
+  if (vertical !== 'single') inputs[vertical] = selectedValues($('#era5-pressure'));
   if (schema.inputs.product_type) inputs.product_type = [$('#era5-type').value];
   if (schema.inputs.data_format) inputs.data_format = $('#era5-format').value;
   if (schema.inputs.download_format) inputs.download_format = 'unarchived';
@@ -805,43 +882,63 @@ async function submitERA5(event) {
       return;
     }
   }
+  const from = first.toISOString().slice(0, 10);
+  if (raw) {
+    const values = from.split('-');
+    for (const [i, key] of ['year', 'month', 'day'].entries()) {
+      if (schema.inputs[key]) inputs[key] = schema.inputs[key]?.schema?.type === 'string' ? values[i] : [values[i]];
+    }
+  }
+
   state.era5.submitting = true;
+  setReanalysisSubmitState();
   try {
-    if (!await confirmERA5Order(state.era5.selected, inputs, $('#era5-date').value) || seq !== state.era5.seq) return;
-    $('#era5-submit').disabled = true;
+    const dates = startField.value === endField.value ? startField.value : `${startField.value} 至 ${endField.value}`;
+    if (!await confirmERA5Order(product, inputs, dates, count, raw) || seq !== state.era5.seq) return;
     $('#era5-status').textContent = '提交中…';
-    $('#era5-result').classList.add('hidden');
-    const job = await json('/api/v1/era5/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({collection, inputs})});
-    localStorage.setItem('satellite-data-era5-job', job.jobID);
+    const endpoint = raw ? '/api/v1/era5/requests' : '/api/v1/downloads';
+    const body = raw ? {collection: product.id, inputs} :
+      {collection: product.id, start: from, end: end.toISOString().slice(0, 10), inputs};
+    const result = await json(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    if (raw) localStorage.setItem('satellite-data-era5-job', result.jobID);
     if (seq !== state.era5.seq) return;
-    $('#era5-job-id').value = job.jobID;
-    $('#era5-status').textContent = `CDS ${job.status} · ${job.jobID}`;
+    if (raw) {
+      $('#era5-result').classList.add('hidden');
+      $('#era5-job-id').value = result.jobID;
+      $('#era5-status').textContent = `CDS ${result.status} · ${result.jobID}`;
+    } else {
+      $('#era5-status').textContent = result.created ? `已提交归档订单 #${result.task_id}` : `已有归档订单 #${result.task_id}`;
+      $('#era5-order-link').classList.remove('hidden');
+    }
   } catch (error) {
-    if (seq === state.era5.seq) $('#era5-status').textContent = error.status === 401 ? '需要管理员登录' : `${error.message} · 提交状态未确认，请在 CDS 请求记录中核对后再重试`;
+    if (seq !== state.era5.seq) return;
+    $('#era5-status').textContent = raw && error.status === 401 ? '需要管理员登录' : error.message;
   } finally {
     state.era5.submitting = false;
-    $('#era5-submit').disabled = !state.era5.schema;
+    setReanalysisSubmitState();
   }
 }
 
-function confirmERA5Order(product, inputs, date) {
+function confirmERA5Order(product, inputs, dates, count, raw) {
   const resolution = Number.parseFloat(product.resolution || product.metadata?.spatial_resolution);
   const [north, west, south, east] = inputs.area || [90, -180, -90, 180];
-  // One field per variable, pressure level and requested time. CDS packs
-  // the result according to format, so show the uncompressed reference.
   const gridPoints = (Math.floor((north - south) / resolution + 1e-8) + 1) *
     Math.min(Math.round(360 / resolution), Math.floor((east - west) / resolution + 1e-8) + 1);
-  const bytes = gridPoints * inputs.variable.length * (inputs.pressure_level?.length || 1) * (inputs.time?.length || 1) * 4;
+  const levels = inputs.pressure_level || inputs.model_level;
+  const members = inputs.product_type?.[0]?.includes('ensemble_members') ? 10 : 1;
+  const bytes = gridPoints * inputs.variable.length * (levels?.length || 1) * (inputs.time?.length || 1) * members * count * 4;
   const fields = [
     ['数据集', product.metadata?.title || product.id],
-    ['数据日期', date + ' UTC'],
+    ['数据日期', dates + ' UTC'],
     ['变量', inputs.variable.join('、')],
     ['气压层', inputs.pressure_level?.join('、')],
+    ['模式层', inputs.model_level?.join('、')],
     ['时次', inputs.time?.join('、')],
     ['区域 N/W/S/E', inputs.area?.join(' / ')],
     ['产品类型', inputs.product_type?.join('、')],
-    ['格式', inputs.data_format],
+    ['格式', inputs.data_format === 'netcdf_zip' ? 'NetCDF（ZIP）' : inputs.data_format],
   ];
+  $('#era5-confirm-title').textContent = raw ? '确认 CDS 作业' : '确认归档订单';
   $('#era5-confirm-summary').innerHTML =
     '<p class="download-confirm-estimate">' + (Number.isFinite(bytes) && bytes > 0 ?
       '未压缩参考容量约 ' + formatCapacity(bytes) : '容量暂不可估算') + '</p>' +
@@ -887,9 +984,9 @@ async function loadERA5Catalog() {
   const ticket = ++state.era5.catalogSeq;
   $('#era5-status').textContent = '读取目录…';
   try {
-    const catalog = await json('/api/products?source=era5');
+    const catalogs = await Promise.all(['era5', 'cams'].map(source => json('/api/products?source=' + source)));
     if (ticket !== state.era5.catalogSeq) return;
-    state.era5.catalog = (catalog || []).map(normalizeCatalogProduct);
+    state.era5.catalog = catalogs.flatMap(products => products || []).map(normalizeCatalogProduct);
     const node = $('#era5-dataset');
     const previous = node.value || localStorage.getItem('satellite-data-era5-dataset');
     node.replaceChildren();
@@ -908,7 +1005,10 @@ async function selectERA5Dataset() {
   const seq = ++state.era5.seq;
   state.era5.schema = null;
   state.era5.selected = product ? {id: product.product_key, cadence: product.cadence, resolution: product.resolution, metadata: product.metadata} : null;
-  $('#era5-submit').disabled = true;
+  setReanalysisSubmitState();
+  $('#era5-job-panel').classList.toggle('hidden', !product || isCAMS(state.era5.selected));
+  $('#era5-order-link').classList.add('hidden');
+  $('#era5-result').classList.add('hidden');
   if (!product) { $('#era5-status').textContent = '目录无数据集'; return; }
   localStorage.setItem('satellite-data-era5-dataset', product.product_key);
   $('#era5-dataset-meta').textContent = [product.resolution, product.cadence, product.metadata?.temporal_start?.slice(0,10), product.metadata?.temporal_end?.slice(0,10)].filter(Boolean).join(' · ');
@@ -919,7 +1019,7 @@ async function loadERA5Inventory() {
   const ticket = ++state.era5.inventorySeq;
   $('#era5-inventory-status').textContent = '读取库存…';
   try {
-    const [payload, module] = await Promise.all([json('/api/v1/era5/inventory'), import('/era5-inventory.js?v=2')]);
+    const [payload, module] = await Promise.all([json('/api/v1/reanalysis/inventory'), import('/era5-inventory.js?v=3')]);
     if (ticket !== state.era5.inventorySeq) return;
     state.era5.inventory = payload;
     module.initialize(payload);
@@ -944,7 +1044,7 @@ async function loadEncyclopedia() {
       modulePromise,
     ]);
     if (ticket !== state.encyclopedia.loading) return;
-    state.encyclopedia.catalog = (products || []).filter(product => product.source_id !== 'era5').map(normalizeCatalogProduct);
+    state.encyclopedia.catalog = (products || []).filter(product => !onDemandSource(product.source_id)).map(normalizeCatalogProduct);
     module.initialize(state.encyclopedia.catalog);
     $('#catalog-status').textContent = '';
   } catch (error) { if (ticket === state.encyclopedia.loading) $('#catalog-status').textContent = error.message; }
@@ -3679,7 +3779,7 @@ async function loadDownloadCatalog() {
         state.downloads.catalog = [];
         started = true;
       }
-      const next = chunk.filter(product => product.source_id !== 'era5' && (!allowed.size || allowed.has(product.source_id)))
+      const next = chunk.filter(product => !onDemandSource(product.source_id) && (!allowed.size || allowed.has(product.source_id)))
         .map(normalizeCatalogProduct);
       if (next.length) {
         state.downloads.catalog.push(...next);
@@ -3706,7 +3806,7 @@ function initializeDownloadSubmit() {
 
 function downloadInputZone() {
   // CDS orders require whole UTC dates, regardless of the list display zone.
-  return selectedDownloadProducts().some(product => product.source_id === 'era5') ? 'UTC' : state.downloads.displayZone;
+  return selectedDownloadProducts().some(product => onDemandSource(product.source_id)) ? 'UTC' : state.downloads.displayZone;
 }
 
 function downloadTimes(settings = {mode: 'all'}, zone = downloadInputZone()) {
@@ -4664,6 +4764,7 @@ const credentialTypes = {
   earthcare: {name: 'ESA MAAP Token', url: 'https://portal.maap.eo.esa.int/ini/services/auth/token/90dToken.php', fields: [['token', '长期 Token']]},
   eumetsat: {name: 'EUMETSAT API 凭据', url: 'https://api.eumetsat.int/api-key/', fields: [['consumer_key', 'Consumer Key'], ['consumer_secret', 'Consumer Secret']]},
   cloudsat: {name: 'CloudSat THREDDS 账号', url: 'https://www.cloudsat.cira.colostate.edu/order/THREDDS-OpeNDAP-access', fields: [['username', '用户名'], ['password', 'THREDDS 密码']]},
+  ads: {name: 'ADS Token', url: 'https://ads.atmosphere.copernicus.eu/profile', fields: [['token', '个人访问 Token']]},
   cds: {name: 'CDS Token', url: 'https://cds.climate.copernicus.eu/profile', fields: [['token', '个人访问 Token']]},
 };
 
@@ -5440,6 +5541,13 @@ function bind() {
   $('#refresh-sources').addEventListener('click', () => loadSources());
   $('#era5-form').addEventListener('submit', submitERA5);
   $('#era5-refresh').addEventListener('click', refreshERA5);
+  $('#era5-vertical').addEventListener('change', setReanalysisLevel);
+  $('#era5-levels-all').addEventListener('click', () => {
+    for (const option of $('#era5-pressure').options) option.selected = true;
+  });
+  for (const id of ['#era5-date', '#era5-end']) {
+    $(id).addEventListener('input', () => $(id).removeAttribute('aria-invalid'));
+  }
   $('#era5-dataset').addEventListener('change', selectERA5Dataset);
   $('#era5-inventory-refresh').addEventListener('click', loadERA5Inventory);
   document.querySelectorAll('[data-era5-tab]').forEach(node => node.addEventListener('click', () => selectERA5Tab(node.dataset.era5Tab)));

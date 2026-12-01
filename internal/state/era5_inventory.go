@@ -16,6 +16,7 @@ type ERA5InventoryFile struct {
 	End        string    `json:"end,omitempty"`
 	Variables  []string  `json:"variables"`
 	Levels     []string  `json:"levels"`
+	LevelType  string    `json:"level_type,omitempty"`
 	Times      []string  `json:"times"`
 	Area       []float64 `json:"area"`
 	Provenance string    `json:"provenance"`
@@ -34,47 +35,57 @@ type ERA5Inventory struct {
 // Inventory requires an indexed local file. Verification additionally requires
 // its persisted size and mtime to match. Remote CDS results alone are not stock.
 func (s *Store) ERA5Inventory(ctx context.Context) (ERA5Inventory, error) {
+	return s.OnDemandInventory(ctx, "era5")
+}
+
+func (s *Store) OnDemandInventory(ctx context.Context, source string) (ERA5Inventory, error) {
 	result := ERA5Inventory{Files: make([]ERA5InventoryFile, 0), GeneratedAt: formatTime(time.Now())}
-	rows, err := s.db.QueryContext(ctx, `SELECT f.path,f.size,COALESCE(v.official_collection,'era5:unclassified'),
+	rows, err := s.db.QueryContext(ctx, `SELECT f.path,f.size,COALESCE(v.official_collection,''),
+ CASE WHEN v.source_id IN ('era5','cams') THEN v.source_id ELSE o.source_id END,
  COALESCE(d.start_ts,p.start_ts,''),COALESCE(d.end_ts,p.end_ts,''),COALESCE(d.inputs_json,p.inputs_json,i.inputs_json,'{}'),f.state,
- CASE WHEN v.source_id='era5' AND f.state='ok' AND f.size=v.size AND f.mtime_ns=v.mtime_ns THEN 1 ELSE 0 END
+ CASE WHEN v.source_id IN ('era5','cams') AND f.state='ok' AND f.size=v.size AND f.mtime_ns=v.mtime_ns THEN 1 ELSE 0 END
  FROM local_files f LEFT JOIN verified_archive_files v ON v.path=f.path
  LEFT JOIN local_file_origins o ON o.path=f.path
  LEFT JOIN era5_result_manifest m ON m.downloader_task_id=(SELECT mm.downloader_task_id FROM era5_result_manifest mm
-   WHERE mm.collection_id=v.official_collection AND mm.job_id=replace(v.official_item,'era5:','')
+   WHERE mm.collection_id=v.official_collection AND mm.job_id=replace(v.official_item,v.source_id || ':','')
    AND mm.asset_id=v.official_asset ORDER BY mm.downloader_task_id DESC LIMIT 1)
  LEFT JOIN era5_result_slices d ON d.downloader_task_id=m.downloader_task_id
  LEFT JOIN era5_order_parts p ON p.request_id=m.request_id AND p.job_id=m.job_id
  LEFT JOIN era5_order_inputs i ON i.request_id=m.request_id
- WHERE v.source_id='era5' OR o.source_id='era5'
- ORDER BY v.official_collection,f.path`)
+ WHERE (v.source_id IN ('era5','cams') OR o.source_id IN ('era5','cams'))
+ AND (?='' OR v.source_id=? OR o.source_id=?)
+ ORDER BY v.official_collection,f.path`, source, source, source)
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var path, encoded string
+		var path, encoded, fileSource string
 		file := ERA5InventoryFile{Variables: []string{}, Levels: []string{}, Times: []string{}, Area: []float64{}, Provenance: "verified_file"}
-		if err := rows.Scan(&path, &file.Bytes, &file.Dataset, &file.Start, &file.End, &encoded, &file.State, &file.Verified); err != nil {
+		if err := rows.Scan(&path, &file.Bytes, &file.Dataset, &fileSource, &file.Start, &file.End, &encoded, &file.State, &file.Verified); err != nil {
 			return result, err
 		}
 		if !file.Verified {
 			file.Provenance = "scanned_file_unverified"
 			result.Unverified++
-			file.Dataset = "era5:unclassified"
+			file.Dataset = fileSource + ":unclassified"
 			file.Start = ""
 			file.End = ""
 			encoded = "{}"
 		}
 		file.Name = filepath.Base(path)
-		if !strings.HasPrefix(file.Dataset, "era5:") {
-			file.Dataset = "era5:" + file.Dataset
+		if !strings.HasPrefix(file.Dataset, fileSource+":") {
+			file.Dataset = fileSource + ":" + file.Dataset
 		}
 		var inputs map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(encoded), &inputs); err != nil {
 			return result, err
 		}
-		for key, target := range map[string]*[]string{"variable": &file.Variables, "pressure_level": &file.Levels, "time": &file.Times} {
+		levelKey := "pressure_level"
+		if len(inputs["model_level"]) > 0 {
+			levelKey, file.LevelType = "model_level", "model"
+		}
+		for key, target := range map[string]*[]string{"variable": &file.Variables, levelKey: &file.Levels, "time": &file.Times} {
 			if raw := inputs[key]; len(raw) > 0 {
 				if json.Unmarshal(raw, target) != nil {
 					var value string

@@ -5,14 +5,14 @@ import (
 	"net/http"
 )
 
-type cdsAuthorizer struct{ token string }
+type copernicusAuthorizer struct{ token, host string }
 
-func (c *cdsAuthorizer) Authorize(_ context.Context, req *http.Request) error {
+func (c *copernicusAuthorizer) Authorize(_ context.Context, req *http.Request) error {
 	if c.token == "" {
 		return ErrNoRoute
 	}
-	if req.URL.Scheme != "https" || req.URL.Host != "cds.climate.copernicus.eu" {
-		return &CredentialError{Detail: "CDS credential is restricted to the official API"}
+	if req.URL.Scheme != "https" || req.URL.Host != c.host {
+		return &CredentialError{Detail: "Copernicus credential is restricted to its official API"}
 	}
 	req.Header.Set("PRIVATE-TOKEN", c.token)
 	return nil

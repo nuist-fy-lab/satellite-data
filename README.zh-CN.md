@@ -45,13 +45,14 @@ satellite-data-downloader ──► 经校验的正式科研归档
 | **GPM** | 核心卫星 DPR、GMI 和联合反演产品，IMERG Early、Late、Final 降水 | NASA CMR 目录 + Earthdata Login 认证的 GES DISC HTTPS |
 | **CloudSat** | 2B-GEOPROF / CPR | CIRA DPC THREDDS 目录 + 认证 HTTPServer |
 | **ERA5 / ERA5-Land** | 逐时 / 月平均单层与等压面 | Copernicus CDS STAC 目录 + 异步子集定制提取 |
+| **CAMS EAC4** | 全球大气成分再分析，三小时时次，含单层、气压层与模式层 | Copernicus ADS STAC 目录与异步子集提取 |
 
 ## 核心特性
 
 - **下载任务与三层去重**：一次提交最多 32 个产品，各产品可分别设置观测区间、日历周期、扫描时次和波段，由中心自动调度。系统对同一用户重复提交、跨任务同文件请求和已核验归档文件分别去重。见[产品时间选择](docs/download-tasks.md)。
 - **自动可用性日历与增量归档索引**：支持静止卫星固定时次网格与极轨卫星过境事件时间轴的年度/日内通道级覆盖展示。后台索引器按数据源自适应限速，自动同步本地归档变更与上游官方目录。
 - **集中式凭据与路由管控**：所有上游账号、Token、CDS 密钥及代理策略均在 `satellited` 中心加密存储，由管理员统一维护，不对普通用户或下载器暴露明文凭据。
-- **统一的 ERA5 按需定制与归档**：既支持通过统一订单接口自动按天/按月拆分、轮询、校验并归档 ERA5 数据，也支持管理员直接调用底层 CDS 任务接口。
+- **按需申请与归档**。在网页「再分析数据」或 CLI 选择 ERA5、ERA5-Land 或 CAMS EAC4 的变量、层、时次和区域。中心按 UTC 月组织请求，按请求规模拆批，异步下载并核验归档。
 
 ## CLI 使用指南
 
@@ -100,17 +101,26 @@ satellite download submit \
   --product goes18:ABI-L1b-RadF \
   --start 2023-05-03 --end 2023-05-10
 
-# 统一 ERA5 子集下载订单（中心自动按日/月拆分并归档）
+# ERA5 子集归档订单（--end 含当日）
 satellite download submit \
   --product era5:reanalysis-era5-single-levels \
   --start 2024-01-01 --end 2024-01-02 \
   --variable 2m_temperature \
   --area 32.25,118.5,32,118.75
 
+# CAMS EAC4 单层示例，申请 2020 年 2 月全部 8 个 UTC 时次
+satellite download submit \
+  --product cams:cams-global-reanalysis-eac4 \
+  --start 2020-02-01 --end 2020-02-29 \
+  --variable particulate_matter_2.5um --variable total_aerosol_optical_depth_550nm \
+  --area 26,119,21,124 --data-format netcdf_zip
+
 # 查看订单状态
 satellite download status --id 1 --json
 satellite download batch-status --id 1
 ```
+
+CAMS EAC4 的气压层请求使用相同的数据集标识，增加 `--pressure-level` 并选择对应变量。单层与气压层各建一张订单。模式层可通过 `--inputs-file` 指定。NetCDF 结果以 ZIP 归档。
 
 > **说明**：管理员还可使用 `satellite era5 schema|submit|status|result` 直接操作底层 CDS 原始任务。
 
@@ -127,7 +137,8 @@ satellite download batch-status --id 1
 | `POST /api/v1/downloads` | 创建单产品或多产品持久化下载订单 |
 | `GET /api/v1/archive/index-status` | 查询本地归档扫描状态、年份覆盖与索引队列 |
 | `GET /api/v1/monitor/downloads?window=1h` | 获取按数据源隔离的吞吐率与活跃并发监控（`realtime` 至 `1w`） |
-| `GET /api/v1/era5/schema` | 获取 ERA5 数据集的官方 CDS 参数结构 |
+| `GET /api/v1/reanalysis/schema` | ERA5、ERA5-Land 与 CAMS EAC4 的请求参数结构 |
+| `GET /api/v1/reanalysis/inventory` | 再分析数据本地库存与请求溯源 |
 
 ## 仓库结构
 
@@ -142,12 +153,12 @@ internal/
   archiveevent/                归档完成事件的统一本机 IPC 契约
   central/                     加密凭据库与本机授权网关
   dataplane/                   下载队列、IPC 服务、流式校验传输与并发工作池
-  downloadcoord/               持久化订单调度、三层去重与 ERA5 编排
+  downloadcoord/               持久化订单调度、去重与再分析请求编排
   httpapi/                     REST 与 SSE 接口实现
   indexer/                     本地归档扫描与官方可用性日历索引器
   model/                       Source / Collection / Granule / Asset 领域模型
   objectstore/                 匿名 GCS 与 S3 列表客户端
-  provider/                    各数据源适配器（calipso, cloudsat, earthcare, era5, eumetsat, goes, himawari, laads）
+  provider/                    各数据源适配器（calipso, cloudsat, copernicus, earthcare, eumetsat, goes, himawari, laads）
   state/                       SQLite 与无损 PostgreSQL 持久化状态层
 web/                           内嵌零外部依赖前端界面
 deploy/                        历史 systemd 单元、主机绑定守卫与运维脚本

@@ -12,6 +12,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/producttime"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
 )
 
@@ -80,7 +81,7 @@ func (s *Store) RefreshCapacityProfiles(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if product.SourceID == "era5" {
+		if copernicus.SupportsSource(product.SourceID) {
 			continue
 		}
 		product = provider.NormalizeProduct(product)

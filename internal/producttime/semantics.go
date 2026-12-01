@@ -77,6 +77,9 @@ func applySemantics(p model.Product, profile Profile) Profile {
 			set("reanalysis", "monthly_mean", "月平均再分析", 0)
 		}
 	}
+	if p.SourceID == "cams" && code == "cams-global-reanalysis-eac4" {
+		set("reanalysis", "three_hourly", "三小时大气成分再分析", 0)
+	}
 	if p.SourceID == "mtg" {
 		switch code {
 		case "EO:EUM:DAT:0801":
