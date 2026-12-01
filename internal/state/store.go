@@ -118,6 +118,17 @@ CREATE TABLE IF NOT EXISTS local_file_origins (
  path TEXT PRIMARY KEY,
  source_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS local_reanalysis_files (
+ path TEXT PRIMARY KEY,
+ source_id TEXT NOT NULL,
+ size INTEGER NOT NULL,
+ mtime_ns INTEGER NOT NULL,
+ state TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS local_reanalysis_scan (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ scanned_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS local_slots (
   product_key TEXT NOT NULL,
@@ -495,8 +506,8 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(8)
 	warmupCtx, warmupCancel := context.WithCancel(context.Background())
-	return &Store{db: db, writer: writer, coverageWarmupCtx: warmupCtx,
-		coverageWarmupCancel: warmupCancel, coverageWarmupSlots: make(chan struct{}, 1)}, nil
+	return openWithReanalysisInventory(&Store{db: db, writer: writer, coverageWarmupCtx: warmupCtx,
+		coverageWarmupCancel: warmupCancel, coverageWarmupSlots: make(chan struct{}, 1)})
 }
 
 var pgIntegerType = regexp.MustCompile(`\bINTEGER\b`)
@@ -561,9 +572,19 @@ func openPostgres(dsn, tempTablespace string) (*Store, error) {
 		return nil, err
 	}
 	ctx2, stop := context.WithCancel(context.Background())
-	return &Store{db: db, writer: db, postgres: true, archiveScanTempSpace: tempTablespace,
+	return openWithReanalysisInventory(&Store{db: db, writer: db, postgres: true, archiveScanTempSpace: tempTablespace,
 		coverageWarmupCtx: ctx2, coverageWarmupCancel: stop,
-		coverageWarmupSlots: make(chan struct{}, 1)}, nil
+		coverageWarmupSlots: make(chan struct{}, 1)})
+}
+
+func openWithReanalysisInventory(s *Store) (*Store, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	if err := s.prepareReanalysisInventory(ctx); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("initialize reanalysis inventory: %w", err)
+	}
+	return s, nil
 }
 
 func (s *Store) Close() error {
@@ -1567,6 +1588,9 @@ func (s *Store) publishLocalFiles(ctx context.Context, conn *sql.Conn, fingerpri
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO local_file_origins(path,source_id) SELECT path,source_id FROM scanned_local_files WHERE source_id<>''
  ON CONFLICT(path) DO UPDATE SET source_id=excluded.source_id`); err != nil {
+		return false, err
+	}
+	if err := publishReanalysisLocalFiles(ctx, tx, now); err != nil {
 		return false, err
 	}
 	encodedSkipped, err := json.Marshal(skipped)
