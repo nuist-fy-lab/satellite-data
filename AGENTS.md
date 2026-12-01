@@ -18,7 +18,7 @@
 - 提交前按改动范围执行本地验证：
   - 修改 Go 代码后运行 `gofmt`、`go vet`、`go test`。涉及 `internal/state`、`internal/downloadcoord`、`internal/httpapi`、`internal/central`、`internal/egress`、`internal/dataplane/{access,store,server,transfer,pipeline}` 时补充 `go test -race`。
   - 前端保持零外部运行时构建依赖。修改 `web/` 后，对 `web/static/*.js` 和 `web/*.mjs` 逐文件运行 `node --check`，再运行 `node --test web/era5.test.mjs web/download-timezones.test.mjs web/download-order-audit.test.mjs web/calendar-index.test.mjs web/catalog-inventory.test.mjs web/modern-portal.test.mjs`。更新共享 CSS 版本时同步入口页与登录页，并按 CI 命令运行 `web/style.test.mjs`。Firefox 桌面和移动端布局由 CI 校验。
-  - 部署与 CI 脚本改动（`deploy/`）：运行 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/ci/tests -v`、`python3 -m unittest discover -s deploy/tests -p 'test_*.py'` 与 `bash -n deploy/publish-ci-release.sh`；维护与迁移脚本（`deploy/*.py`）需保持兼容生产环境 Python 3.6 语法。
+  - 部署、维护和迁移脚本以 Python 3.11 为最低支持版本。改动 `deploy/` 后运行 `PYTHONDONTWRITEBYTECODE=1 python3.11 -m unittest discover -s deploy/ci/tests -v`、`python3.11 -m unittest discover -s deploy/tests -p 'test_*.py'` 与 `bash -n deploy/publish-ci-release.sh`。
 - 保持 Go 纯静态可编译（无 CGO 依赖）与目录职责清晰，不引入与目标无关的框架或外部构建链。
 
 ## `c2ln6` 生产部署与运维

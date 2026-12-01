@@ -34,6 +34,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
       - name: Check CI selection and release regression tests
         run: |
           python3 -m unittest discover -s deploy/ci/tests -v
@@ -193,10 +196,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
       - name: Test deployment and maintenance tools
         run: python3 -m unittest discover -s deploy/tests -p 'test_*.py'
-      - name: Check installer and historical verifier on production Python 3.6
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace python:3.6.15-slim python3 -m unittest deploy.tests.test_apply_release deploy.tests.test_verify_earthcare_archive
       - name: Verify user units and c2ln1 host guards
         run: |
           systemd-analyze verify deploy/systemd/earthcare-verification.service deploy/systemd/earthcare-verification.timer
@@ -238,6 +242,9 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.6'
@@ -246,8 +253,6 @@ jobs:
         env:
           SATELLITE_TEST_POSTGRES_DSN: "host=127.0.0.1 port=5432 user=postgres password=ci-disposable-password dbname=satellite_test sslmode=disable"
         run: go test ./internal/state -run '^TestPostgres(CompactStateRoundTrip|RegionalOfficialProgress|DownloadTasksLegacyProjection)$' -count=1 -v
-      - name: Check migration tool parses on Python 3.6
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/workspace:ro" -w /workspace python:3.6.15-slim python3 -c "import ast; [ast.parse(open(p).read()) for p in ['deploy/migrate-satellite-state.py', 'deploy/plan-normalization.py', 'deploy/prepare-satellite-copy.py', 'deploy/migrate-satellite-bulk-shadow.py']]"
       - name: Verify complete SQLite to PostgreSQL import, normalization and reconciliation
         env:
           PGUSER: postgres
@@ -380,6 +385,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           pattern: ci-build-${{ github.run_id }}-*

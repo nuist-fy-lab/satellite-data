@@ -19,6 +19,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
       - name: Check rolling release provenance, inherited inputs and all asset digests
         env:
           GH_TOKEN: ${{ github.token }}

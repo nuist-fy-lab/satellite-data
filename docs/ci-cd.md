@@ -102,8 +102,14 @@ or restart production services.
 
 ## Production install / 生产安装
 
-Run from the workstation with Bash, Python 3, GitHub CLI and SSH access via
-`c2ln1` to `c2ln6`. Use the full commit SHA of the CI release.
+Run from the workstation with Bash, Python 3.11 or newer, GitHub CLI and SSH
+access via `c2ln1` to `c2ln6`. Use the full commit SHA of the CI release.
+Set `SATELLITE_DEPLOY_PYTHON` if the workstation interpreter is outside
+`PATH`. On `c2ln6`, the installer uses `python3.11` and loads the cluster's
+`python/3.11.12` module when needed.
+For maintenance and migration tools that import `sqlite3`, use a Python
+3.11 environment with that module available, such as the site's `fzr`
+Conda environment.
 
 ```sh
 ./deploy.sh --dry-run ci-latest <full-commit-sha>
@@ -135,13 +141,13 @@ Run **CI → Run workflow → full: true** for a complete rebuild. Run
 provide its expected SHA. An empty expected SHA accepts the published target,
 allowing newer documentation commits on `main`.
 
-Local checks for the CI implementation require only Python 3.9+ and Bash:
+Local checks for the CI implementation use Python 3.11 and Bash:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/ci/tests -v
+PYTHONDONTWRITEBYTECODE=1 python3.11 -m unittest discover -s deploy/ci/tests -v
 bash -n deploy/publish-ci-release.sh
 bash -n deploy.sh
-python3 deploy/ci/plan.py --base <published-or-merge-base-sha> --head HEAD
+python3.11 deploy/ci/plan.py --base <published-or-merge-base-sha> --head HEAD
 ```
 
 Builds and service integration tests run in GitHub Actions. Production
