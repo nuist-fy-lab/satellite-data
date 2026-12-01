@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 	"golang.org/x/net/proxy"
 )
@@ -36,6 +37,7 @@ var defaultTargets = []Target{
 	{SourceID: "iasi-ng", Name: "IASI-NG / Metop-SG", Host: "api.eumetsat.int", Port: 443},
 	{SourceID: "earthcare", Name: "EarthCARE", Host: "catalog.maap.eo.esa.int", Port: 443},
 	{SourceID: "calipso", Name: "CALIPSO", Host: "data.asdc.earthdata.nasa.gov", Port: 443},
+	{SourceID: "gpm", Name: "GPM", Host: sourceaccess.GESDISCDataHost, Port: 443},
 	{SourceID: "era5", Name: "ERA5 CDS", Host: "cds.climate.copernicus.eu", Port: 443},
 }
 

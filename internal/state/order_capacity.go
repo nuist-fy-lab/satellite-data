@@ -327,7 +327,7 @@ func nearestCapacitySample(profile capacityProfile, band int, samples map[string
 
 func catalogGranulesPerDay(p model.Product) float64 {
 	switch p.SourceID {
-	case "modis", "viirs", "calipso":
+	case "modis", "viirs", "calipso", "gpm":
 	default:
 		return 0
 	}

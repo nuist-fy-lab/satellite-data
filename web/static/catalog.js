@@ -4,6 +4,8 @@ const unique = values => [...new Set(values)].sort((a,b)=>a.localeCompare(b,unde
 const JPSS = 'https://www.nesdis.noaa.gov/s3/2024-09/24-PL-861-NOAA-NESDIS-FY25_Major_Annual_Satellite_Report.pdf';
 const HIMAWARI = 'https://www.data.jma.go.jp/mscweb/en/general/history.html';
 const MTG = 'https://www.esa.int/Applications/Observing_the_Earth/Meteorological_missions/meteosat_third_generation';
+const GPM = 'https://science.nasa.gov/mission/gpm/';
+const IMERG = 'https://gpm.nasa.gov/data/imerg';
 export const missions = {
   Terra: {launch:'1999-12-18T18:57Z',url:'https://science.nasa.gov/earth/earth-observatory/terra-launches-499/',text:'NASA 地球观测系统晨间极轨平台，观测陆地、大气、海洋与辐射收支。'},
   Aqua: {launch:'2002-05-04T09:55Z',url:'https://aqua.nasa.gov/content/about-aqua',text:'NASA 地球观测系统午后极轨平台，侧重水循环、云、海洋和陆地。'},
@@ -19,6 +21,8 @@ export const missions = {
   CloudSat: {launch:'2006-04-28T10:02Z',launchURL:'https://science.nasa.gov/earth/earth-observatory/cloudsatcalipso-launch-successfully-6510/',ended:'2023-12-20',endLabel:'任务退役',url:'https://science.nasa.gov/mission/cloudsat/',text:'以 94 GHz 云剖面雷达观测云的垂直结构，与 CALIPSO 等平台形成协同观测。'},
   CALIPSO: {launch:'2006-04-28T10:02Z',launchURL:'https://science.nasa.gov/earth/earth-observatory/cloudsatcalipso-launch-successfully-6510/',ended:'2023-08-01',endLabel:'科学观测结束',url:'https://science.nasa.gov/mission/calipso/',text:'NASA / CNES 联合任务，利用激光雷达与成像仪观测云和气溶胶的垂直结构。'},
   EarthCARE: {launch:'2024-05-28T22:20Z',url:'https://www.esa.int/Newsroom/Press_Releases/EarthCARE_launched_to_study_role_of_clouds_and_aerosols_in_Earth_s_climate',text:'ESA / JAXA 云、气溶胶和辐射联合任务，协同使用激光雷达、云雷达、成像仪和辐射计。'},
+  GPM: {launch:'2014-02-27',url:GPM,text:'NASA / JAXA 全球降水测量核心卫星，使用双频降水雷达和微波成像仪观测降水。'},
+  IMERG: {url:IMERG,text:'融合 GPM 星座等多卫星资料的格点降水估计。Final Run 还使用地面雨量站分析。'},
   MTG: {url:MTG,text:'EUMETSAT / ESA 第三代静止气象任务，分成像型 MTG-I 和探测型 MTG-S。官方集合按 MTG 系列组织，不限定单颗载星。',launches:[['MTG-I1 / Meteosat-12','2022-12-13'],['MTG-S1','2025-07-01'],['MTG-I2','2026-08-27']]},
   Metop: {url:'https://www.eumetsat.int/metop',text:'EUMETSAT 极轨气象卫星系列。Metop 搭载 IASI 高光谱红外探测仪，提供大气温湿廓线、痕量气体及地表和云辐射观测。',launches:[['Metop-A','2006-10-19'],['Metop-B','2012-09-17'],['Metop-C','2018-11-07']]},
   'Metop-A': {launch:'2006-10-19',url:'https://www.eumetsat.int/metop'},
@@ -41,6 +45,10 @@ const instruments = {
   CALIOP: ['云与气溶胶激光雷达','测量云和气溶胶垂直剖面的后向散射与偏振特征。','https://www-calipso.larc.nasa.gov/about/payload.php'],
   IIR: ['成像红外辐射计','红外辐射观测用于云的辐射特征与微物理研究。','https://www-calipso.larc.nasa.gov/about/payload.php'],
   WFC: ['广角相机','为激光雷达剖面提供周围云场的可见光图像。','https://www-calipso.larc.nasa.gov/about/payload.php'],
+  DPR: ['双频降水雷达','利用 Ku 和 Ka 波段雷达观测降水的垂直结构。',GPM],
+  GMI: ['GPM 微波成像仪','被动微波亮温用于反演降水。',GPM],
+  'DPR + GMI': ['联合反演','联合雷达回波和微波亮温估计降水。','https://gpm.nasa.gov/data/directory'],
+  IMERG: ['多卫星融合降水','提供半小时、日和月尺度的格点降水估计。',IMERG],
   ATLID: ['大气激光雷达','高光谱分辨率激光雷达，区分分子、云和气溶胶散射。','https://visuals.earth.esa.int/satellites/earthcare'],
   MSI: ['多光谱成像仪','提供云和气溶胶的水平分布，为主动仪器的窄条带剖面补充背景。','https://visuals.earth.esa.int/satellites/earthcare'],
   BBR: ['宽波段辐射计','测量地球向外的短波与长波辐射，与云和气溶胶剖面配合。','https://visuals.earth.esa.int/satellites/earthcare'],
@@ -53,7 +61,7 @@ const instruments = {
   Auxiliary: ['辅助数据','校准、几何定位或反演所需的辅助信息，不是影像观测产品。','https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/'],
   Orbit: ['轨道资料','轨道预测、重建与几何定位所需的数据，不是影像观测产品。','https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/'],
 };
-const familyNames = {goes:'GOES',himawari:'Himawari',modis:'MODIS',viirs:'VIIRS',cloudsat:'CloudSat',calipso:'CALIPSO',iasi:'IASI / Metop','iasi-ng':'IASI-NG / Metop-SG',earthcare:'EarthCARE',mtg:'MTG'};
+const familyNames = {goes:'GOES',himawari:'Himawari',modis:'MODIS',viirs:'VIIRS',gpm:'GPM',cloudsat:'CloudSat',calipso:'CALIPSO',iasi:'IASI / Metop','iasi-ng':'IASI-NG / Metop-SG',earthcare:'EarthCARE',mtg:'MTG'};
 export const family = id => id.replace(/^goes\d+$/,'goes').replace(/^himawari\d+$/,'himawari');
 export const dateText = value => !value ? '' : /^\d{4}-\d{2}-\d{2}$/.test(value) ? value+' · 日期精度' : value.replace('T',' ').replace(/Z$/,' UTC');
 export function safeURL(value) {
@@ -167,7 +175,7 @@ function descriptionPanel(name,items) {
   if(mission?.launches)facts+=mission.launches.map(([platform,date])=>`<dt>${esc(platform)}</dt><dd>${link(mission.url,dateText(date))}</dd>`).join('');
   if(mission?.ended)facts+=`<dt>${esc(mission.endLabel)}</dt><dd>${esc(mission.ended)}</dd>`;
   if(start || end)facts+=`<dt>官方集合时间范围</dt><dd>${esc(dateText(start))} 至 ${esc(dateText(end))}</dd>`;
-  return `<header class="catalog-mission"><h1>${esc(name)}</h1><p>${esc(mission?.text || '该载星与产品归属来自官方集合目录。')}</p><dl>${facts}</dl>${link(mission?.url,'任务官网')}</header>`;
+  return `<header class="catalog-mission"><h1>${esc(name)}</h1><p>${esc(mission?.text || '该载星与产品归属来自官方集合目录。')}</p><dl>${facts}</dl>${link(mission?.url,name==='IMERG'?'产品官网':'任务官网')}</header>`;
 }
 function render() {
   const token=++renderToken;
@@ -184,9 +192,9 @@ function render() {
     const own=items.filter(item=>(item.instrument || '产品组')===kind);
     const [title,text,url]=instruments[kind] || [kind,'官方集合使用的仪器或产品分类。',missions[selected.satellite]?.url];
     const section=document.createElement('section');section.className='catalog-products';
-      const physical=['MODIS','VIIRS','ABI','AHI','GLM','EXIS','SEISS','SUVI','MAG','CPR','CALIOP','IIR','WFC','ATLID','MSI','BBR'];
+      const physical=['MODIS','VIIRS','ABI','AHI','GLM','EXIS','SEISS','SUVI','MAG','CPR','CALIOP','IIR','WFC','ATLID','MSI','BBR','DPR','GMI'];
     const launch=physical.includes(kind)?missions[selected.satellite]?.launch:null;
-    section.innerHTML=`<header><h2>${esc(kind)} <span>${esc(title)}</span></h2>${link(url,'仪器官网')}</header><p>${esc(text)}</p>${launch?`<div class="catalog-instrument-date">随载星发射 · ${esc(dateText(launch))}</div>`:''}<div class="catalog-product-count">${own.length} 个官方集合</div>`;
+    section.innerHTML=`<header><h2>${esc(kind)} <span>${esc(title)}</span></h2>${link(url,['IMERG','DPR + GMI'].includes(kind)?'产品说明':'仪器官网')}</header><p>${esc(text)}</p>${launch?`<div class="catalog-instrument-date">随载星发射 · ${esc(dateText(launch))}</div>`:''}<div class="catalog-product-count">${own.length} 个官方集合</div>`;
     if(selected.satellite==='MTG' && ['FCI','LI','IRS'].includes(kind)) {
       const dates=missions.MTG.launches.filter(([platform])=>kind==='IRS'?platform.startsWith('MTG-S'):platform.startsWith('MTG-I'));
       const note=document.createElement('div');note.className='catalog-instrument-date';

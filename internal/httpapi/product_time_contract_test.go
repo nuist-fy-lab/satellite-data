@@ -27,6 +27,8 @@ func TestProductTimeTaskContractAndPersistedSummary(t *testing.T) {
 		{ProductKey: "goes18:ABI-Flood-Hourly", SourceID: "goes18"},
 		{ProductKey: "modis:C3348093425-LAADS", SourceID: "modis"},
 		{ProductKey: "goes18:ABI-L1b-RadF", SourceID: "goes18"},
+		{ProductKey: "gpm:C2723754847-GES_DISC", SourceID: "gpm", Instrument: "IMERG", Cadence: "30m"},
+		{ProductKey: "gpm:C2723754851-GES_DISC", SourceID: "gpm", Instrument: "IMERG", Cadence: "monthly"},
 	} {
 		products[p.SourceID] = append(products[p.SourceID], p)
 	}
@@ -55,6 +57,9 @@ func TestProductTimeTaskContractAndPersistedSummary(t *testing.T) {
 		{"half-hour forced times", `{"products":["modis:C3348093425-LAADS"],"start":"2024-01-01","end":"2024-01-02","times":["00:30"]}`, 400},
 		{"scan impossible scene", `{"products":["goes18:ABI-L1b-RadF"],"start":"2024-01-01","end":"2024-01-02","scenes":{"2024-01-01":["00:03"]}}`, 400},
 		{"scan historical slot", `{"products":["goes18:ABI-L1b-RadF"],"start":"2024-01-01","end":"2024-01-02","times":["00:05"]}`, 202},
+		{"IMERG half-hour", `{"products":["gpm:C2723754847-GES_DISC"],"start":"2024-01-01","end":"2024-01-02","times":["00:30"]}`, 202},
+		{"IMERG off grid", `{"products":["gpm:C2723754847-GES_DISC"],"start":"2024-01-01","end":"2024-01-02","times":["00:15"]}`, 400},
+		{"IMERG partial month", `{"products":["gpm:C2723754851-GES_DISC"],"start":"2024-01-02","end":"2024-02-01"}`, 400},
 		{"sparse observation", `{"products":["goes18:ABI-Flood-Hourly"],"start":"2024-01-01","end":"2024-01-02","scenes":{"2024-01-01":["00:03"]}}`, 202},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

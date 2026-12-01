@@ -54,6 +54,20 @@ The catalogue still prefers native archive links when both links are
 available. Earthdata Login must authorize the account for the LAADS
 application before a Cloud download can succeed.
 
+## GPM access through GES DISC
+
+GPM Core Observatory and IMERG collection discovery uses the public NASA CMR
+catalogue, with a separate product key for each CMR collection version. Native
+HDF5 and NetCDF files are downloaded from `data.gesdisc.earthdata.nasa.gov`.
+IMERG has half-hourly and daily Early, Late and Final products, plus monthly
+Final. Availability comes from the individual collections' CMR records.
+
+In **数据访问 → 访问配置**, add a GPM profile and select an existing Earthdata
+credential or create one. The credential can be shared with other Earthdata
+profiles. The Earthdata Login account must
+[authorize the GES DISC archive application](https://urs.earthdata.nasa.gov/documentation/for_users/how_to_preauth_app)
+before downloading. Saved tokens stay in the central Vault.
+
 ## RN SOCKS5 for MODIS
 
 The centre can create the disabled `RN-SOCKS5-MODIS` preset with

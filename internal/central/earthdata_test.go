@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 func TestLAADSFetchReusesSavedEarthdataCredential(t *testing.T) {
@@ -70,13 +72,32 @@ func TestLAADSFetchReusesSavedEarthdataCredential(t *testing.T) {
 	}
 }
 
-func TestLAADSEarthdataRedirects(t *testing.T) {
+func TestEarthdataArchiveRedirects(t *testing.T) {
+	for _, archive := range []struct{ source, host, path string }{
+		{"modis", laadsCloudHost, "/fixture.nc"},
+		{"gpm", sourceaccess.GESDISCDataHost, "/data/GPM_L2/GPM_2ADPR.08/2026/333/fixture.nc"},
+	} {
+		t.Run(archive.source, func(t *testing.T) {
+			testEarthdataRedirects(t, archive.source, archive.host, archive.path)
+		})
+	}
+}
+
+func testEarthdataRedirects(t *testing.T, source, archiveHost, assetPath string) {
+	t.Helper()
 	for _, flow := range []string{"signed download", "interactive login", "wrong callback"} {
 		t.Run(flow, func(t *testing.T) {
 			store := testStore(t)
-			addAccount(t, store, "modis", "earthdata", Secret{Token: "fixture-earthdata"})
-			asset := "https://" + laadsCloudHost + "/fixture.nc"
-			callback := "https://" + laadsCloudHost + "/login"
+			credential, _ := addAccount(t, store, "calipso", "earthdata", Secret{Token: "fixture-earthdata"})
+			_, err := store.UpsertProfile(t.Context(), ProfileSpec{AccountSpec: AccountSpec{
+				Alias: source + "-earthdata", SourceID: source, CredentialID: &credential,
+				ProxyMode: "direct", Enabled: true,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			asset := "https://" + archiveHost + assetPath
+			callback := "https://" + archiveHost + "/login"
 			if flow == "wrong callback" {
 				callback = "https://other.earthdatacloud.nasa.gov/login"
 			}
@@ -91,7 +112,7 @@ func TestLAADSEarthdataRedirects(t *testing.T) {
 			service := NewService(store, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				calls++
 				switch r.URL.Hostname() {
-				case laadsCloudHost:
+				case archiveHost:
 					if r.Header.Get("Authorization") != "Bearer fixture-earthdata" {
 						t.Fatal("Earthdata bearer missing at the archive")
 					}
@@ -124,13 +145,16 @@ func TestLAADSEarthdataRedirects(t *testing.T) {
 					return reply(206, "def"), nil
 				}
 			})})
-			body := `{"source_id":"modis","url":"` + asset + `","range":"bytes=3-5","if_range":"fixture-etag"}`
+			body := `{"source_id":"` + source + `","url":"` + asset + `","range":"bytes=3-5","if_range":"fixture-etag"}`
 			w := httptest.NewRecorder()
 			service.Gateway().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/fetch", strings.NewReader(body)))
 			wantStatus := map[string]int{"signed download": 206, "interactive login": 401, "wrong callback": 502}
 			wantCalls := map[string]int{"signed download": 4, "interactive login": 2, "wrong callback": 1}
 			if w.Code != wantStatus[flow] || calls != wantCalls[flow] {
 				t.Fatalf("got HTTP %d after %d requests", w.Code, calls)
+			}
+			if _, err := service.probeRoute(t.Context(), "calipso"); err != nil {
+				t.Fatalf("archive response invalidated shared Earthdata credential: %v", err)
 			}
 		})
 	}

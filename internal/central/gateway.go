@@ -177,7 +177,7 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	if !route.keepIdleConnections {
 		defer route.client.CloseIdleConnections()
 	}
-	earthdataSession := (request.SourceID == "modis" || request.SourceID == "viirs") && route.credentialKind == "earthdata"
+	earthdataSession := (request.SourceID == "modis" || request.SourceID == "viirs" || request.SourceID == "gpm") && route.credentialKind == "earthdata"
 	// A DAAC-specific authorization failure does not invalidate a shared token.
 	recordAuthFailure := !earthdataSession && assetHost != laadsCloudHost
 	if earthdataSession {

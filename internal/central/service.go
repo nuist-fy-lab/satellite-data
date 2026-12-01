@@ -159,7 +159,7 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 			if !access.AcceptsCredential(credential.Kind) || !credential.Enabled || credential.State == "auth_required" {
 				continue
 			}
-			if kind == "laads" && credential.Kind == "earthdata" {
+			if credential.Kind == "earthdata" && (kind == "laads" || source == "gpm") {
 				expiry, parseErr := time.Parse(time.RFC3339, credential.ExpiresAt)
 				if parseErr == nil && !expiry.After(time.Now()) {
 					continue

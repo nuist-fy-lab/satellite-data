@@ -16,6 +16,18 @@ test('mission times retain actual precision and never fabricate midnight',()=>{
   assert.equal(dateText('2022-12-13'),'2022-12-13 · 日期精度');
   assert.equal(missions.MTG.launches.at(-1)[1],'2026-08-27');
 });
+test('GPM groups core instruments and IMERG under one source with independent versions',()=>{
+  const core={source_id:'gpm',satellite:'GPM',instrument:'DPR',data_type:'GPM_2ADPR'};
+  const imerg={source_id:'gpm',satellite:'IMERG',instrument:'IMERG',data_type:'GPM_3IMERGHH'};
+  const [group]=groupCatalog([
+    {...core,product_key:'gpm:C2179081499-GES_DISC',version:'07'},
+    {...core,product_key:'gpm:C4054954501-GES_DISC',version:'08'},
+    {...imerg,product_key:'gpm:C2723754847-GES_DISC',version:'07'},
+  ]);
+  assert.equal(group.name,'GPM');
+  assert.deepEqual(group.satellites.get('GPM').instruments.get('DPR').map(p=>p.version),['07','08']);
+  assert.equal(group.satellites.get('IMERG').instruments.get('IMERG').length,1);
+});
 test('catalog links reject script URLs, credentials and insecure links',()=>{
   for(const value of ['javascript:alert(1)','http://example.com','https://user:password@example.com','relative/path'])assert.equal(safeURL(value),'');
   assert.equal(safeURL('https://example.com/product?id=2'),'https://example.com/product?id=2');

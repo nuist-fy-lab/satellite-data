@@ -6,6 +6,7 @@ import "slices"
 const (
 	LAADSArchiveHost = "ladsweb.modaps.eosdis.nasa.gov"
 	LAADSCloudHost   = "data.laadsdaac.earthdatacloud.nasa.gov"
+	GESDISCDataHost  = "data.gesdisc.earthdata.nasa.gov"
 )
 
 type Endpoint struct {
@@ -38,6 +39,7 @@ var routes = []Route{
 	singleRoute("iasi-ng", "IASI-NG / Metop-SG", "EUMETSAT Data Store", "EUMETSAT Data Store", "api.eumetsat.int", "eumetsat"),
 	singleRoute("earthcare", "EarthCARE", "ESA MAAP · STAC", "ESA MAAP", "catalog.maap.eo.esa.int", "earthcare"),
 	singleRoute("calipso", "CALIPSO", "NASA CMR · ASDC", "NASA ASDC", "data.asdc.earthdata.nasa.gov", "earthdata"),
+	singleRoute("gpm", "GPM", "NASA CMR · GES DISC", "NASA GES DISC", GESDISCDataHost, "earthdata"),
 	singleRoute("cloudsat", "CloudSat", "CloudSat DPC · THREDDS", "CloudSat DPC · HTTPServer", "dpc-thredds.cira.colostate.edu", "cloudsat"),
 	singleRoute("era5", "ERA5 / ERA5-Land", "Copernicus CDS · STAC", "Copernicus CDS · 按需生成", "cds.climate.copernicus.eu", "cds"),
 }

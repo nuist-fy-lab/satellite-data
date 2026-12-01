@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"path"
@@ -279,7 +278,7 @@ func cmrGranuleModel(item cmrGranule, collectionID string) (model.Granule, bool)
 				Name:      name,
 				URL:       link.Href,
 				AuthRef:   "laads",
-				Size:      parseMiB(item.GranuleSize),
+				Size:      provider.CMRGranuleSize(item.GranuleSize),
 				MediaType: modisMediaType(link.Type, name),
 			},
 		},
@@ -416,14 +415,6 @@ func modisMediaType(linkType, name string) string {
 	default:
 		return "application/octet-stream"
 	}
-}
-
-func parseMiB(value string) int64 {
-	size, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-	if err != nil || math.IsNaN(size) || math.IsInf(size, 0) || size <= 0 || size >= float64(math.MaxInt64)/(1024*1024) {
-		return 0
-	}
-	return int64(math.Round(size * 1024 * 1024))
 }
 
 func setCMRHeaders(req *http.Request) {

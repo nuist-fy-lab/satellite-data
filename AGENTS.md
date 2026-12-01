@@ -2,7 +2,7 @@
 
 ## 项目定位
 
-`satellite-data`（`nuist-fy-lab/satellite-data`）是统一的多源卫星与再分析科学数据发现、持久化订单调度、归档索引与下载同步单仓（旧 `satellite-data-downloader` 仓库已归档）。覆盖 GOES-16/17/18/19、Himawari-8/9、MODIS、VIIRS、MTG (FCI)、IASI / IASI-NG、EarthCARE、CALIPSO、CloudSat 与 ERA5 / ERA5-Land，全部对接官方对象存储、STAC/CMR 或标准认证 API，不依赖已废弃 FTP 或网页爬虫。
+`satellite-data`（`nuist-fy-lab/satellite-data`）是统一的多源卫星与再分析科学数据发现、持久化订单调度、归档索引与下载同步单仓（旧 `satellite-data-downloader` 仓库已归档）。覆盖 GOES-16/17/18/19、Himawari-8/9、MODIS、VIIRS、MTG (FCI)、IASI / IASI-NG、EarthCARE、CALIPSO、CloudSat、GPM（核心卫星与 IMERG）与 ERA5 / ERA5-Land，全部对接官方对象存储、STAC/CMR 或标准认证 API，不依赖已废弃 FTP 或网页爬虫。
 
 项目提供四个静态二进制。
 
@@ -38,7 +38,7 @@
 
 ### 下载出口
 
-- 控制面的 `SATELLITE_DOWNLOAD_EGRESS_FILE` 指向 `~/.config/c2ln7-satellite/download-egress.json`。生产出口包括节点直连、`vwan1` 至 `vwan9` 直连，以及经 iStoreOS 的东方超算云代理 `east-hpc`。代理通过节点本地 `127.0.0.1:17980` 接入，与节点直连和九条 VWAN 直连共同参与全部 12 个下载源的主线路调度。选路按源比较文件下载实测速率，仅影响新传输。明显偏慢的线路每源保留 1 条下载额度，快线可按实测总速率试加 1 条。目录查询和上游认证仍由数据源的访问配置管理。
+- 控制面的 `SATELLITE_DOWNLOAD_EGRESS_FILE` 指向 `~/.config/c2ln7-satellite/download-egress.json`。生产出口包括节点直连、`vwan1` 至 `vwan9` 直连，以及经 iStoreOS 的东方超算云代理 `east-hpc`。代理通过节点本地 `127.0.0.1:17980` 接入，与节点直连和九条 VWAN 直连共同参与各数据源的主线路调度。选路按源比较文件下载实测速率，仅影响新传输。明显偏慢的线路每源保留 1 条下载额度，快线可按实测总速率试加 1 条。目录查询和上游认证仍由数据源的访问配置管理。
 - 下载器单独读取 `~/.config/satellite-data/download-egress.ssh.json` 计算工作并发。修改主线路数量或公网 IP 时，核对控制面与下载器的两份配置，并读回并发。共享公网 IP 的线路共用每源并发额度。当前两份配置各有 11 条主线路和 11 个独立公网 IP。MODIS 每公网 IP 基础上限为 3，下载器传输上限为 33，校验并发为 10。
 - 在 **数据访问 → 下载出口** 查看逐条 VWAN、代理按源及按协议的活动连接、实时速率和平滑速率。展开 **VWAN → 代理路径** 可查各 WAN 与协议组合的健康状态和新连接分配份额。控制面私有 Socket 的 `GET /v1/egress/status` 提供按源和线路的统计。每条活动连接按实际出口计一次，平滑速率采用约 30 秒的指数平滑。
 - iStoreOS 的 `east-hpc-proxy` 将 VLESS、Hysteria2 分别绑定 `vwan1` 至 `vwan9`。`east-hpc-metrics --adaptive` 每 15 秒根据健康和近期吞吐调整 6 个轮询份额，原代理组负责兜底。该服务从路由器本地 Mihomo 控制 Socket 采集代理入口的全部流量，经单层 SSH + GOST RTCP 动态反向 Relay（c2ln4）传至 c2ln7；c2ln7 通过本机 GOST Unix Socket 读取只读汇总。`SATELLITE_PROXY_EGRESS_METRICS_SOCKET` 指向节点本地 `east-hpc-metrics.sock`。代理连接数可能包含复用连接，和下载任务数口径不同。

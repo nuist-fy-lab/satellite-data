@@ -63,6 +63,7 @@ func Load() Config {
 		provider("iasi-ng", true, 2, 2, 1, 10*time.Minute),
 		provider("earthcare", true, 2, 2, 1, 10*time.Minute),
 		provider("calipso", true, 3, 3, 2, 10*time.Minute),
+		provider("gpm", true, 2, 2, 2, 30*time.Minute),
 		provider("cloudsat", true, 2, 2, 2, 10*time.Minute),
 		provider("era5", true, 2, 2, 2, 10*time.Minute),
 	}

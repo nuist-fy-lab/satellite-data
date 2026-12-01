@@ -63,7 +63,7 @@ var cmrConcept = regexp.MustCompile(`^G[0-9]+-[A-Z0-9_]+$`)
 // A nil result means the authoritative response contained no checksum.
 func (r *OfficialResolver) Resolve(ctx context.Context, task model.Task) ([]OfficialChecksum, error) {
 	switch task.SourceID {
-	case "modis", "viirs", "calipso":
+	case "modis", "viirs", "calipso", "gpm":
 		id, ok := strings.CutPrefix(task.GranuleID, task.SourceID+":")
 		if !ok || !cmrConcept.MatchString(id) {
 			return nil, fmt.Errorf("invalid CMR granule id for official checksum")

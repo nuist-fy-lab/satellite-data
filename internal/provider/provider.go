@@ -143,7 +143,7 @@ func catalogSource(sourceID string) string {
 	switch sourceID {
 	case "mtg", "iasi", "iasi-ng":
 		return "EUMETSAT Data Store Browse API"
-	case "modis", "viirs", "calipso":
+	case "modis", "viirs", "calipso", "gpm":
 		return "NASA Common Metadata Repository (CMR)"
 	case "earthcare":
 		return "ESA MAAP OpenSearch/STAC catalogue"

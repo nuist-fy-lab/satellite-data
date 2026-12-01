@@ -37,7 +37,9 @@ func TestOfficialChecksumAPIsWithRealMetadataShapes(t *testing.T) {
 	resolver := officialTestResolver(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/search/granules.umm_json"):
-			if r.URL.Query().Get("concept_id") != "G123-LAADS" && r.URL.Query().Get("concept_id") != "G456-LARC_CLOUD" {
+			switch r.URL.Query().Get("concept_id") {
+			case "G123-LAADS", "G456-LARC_CLOUD", "G4433404589-GES_DISC":
+			default:
 				t.Error("unrecognized CMR granule id", r.URL.String())
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"umm": map[string]any{"DataGranule": map[string]any{"ArchiveAndDistributionInformation": []any{
@@ -69,6 +71,7 @@ func TestOfficialChecksumAPIsWithRealMetadataShapes(t *testing.T) {
 		{"MODIS_CMR", model.Task{TaskSpec: model.TaskSpec{SourceID: "modis", GranuleID: "modis:G123-LAADS", Name: "cloud.hdf"}}, 1},
 		{"VIIRS_CMR", model.Task{TaskSpec: model.TaskSpec{SourceID: "viirs", GranuleID: "viirs:G123-LAADS", Name: "cloud.hdf"}}, 1},
 		{"CALIPSO_file_specific", model.Task{TaskSpec: model.TaskSpec{SourceID: "calipso", GranuleID: "calipso:G456-LARC_CLOUD", Name: "cloud.hdf"}}, 1},
+		{"GPM_CMR", model.Task{TaskSpec: model.TaskSpec{SourceID: "gpm", GranuleID: "gpm:G4433404589-GES_DISC", Name: "cloud.hdf"}}, 1},
 		{"GOES_MD5_CRC32C", model.Task{TaskSpec: model.TaskSpec{SourceID: "goes", URL: "https://storage.googleapis.com/gcp-public-data-goes-18/ABI-L2-CMIPF/2023/file.nc"}}, 2},
 		{"MTG_Browse_MD5", model.Task{TaskSpec: model.TaskSpec{SourceID: "mtg", GranuleID: "mtg:FCI-product", CollectionID: "mtg:EO:EUM:DAT:0678"}}, 1},
 		{"IASI_Browse_MD5", model.Task{TaskSpec: model.TaskSpec{SourceID: "iasi", GranuleID: "iasi:IASI_xxx_1C_M01_20250606225057Z_20250607003257Z_N_O_20250606234204Z", CollectionID: "iasi:EO:EUM:DAT:METOP:IASIL1C-ALL"}}, 1},

@@ -264,7 +264,7 @@ func NormalizeProduct(item model.Product) model.Product {
 // ProductCatalogURL points to the specific official collection, not a mission homepage.
 func ProductCatalogURL(item model.Product) string {
 	switch {
-	case item.SourceID == "modis" || item.SourceID == "viirs" || item.SourceID == "calipso":
+	case item.SourceID == "modis" || item.SourceID == "viirs" || item.SourceID == "calipso" || item.SourceID == "gpm":
 		return "https://cmr.earthdata.nasa.gov/search/concepts/" + url.PathEscape(item.OfficialID) + ".html"
 	case item.SourceID == "cloudsat":
 		return "https://dpc-thredds.cira.colostate.edu/thredds/catalog/cloudsat-data/" + url.PathEscape(item.DataType) + "/catalog.html"
@@ -340,7 +340,7 @@ func MTGMetadata(title string) (instrument, level, kind, resolution string) {
 
 func catalogEvidence(item model.Product) string {
 	switch {
-	case item.SourceID == "modis" || item.SourceID == "viirs" || item.SourceID == "calipso":
+	case item.SourceID == "modis" || item.SourceID == "viirs" || item.SourceID == "calipso" || item.SourceID == "gpm":
 		return "https://cmr.earthdata.nasa.gov/search/collections.json?concept_id=" + item.OfficialID
 	case item.SourceID == "cloudsat":
 		return "https://www.cloudsat.cira.colostate.edu/data-products"

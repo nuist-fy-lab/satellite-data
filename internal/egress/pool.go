@@ -40,7 +40,7 @@ var DefaultPerIPLimits = map[string]int{
 	"goes": 8, "himawari8": 4, "himawari9": 4,
 	"modis": 4, "viirs": 4, "mtg": 2, "iasi": 2,
 	"iasi-ng": 2, "earthcare": 2, "calipso": 3,
-	"cloudsat": 2, "era5": 2,
+	"cloudsat": 2, "era5": 2, "gpm": 2,
 }
 
 func Load(filename string) (*Config, error) {

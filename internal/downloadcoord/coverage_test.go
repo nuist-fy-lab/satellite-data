@@ -37,6 +37,7 @@ func TestIntervalProductsOwnOverlapsOnceAcrossChunks(t *testing.T) {
 	for _, tc := range []struct{ source, provider, key string }{
 		{"calipso", "calipso", "calipso:C3880523239-LARC_CLOUD"},
 		{"cloudsat", "cloudsat", "cloudsat:3F-RMCP.R05_V0002"},
+		{"gpm", "gpm", "gpm:C4054954501-GES_DISC"},
 		{"goes18", "goes", "goes18:ABI-Flood-Day"},
 		{"goes18", "goes", "goes18:ABI-Flood-Hourly"},
 		{"modis", "modis", "modis:C3348093425-LAADS"},

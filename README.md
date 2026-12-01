@@ -42,6 +42,7 @@ All providers use official cloud object stores, STAC/CMR catalogues, or authenti
 | **IASI-NG / Metop-SG-A1** | Pre-operational global L1C calibrated spectral radiance | EUMETSAT Data Store Browse / OpenSearch + OAuth2 |
 | **EarthCARE** | L1 / L2 orbits | ESA MAAP STAC + OIDC-protected HTTPS |
 | **CALIPSO** | CALIOP L1 / L2 | NASA CMR + Earthdata Login ASDC HTTPS |
+| **GPM** | Core Observatory DPR, GMI, combined products, and IMERG Early, Late and Final | NASA CMR + Earthdata Login GES DISC HTTPS |
 | **CloudSat** | 2B-GEOPROF / CPR | CIRA DPC THREDDS catalogue + authenticated HTTPServer |
 | **ERA5 / ERA5-Land** | Hourly & monthly single/pressure levels | Copernicus CDS STAC catalogue + asynchronous subset retrieval |
 

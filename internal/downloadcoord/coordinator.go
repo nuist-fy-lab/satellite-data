@@ -19,6 +19,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
@@ -42,7 +43,7 @@ func New(registry *provider.Registry, store *state.Store, client *downloader.Cli
 }
 
 func (c *Coordinator) Run(ctx context.Context) {
-	for _, providerID := range []string{"goes", "himawari8", "himawari9", "modis", "viirs", "mtg", "iasi", "iasi-ng", "earthcare", "calipso", "cloudsat", "era5"} {
+	for _, providerID := range sourceaccess.IDs() {
 		providerID := providerID
 		c.wg.Add(1)
 		go func() {
@@ -61,7 +62,7 @@ func ProviderForSource(sourceID string) (string, bool) {
 	switch sourceID {
 	case "goes16", "goes17", "goes18", "goes19":
 		return "goes", true
-	case "modis", "viirs", "mtg", "iasi", "iasi-ng", "earthcare", "calipso", "cloudsat", "era5":
+	case "modis", "viirs", "mtg", "iasi", "iasi-ng", "earthcare", "calipso", "cloudsat", "gpm", "era5":
 		return sourceID, true
 	case "himawari8", "himawari9":
 		return sourceID, true
@@ -359,6 +360,10 @@ func discoveryChunk(providerID string) time.Duration {
 		return 3 * time.Hour
 	case "cloudsat":
 		return 24 * time.Hour
+	case "gpm":
+		// Leave one day of headroom below CMR's provider query window
+		// for selected times that search across the chunk boundary.
+		return 6 * 24 * time.Hour
 	default:
 		return 6 * time.Hour
 	}

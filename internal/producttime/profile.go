@@ -89,6 +89,14 @@ func resolveSchedule(p model.Product) Profile {
 	if days > 1 && days <= 366 {
 		return Profile{Kind: "composite", Label: strconv.Itoa(days) + "日合成", Days: days}
 	}
+	if p.SourceID == "gpm" {
+		switch cadence {
+		case "event":
+			return Profile{Kind: "orbit", Label: "轨道产品", CoverageBasis: "file_coverage"}
+		case "30m":
+			return Profile{Kind: "scan", Label: "半小时时次", CadenceMinutes: 30, SelectionMinutes: 30}
+		}
+	}
 	if strings.EqualFold(p.AreaType, "ORBIT") || strings.EqualFold(p.Level, "ORBIT") || p.SourceID == "cloudsat" || p.SourceID == "calipso" {
 		profile := Profile{Kind: "orbit", Label: "轨道产品"}
 		if p.SourceID == "cloudsat" {

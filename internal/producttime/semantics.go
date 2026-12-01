@@ -38,6 +38,17 @@ func applySemantics(p model.Product, profile Profile) Profile {
 		set("statistics", "multi_period", "多周期统计", 0)
 		return profile
 	}
+	if p.SourceID == "gpm" && p.Instrument == "IMERG" {
+		switch profile.Kind {
+		case "scan":
+			set("composite", "multisensor_half_hour", "半小时降水合成", 30)
+		case "daily":
+			set("statistics", "daily_precipitation", "日降水", 1440)
+		case "monthly":
+			set("statistics", "monthly_precipitation", "月降水", 0)
+		}
+		return profile
+	}
 	if p.SourceID == "goes18" || p.SourceID == "goes19" {
 		switch code {
 		case "ABI-Flood-Day", "ABI-Flood-Day-Shapefiles", "ABI-Flood-Day-TIF":

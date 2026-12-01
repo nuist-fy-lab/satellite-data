@@ -361,7 +361,7 @@ function productOptionLabel(product) {
   return [...new Set(parts.filter(Boolean))].join(' · ');
 }
 
-const areaLabels = {DISK:'全圆盘', CONUS:'CONUS', MESO:'中尺度', SWATH:'条带', GLOBAL:'全球', SUBSET:'子集', JAPAN:'日本', TARGET:'目标区', SOLAR_DISK:'太阳圆盘', ORBIT:'轨道产品', AUX:'辅助资料'};
+const areaLabels = {DISK:'全圆盘', CONUS:'CONUS', MESO:'中尺度', SWATH:'条带', GLOBAL:'全球', GRID:'格点', SUBSET:'子集', JAPAN:'日本', TARGET:'目标区', SOLAR_DISK:'太阳圆盘', ORBIT:'轨道产品', AUX:'辅助资料'};
 function resolutionValues(value) {
   const parts = String(value || '').split(/\s*[/,;]\s*/).filter(Boolean);
   const unit = parts.at(-1)?.match(/(?:km|m|degrees?|deg\.?|arc[- ]seconds?)$/i)?.[0];
@@ -435,6 +435,7 @@ const sourceFamilyLabels = Object.freeze({
   himawari: 'Himawari',
   modis: 'MODIS',
   viirs: 'VIIRS',
+  gpm: 'GPM',
   earthcare: 'EarthCARE',
   cloudsat: 'CloudSat',
   calipso: 'CALIPSO',
@@ -937,7 +938,7 @@ async function loadEncyclopedia() {
   const ticket = ++state.encyclopedia.loading;
   $('#catalog-status').textContent = '读取目录…';
   try {
-    const modulePromise = state.encyclopedia.module || (state.encyclopedia.module = import('/catalog.js?v=44'));
+    const modulePromise = state.encyclopedia.module || (state.encyclopedia.module = import('/catalog.js?v=45'));
     const [products, module] = await Promise.all([
       streamNDJSON('/api/products?stream=1'),
       modulePromise,
@@ -3179,7 +3180,7 @@ function refreshDownloadFilters() {
   let items = state.downloads.catalog;
   const controls = [];
   const explanations = {
-    temporal: '时间组织形式：扫描时次、时间覆盖区间或周期产品。时间覆盖区间指单个文件对应的起止时间。',
+    temporal: '时间组织形式：固定时次、时间覆盖区间或周期产品。时间覆盖区间指单个文件对应的起止时间。',
     time_semantic: '产品类别：按观测、反演、合成、累计、统计等科学数据处理性质分类。',
   };
   for (const [id, label, field] of dlStages) {
@@ -3333,14 +3334,15 @@ function downloadTimeProfile(product) {
 // Time selection, scientific meaning and evidence are independent facets.
 // Keep the original kind as the server-side scheduling contract.
 function downloadSelectionLabel(product) {
-  const kind = downloadTimeProfile(product).kind;
-  if (kind === 'scan') return '扫描时次';
+  const {kind, label} = downloadTimeProfile(product);
+  if (kind === 'scan') return label || '扫描时次';
   if (['daily', 'composite', 'monthly', 'annual'].includes(kind)) return '周期产品';
   return '时间覆盖区间';
 }
 
 function downloadTemporalOptionHint(value) {
   if (value === '扫描时次') return '按具体扫描时刻检索，历史模式可能变化';
+  if (value === '半小时时次') return '按 UTC 整点与半点选择 IMERG 降水合成';
   if (value === '时间覆盖区间') return '按单个文件的观测或有效时间起止范围检索';
   if (value === '周期产品') return '按日、月、年或多日周期检索';
   return '';
@@ -3393,7 +3395,7 @@ function downloadTimeLabel(product) {
   if (profile.selection_basis === 'file_start') return '文件起始时间';
   const period = {daily:profile.subtype === 'daily_flood' ? '每日更新合成' : profile.semantic === 'composite' ? '日合成' : '日产品', monthly:'月产品', annual:'年产品', composite:profile.label || '多日合成'};
   if (period[profile.kind]) return period[profile.kind];
-  if (profile.kind === 'scan') return '扫描时次';
+  if (profile.kind === 'scan') return profile.label || '扫描时次';
   if (profile.semantic === 'event') return '事件时间';
   if (profile.semantic === 'accumulation') return '累计时段';
   if (profile.semantic === 'reanalysis') return '有效时间';
@@ -3456,9 +3458,13 @@ function downloadBandLabel(product, number) {
   return ['C' + String(number).padStart(2, '0'), band?.wavelength, band?.resolution].filter(Boolean).join(' · ');
 }
 
+function downloadAllTimesLabel(profile) {
+  return profile.semantic === 'composite' ? '全部时次' : '全部扫描';
+}
+
 function downloadTimeModes(mode, product) {
   const profile = downloadTimeProfile(product), minutes = profile.selection_minutes || profile.cadence_minutes;
-  const options = [['all', '全部扫描']];
+  const options = [['all', downloadAllTimesLabel(profile)]];
   if (minutes && 60 % minutes === 0) options.push(['hourly', '每小时整点'], ['synoptic', '00 / 06 / 12 / 18']);
   options.push(['custom', '指定时次']);
   return options
@@ -3507,7 +3513,7 @@ function downloadProductOptions(product) {
   const granuleCount = state.downloads.productOptions[product.product_key]?.granules?.selected?.length || 0;
   const disabled = common ? ' disabled' : '';
   const summary = [settings.start && settings.end ? downloadEntryPeriod({product, settings, zone}) : '待选日期',
-    granuleCount ? granuleCount + ' 个实际可用场景' : profile.kind === 'scan' ? (settings.mode === 'custom' ? settings.custom || '指定时次' : ({all: '全部扫描', hourly: '每小时整点', synoptic: '00 / 06 / 12 / 18'})[settings.mode]) : '',
+    granuleCount ? granuleCount + ' 个实际可用场景' : profile.kind === 'scan' ? (settings.mode === 'custom' ? settings.custom || '指定时次' : ({all: downloadAllTimesLabel(profile), hourly: '每小时整点', synoptic: '00 / 06 / 12 / 18'})[settings.mode]) : '',
     product.bands?.length ? downloadBandLabel(product, settings.band) : ''].filter(Boolean).join(' · ');
   const type = ['observation', 'orbit'].includes(profile.kind) || (profile.kind === 'scan' && settings.customTime) ? 'datetime-local' : profile.kind === 'monthly' ? 'month' : profile.kind === 'annual' ? 'number' : 'date';
   const coverage = profile.kind === 'composite';
@@ -4025,7 +4031,7 @@ function downloadQueueTimeSelection(item, zone = state.downloads.displayZone) {
     return times.join(' / ') + ' · ' + zone;
   }
   const profile = item.time_profile;
-  return profile?.kind === 'scan' ? '全部扫描' : profile?.semantic_label ||
+  return profile?.kind === 'scan' ? downloadAllTimesLabel(profile) : profile?.semantic_label ||
     (profile?.kind === 'orbit' ? '沿轨观测' : profile?.kind === 'observation' ? '按时间范围查询' : profile?.label || '按时间范围查询');
 }
 

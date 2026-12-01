@@ -234,6 +234,9 @@ test('verified coverage, update cadence and scientific semantics stay independen
   assert.equal(h.context.downloadRangeLabel(flood),'文件覆盖时间');
   assert.equal(h.context.downloadSelectionLabel(orbit),'时间覆盖区间');
   assert.equal(h.context.downloadSelectionLabel({time_profile:{kind:'scan'}}),'扫描时次');
+  const imerg={time_profile:{kind:'scan',label:'半小时时次',cadence_minutes:30,semantic:'composite'}};
+  assert.equal(h.context.downloadSelectionLabel(imerg),'半小时时次');
+  assert.match(h.context.downloadTimeModes('all',imerg),/全部时次/);
   assert.equal(h.context.downloadSelectionLabel({time_profile:{kind:'monthly'}}),'周期产品');
   assert.equal(h.context.downloadProductCategoryLabel(flood),'合成产品');
   assert.equal(h.context.downloadProductCategoryLabel(rmcp),'统计产品');
