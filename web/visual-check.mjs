@@ -112,11 +112,12 @@ window.styleFixture = async function(view, mode, wide) {
   // The sidebar animates for 180ms; measure only after its layout settles.
   await new Promise(resolve=>setTimeout(resolve,250));
 };
-window.downloadConfirmationFixture = function(open) {
+window.downloadConfirmationFixture = async function(open) {
   if (!open) {closeDownloadConfirmation(); return {open:$('#download-confirm').open};}
-  submitDownload({preventDefault(){}});
+  await submitDownload({preventDefault(){}});
   const dialog=$('#download-confirm'),box=dialog.getBoundingClientRect();
-  return {open:dialog.open,content:$('#dl-confirm-summary').textContent,left:box.left,right:box.right,
+  return {open:dialog.open,content:$('#dl-confirm-summary').textContent,estimate:$('#dl-confirm-estimate').textContent,
+    ready:!$('#dl-confirm-submit').disabled,left:box.left,right:box.right,
     width:innerWidth,scroll:dialog.scrollWidth,client:dialog.clientWidth};
 };
 window.downloadTemporalFixture = function() {
@@ -397,7 +398,8 @@ window.granuleFixtureSetup = function() {
  state.downloads.selectedProducts=new Set([p.product_key]);state.downloads.productOptions={};
  $('#dl-start').value='2026-12-31';$('#dl-end').value='2026-12-31';renderDownloadSelection();
  document.querySelector('[data-download-options]').open=true;
- window.__oldFetch=window.fetch;window.fetch=()=>new Promise(resolve=>window.__respond=resolve);
+ window.__oldFetch=window.fetch;window.fetch=(url,options)=>url.startsWith('/api/v1/downloads/available-times')?
+   new Promise(resolve=>window.__respond=resolve):window.__oldFetch(url,options);
  document.querySelector('[data-granule-load]').click();
 };
 window.granuleFixtureSubmit = () => submitDownload({preventDefault(){}});
@@ -412,7 +414,8 @@ window.regionalFixtureSetup = function() {
  state.downloads.catalog=[p];state.downloads.selectedProducts=new Set([p.product_key]);state.downloads.productOptions={};
  $('#dl-start').value='2026-12-31';$('#dl-end').value='2026-12-31';renderDownloadSelection();
  document.querySelector('[data-download-options]').open=true;
- window.__oldFetch=window.fetch;window.fetch=()=>new Promise(resolve=>window.__respond=resolve);
+ window.__oldFetch=window.fetch;window.fetch=(url,options)=>url.startsWith('/api/v1/downloads/available-times')?
+   new Promise(resolve=>window.__respond=resolve):window.__oldFetch(url,options);
  document.querySelector('[data-granule-time]').value='00:10';document.querySelector('[data-granule-load]').click();
 };
 `;
@@ -421,6 +424,22 @@ for (const file of ['index.html','login.html','styles.css','login.js','catalog.j
 assets.set('app.js', Buffer.from(app+fixture));
 const server = createServer((req, res) => {
   const path = new URL(req.url,'http://localhost').pathname;
+  if (path === '/api/year/capacity') {
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({archived_bytes:3_200_000_000_000,in_flight_bytes:425_000_000_000}));
+    return;
+  }
+  if (path === '/api/v1/download-tasks/estimate') {
+    let body = '';
+    req.on('data',chunk=>body+=chunk);
+    req.on('end',()=>{
+      const {products} = JSON.parse(body);
+      res.setHeader('Content-Type','application/json');
+      res.end(JSON.stringify({estimated_bytes:products.length*500_000_000,
+        products:products.map(product=>({product,bytes:500_000_000,basis:'official_samples'}))}));
+    });
+    return;
+  }
   const file = path==='/'||path==='/access'?'index.html':path==='/login'?'login.html':path.slice(1);
   if (!assets.has(file)) {res.writeHead(404);res.end();return;}
   res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html');
@@ -435,7 +454,8 @@ try {
     const chrome = require('selenium-webdriver/chrome');
     const options = new chrome.Options().addArguments('--headless=new', '--disable-gpu');
     if (process.env.CHROME_BIN) options.setChromeBinaryPath(process.env.CHROME_BIN);
-    driver = await new Builder().forBrowser('chrome').setChromeOptions(options).setChromeService(new chrome.ServiceBuilder(require('chromedriver').path)).build();
+    const service = new chrome.ServiceBuilder(process.env.CHROMEDRIVER || require('chromedriver').path);
+    driver = await new Builder().forBrowser('chrome').setChromeOptions(options).setChromeService(service).build();
   } else {
     const options = new firefox.Options().addArguments('-headless');
     if (process.env.FIREFOX_BIN) options.setBinary(process.env.FIREFOX_BIN);
@@ -497,6 +517,13 @@ try {
     await openViewport(width,900,base+'/');
     await driver.wait(() => driver.executeScript('return window.styleFixtureReady===true'),10000);
     await driver.executeScript('return window.styleFixture("calendar-view","year",arguments[0])',width>820);
+    await driver.wait(() => driver.executeScript('return document.querySelector(".year-capacity")?.textContent.includes("3.2 TB")'),5000);
+    const metrics=await driver.executeScript(`
+      const row=document.querySelector('#year-product-metrics'),bar=row.querySelector('.viz-bar');
+      return {text:row.textContent,barWidth:bar.getBoundingClientRect().width,right:row.getBoundingClientRect().right,width:innerWidth};
+    `);
+    assert.match(metrics.text,/覆盖 0%.*已归档 3.2 TB · 在途 约 425 GB/);
+    assert.ok(metrics.barWidth>0 && metrics.right<=metrics.width+1,'calendar metrics overflow');
     const calendarCardSizing = await driver.executeScript(`
       const view=document.querySelector("#calendar-view");
       const header=view.querySelector(".page-header");
@@ -738,6 +765,9 @@ try {
         assert.equal(confirmation.open,true);
         assert.match(confirmation.content,/GOES-18、Aqua/);
         assert.match(confirmation.content,/产品清单 · 2 个/);
+        assert.match(confirmation.content,/约 500 MB · 官方样本/);
+        assert.equal(confirmation.estimate,'所选数据约 1 GB');
+        assert.equal(confirmation.ready,true);
         assert.ok(confirmation.left>=0&&confirmation.right<=confirmation.width+1,'task confirmation exceeds viewport');
         assert.ok(confirmation.scroll<=confirmation.client+1,'task confirmation has horizontal overflow');
         await writeFile('dist/visual/download-task-confirm-'+width+'.png',Buffer.from(await viewportScreenshot(),'base64'));

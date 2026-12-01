@@ -29,6 +29,7 @@ func New(state *store.Store, runtime *pipeline.Runtime) http.Handler {
 	mux.HandleFunc("POST /v1/tasks", s.enqueue)
 	mux.HandleFunc("POST /v1/tasks/adopt-verified", s.adoptVerified)
 	mux.HandleFunc("GET /v1/tasks", s.tasks)
+	mux.HandleFunc("GET /v1/tasks/reserved-capacity", s.reservedCapacity)
 	mux.HandleFunc("POST /v1/tasks/status", s.taskStatuses)
 	mux.HandleFunc("GET /v1/tasks/{id}", s.task)
 	mux.HandleFunc("POST /v1/tasks/{id}/retry", s.retry)
@@ -39,6 +40,21 @@ func New(state *store.Store, runtime *pipeline.Runtime) http.Handler {
 		})
 	}
 	return withHeaders(mux)
+}
+
+func (s *Server) reservedCapacity(w http.ResponseWriter, r *http.Request) {
+	product := strings.TrimSpace(r.URL.Query().Get("product"))
+	year, err := strconv.Atoi(r.URL.Query().Get("year"))
+	if err != nil || year < 1970 || year > 2100 || product == "" {
+		writeError(w, http.StatusBadRequest, errors.New("invalid capacity selection"))
+		return
+	}
+	capacity, err := s.store.ReservedCapacity(r.Context(), product, year)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("reserved capacity unavailable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, capacity)
 }
 
 // Only the centre's local Unix socket can request this operation. SHA-256

@@ -22,6 +22,9 @@ function harness(product, schema) {
         get selectedOptions() { return this.options.filter(option => option.selected); },
         replaceChildren(...items) { this.options = items; this.innerHTML = ''; value = ''; },
         add(option) { this.options.push(option); },
+        addEventListener(name, callback) { this[name + 'Listener'] = callback; },
+        showModal() { this.open = true; },
+        close(value) { this.open = false; this.returnValue = value; this.closeListener?.(); },
         classList: {add() {}, remove() {}, toggle() {}},
       });
     }
@@ -63,7 +66,8 @@ function schema(monthly, pressure = false) {
 }
 
 function product(monthly = false) {
-  return {id: 'era5:reanalysis-era5-single-levels', cadence: monthly ? 'monthly' : '1h', metadata: {temporal_start: '1940-01-01T00:00:00Z', temporal_end: '2026-09-21T00:00:00Z'}};
+  return {id: 'era5:reanalysis-era5-single-levels', cadence: monthly ? 'monthly' : '1h', resolution: '0.25 degrees',
+    metadata: {temporal_start: '1940-01-01T00:00:00Z', temporal_end: '2026-09-21T00:00:00Z'}};
 }
 
 function selectInputs(h) {
@@ -95,7 +99,12 @@ test('hourly subset submits exactly one day, explicit times and pressure levels'
   h.element('#era5-date').value = '2025-12-31';
   h.element('#era5-pressure').options[0].selected = true;
   selectInputs(h);
-  await h.context.submitERA5({preventDefault() {}});
+  const submit = h.context.submitERA5({preventDefault() {}});
+  assert.equal(h.element('#era5-confirm').open, true);
+  assert.match(h.element('#era5-confirm-summary').innerHTML, /未压缩参考容量约 20.2 kB/);
+  assert.equal(h.requests.filter(item => item.method === 'POST').length, 0);
+  h.element('#era5-confirm').close('submit');
+  await submit;
   const request = h.requests.find(item => item.method === 'POST');
   assert.deepEqual(JSON.parse(request.body).inputs, {
     variable: ['2m_temperature'], year: ['2025'], month: ['12'], day: ['31'],
@@ -113,7 +122,14 @@ test('monthly subset has no day field and defaults to midnight, not a time cross
   assert.equal(h.element('#era5-date').value, '2026-09');
   assert.equal(h.element('#era5-pressure').required, false);
   selectInputs(h);
-  await Promise.all([h.context.submitERA5({preventDefault() {}}), h.context.submitERA5({preventDefault() {}})]);
+  const cancelled = h.context.submitERA5({preventDefault() {}});
+  h.element('#era5-confirm').close('cancel');
+  await cancelled;
+  assert.equal(h.requests.filter(item => item.method === 'POST').length, 0);
+  const submission = h.context.submitERA5({preventDefault() {}});
+  const duplicate = h.context.submitERA5({preventDefault() {}});
+  h.element('#era5-confirm').close('submit');
+  await Promise.all([submission, duplicate]);
   const submissions = h.requests.filter(item => item.method === 'POST');
   assert.equal(submissions.length, 1);
   const inputs = JSON.parse(submissions[0].body).inputs;

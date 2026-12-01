@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,6 +57,10 @@ CREATE INDEX IF NOT EXISTS tasks_provider_ready_idx
 ON tasks(source_id,state,next_attempt_ns,id);
 CREATE INDEX IF NOT EXISTS tasks_state_idx
 ON tasks(state,updated_at,id);
+
+CREATE INDEX IF NOT EXISTS tasks_reserved_collection_idx
+ON tasks(collection_id)
+WHERE state IN ('queued','retry_wait','downloading','waiting_auth','verifying','verify_wait','promoting');
 
 CREATE TABLE IF NOT EXISTS archive_event_outbox (
   task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
@@ -674,6 +679,22 @@ func (s *Store) TaskStatuses(ctx context.Context, ids []int64) ([]model.TaskStat
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// ReservedCapacity counts full file sizes for downloader tasks that have not
+// reached the archive. Tasks are unique even when several orders share them.
+func (s *Store) ReservedCapacity(ctx context.Context, collection string, year int) (model.ReservedCapacity, error) {
+	// The centre builds these suffixes from the official observation start.
+	// EarthCARE uses YYYYMMDD, other calendar products use YYYY/MM/DD.
+	var out model.ReservedCapacity
+	err := s.statusDB.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(CASE WHEN observed_size>0 THEN observed_size WHEN expected_size>0 THEN expected_size ELSE 0 END),0),
+		       COUNT(*) - COUNT(CASE WHEN observed_size>0 OR expected_size>0 THEN 1 END)
+		FROM tasks WHERE collection_id=?
+		  AND state IN ('queued','retry_wait','downloading','waiting_auth','verifying','verify_wait','promoting')
+		  AND CASE WHEN source_id='earthcare' THEN substr(relative_dir,-8,4)
+		           ELSE substr(relative_dir,-10,4) END=?`, collection, strconv.Itoa(year)).Scan(&out.KnownBytes, &out.UnsizedFiles)
+	return out, err
 }
 
 func (s *Store) queryTasksByIDs(ctx context.Context, query string, ids []int64) (*sql.Rows, error) {

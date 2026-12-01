@@ -34,6 +34,7 @@ type Server struct {
 	central       *central.Service
 	portalAuth    bool
 	availableGate chan struct{}
+	yearCapacity  yearCapacityCache
 }
 
 func New(registry *provider.Registry, store *state.Store, clients ...*downloader.Client) http.Handler {
@@ -70,6 +71,7 @@ func newHandler(registry *provider.Registry, store *state.Store, downloaderClien
 	mux.HandleFunc("GET /api/v1/era5/inventory", s.era5Inventory)
 	mux.HandleFunc("POST /api/v1/downloads", s.createDownload)
 	mux.HandleFunc("POST /api/v1/download-tasks", s.createDownloadTask)
+	mux.HandleFunc("POST /api/v1/download-tasks/estimate", s.estimateDownloadTask)
 	mux.HandleFunc("GET /api/v1/download-tasks", s.downloadTasks)
 	mux.HandleFunc("GET /api/v1/download-tasks/stream", s.downloadTasksStream)
 	mux.HandleFunc("POST /api/v1/downloads/batch", s.createDownloadGroup)
@@ -113,6 +115,7 @@ func newHandler(registry *provider.Registry, store *state.Store, downloaderClien
 	mux.HandleFunc("DELETE /api/v1/access/central/{kind}/{id}", s.centralDelete)
 	mux.HandleFunc("GET /api/products", s.products)
 	mux.HandleFunc("GET /api/year", s.year)
+	mux.HandleFunc("GET /api/year/capacity", s.calendarCapacity)
 	mux.HandleFunc("GET /api/calendar/archive", s.archiveCalendar)
 	mux.HandleFunc("GET /api/calendar/overview", s.calendarOverview)
 	mux.HandleFunc("GET /api/day", s.day)

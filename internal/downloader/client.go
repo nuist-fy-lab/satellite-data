@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -153,6 +154,13 @@ func (c *Client) Providers(ctx context.Context) ([]ProviderStatus, error) {
 		return nil, err
 	}
 	return payload.Providers, nil
+}
+
+func (c *Client) ReservedCapacity(ctx context.Context, product string, year int) (dataplanemodel.ReservedCapacity, error) {
+	var capacity dataplanemodel.ReservedCapacity
+	query := url.Values{"product": {product}, "year": {strconv.Itoa(year)}}
+	err := c.doJSON(ctx, http.MethodGet, "/v1/tasks/reserved-capacity?"+query.Encode(), nil, &capacity)
+	return capacity, err
 }
 
 func (c *Client) Retry(ctx context.Context, id int64) error {

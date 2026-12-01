@@ -10,6 +10,7 @@ function harness(saved = {}) {
   const storage = new Map(Object.entries(saved));
   const elements = new Map();
   const requests = [];
+  const previews = [];
   const element = selector => {
     const properties = new Map();
     if (!elements.has(selector)) elements.set(selector, {
@@ -30,18 +31,23 @@ function harness(saved = {}) {
     localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
     Option: function(text, value) { this.text = text; this.value = value; },
     fetch: async (url, options = {}) => {
-      requests.push({url, ...options});
       const body = options.body ? JSON.parse(options.body) : {};
+      if (url === '/api/v1/download-tasks/estimate') {
+        previews.push({url, ...options});
+        return {ok: true, json: async () => ({estimated_bytes: body.products.length * 1000000,
+          products: body.products.map(product => ({product, bytes: 1000000, basis: 'official_samples'}))})};
+      }
+      requests.push({url, ...options});
       return {ok: true, json: async () => ({created:true, task: {id:7, products:body.products?.length || 0,
         created_at:'2026-10-30T00:00:00Z', downloads:(body.products || []).map(collection_id =>
           ({collection_id, start:body.options?.[collection_id]?.start || body.start, end:body.options?.[collection_id]?.end || body.end,
             selection:body.options?.[collection_id] || {times:body.times, band:body.band}, state:'pending'}))}})};
     },
-    setTimeout, clearTimeout, console,
+    AbortController, setTimeout, clearTimeout, console,
   });
   vm.runInContext(app, context);
   vm.runInContext('loadDownloads = () => {};', context);
-  return {context, element, storage, requests, run: code => vm.runInContext(code, context)};
+  return {context, element, storage, requests, previews, run: code => vm.runInContext(code, context)};
 }
 
 test('downloads default UTC and transfer monitoring defaults BJT, independent of calendar preferences', () => {
@@ -194,6 +200,8 @@ test('BJT dates and custom times submit corresponding UTC values including previ
   }
   await h.context.submitDownload({preventDefault() {}});
   assert.equal(h.requests.length, 0);
+  assert.equal(h.previews.length, 1);
+  assert.match(h.element('#dl-confirm-estimate').textContent, /所选数据约 1 MB/);
   assert.equal(h.element('#download-confirm').open, true);
   assert.match(h.element('#dl-confirm-summary').innerHTML, /2027-01-01 至 2027-01-01 · BJT/);
   await h.context.confirmDownloadSubmission();
@@ -204,6 +212,7 @@ test('BJT dates and custom times submit corresponding UTC values including previ
     options: {'goes18:rad': {start:'2026-12-31T16:00:00.000Z',end:'2027-01-01T16:00:00.000Z',band:0,times:['00:00','15:00','16:30']}},
   });
   assert.equal(h.requests[0].url, '/api/v1/download-tasks');
+  assert.equal(h.requests[0].body, h.previews[0].body);
   assert.equal(h.element('#dl-submit-status').textContent, '下载任务 #7 已提交');
   assert.equal(h.element('#download-confirm').open, false);
 });
@@ -329,6 +338,30 @@ test('failed submission retains the reviewed selection for an explicit retry', a
   assert.equal(h.run('state.downloads.selectedProducts.size'),1);
   assert.equal(h.run('state.downloads.confirmation.payload.products[0]'),'modis:a');
   assert.equal(h.element('#dl-confirm-submit').disabled,false);
+});
+
+test('preview times out within three seconds and still requires explicit confirmation', async () => {
+  const h = harness();
+  h.run("state.downloads.catalog=[{product_key:'modis:a',source_id:'modis'}];state.downloads.selectedProducts.add('modis:a')");
+  h.element('#dl-start').value = h.element('#dl-end').value = '2026-01-01';
+  let expire, ms;
+  h.context.setTimeout = (callback, timeout) => { expire = callback; ms = timeout; };
+  h.context.fetch = (url, options) => {
+    h.requests.push({url, ...options});
+    return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+  };
+  const pending = h.context.submitDownload({preventDefault() {}});
+  assert.equal(h.element('#dl-confirm-submit').disabled, true);
+  await h.context.confirmDownloadSubmission();
+  assert.deepEqual(h.requests.map(request => request.url), ['/api/v1/download-tasks/estimate']);
+  assert.ok(ms < 3000);
+  expire();
+  await pending;
+  assert.equal(h.element('#dl-confirm-estimate').textContent, '容量估算超时');
+  assert.equal(h.element('#dl-confirm-submit').disabled, false);
+  h.context.closeDownloadConfirmation();
+  await h.context.confirmDownloadSubmission();
+  assert.equal(h.requests.length, 1);
 });
 
 test('mixed temporal products submit independent observation windows and UTC calendar periods', async () => {

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -17,11 +18,18 @@ import (
 )
 
 func (s *Server) createDownloadGroup(w http.ResponseWriter, r *http.Request) {
-	s.submitDownloadTask(w, r, false)
+	s.submitDownloadTask(w, r, false, false)
 }
 
 func (s *Server) createDownloadTask(w http.ResponseWriter, r *http.Request) {
-	s.submitDownloadTask(w, r, true)
+	s.submitDownloadTask(w, r, true, false)
+}
+
+func (s *Server) estimateDownloadTask(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+	defer cancel()
+	s.submitDownloadTask(w, r.WithContext(ctx), true, true)
 }
 
 type downloadProductOptions struct {
@@ -44,7 +52,7 @@ func parseGranuleIDs(raw json.RawMessage) ([]string, error) {
 	return ids, nil
 }
 
-func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, taskResponse bool) {
+func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, taskResponse, estimateOnly bool) {
 	user, ok := s.orderUser(w, r)
 	if !ok {
 		return
@@ -80,8 +88,12 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 	}
 	specs := make([]state.GroupProduct, 0, len(req.Products))
 	seen := make(map[string]bool, len(req.Products))
-	products, err := s.store.DownloadTaskProducts(r.Context())
+	products, err := s.store.DownloadTaskProductsByKey(r.Context(), req.Products)
 	if err != nil {
+		if estimateOnly && errors.Is(err, context.DeadlineExceeded) {
+			writeError(w, http.StatusServiceUnavailable, errors.New("capacity estimate timed out"))
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -190,6 +202,17 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 			writeError(w, http.StatusBadRequest, errors.New("product settings must belong to the selected products"))
 			return
 		}
+	}
+	if estimateOnly {
+		items := s.store.EstimateOrderCapacity(specs, start, end)
+		var total float64
+		for _, item := range items {
+			if item.Bytes != nil {
+				total += float64(*item.Bytes)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"products": items, "estimated_bytes": total})
+		return
 	}
 	owner := user.ID
 	if owner == "" && !s.portalAuth {

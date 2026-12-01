@@ -1,0 +1,119 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type calendarCapacityResult struct {
+	ArchivedBytes *int64 `json:"archived_bytes"`
+	InFlightBytes *int64 `json:"in_flight_bytes"`
+	Unestimated   int64  `json:"unestimated_files"`
+}
+
+type calendarCapacityKey struct {
+	product string
+	year    int
+}
+
+type calendarCapacityRead struct {
+	done    chan struct{}
+	expires time.Time
+	result  calendarCapacityResult
+}
+
+type yearCapacityCache struct {
+	mu      sync.Mutex
+	entries map[calendarCapacityKey]*calendarCapacityRead
+	running int
+}
+
+func (c *yearCapacityCache) read(ctx context.Context, key calendarCapacityKey, load func(context.Context) calendarCapacityResult) (calendarCapacityResult, bool) {
+	c.mu.Lock()
+	now := time.Now()
+	if entry, ok := c.entries[key]; ok && (entry.expires.IsZero() || entry.expires.After(now)) {
+		c.mu.Unlock()
+		select {
+		case <-entry.done:
+			return entry.result, true
+		case <-ctx.Done():
+			return calendarCapacityResult{}, false
+		}
+	}
+	if c.running >= 2 {
+		c.mu.Unlock()
+		return calendarCapacityResult{}, false
+	}
+	if c.entries == nil {
+		c.entries = make(map[calendarCapacityKey]*calendarCapacityRead)
+	}
+	if len(c.entries) >= 512 {
+		for k, entry := range c.entries {
+			if !entry.expires.IsZero() {
+				delete(c.entries, k)
+				break
+			}
+		}
+	}
+	entry := &calendarCapacityRead{done: make(chan struct{})}
+	c.entries[key] = entry
+	c.running++
+	c.mu.Unlock()
+
+	// Keep a shared read alive if one viewer navigates away.
+	loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	entry.result = load(loadCtx)
+	cancel()
+
+	c.mu.Lock()
+	c.running--
+	ttl := time.Minute
+	if entry.result.ArchivedBytes == nil || entry.result.InFlightBytes == nil {
+		ttl = 10 * time.Second
+	}
+	entry.expires = time.Now().Add(ttl)
+	close(entry.done)
+	c.mu.Unlock()
+	return entry.result, true
+}
+
+func (s *Server) calendarCapacity(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	product := strings.TrimSpace(r.URL.Query().Get("product"))
+	year, err := strconv.Atoi(r.URL.Query().Get("year"))
+	if err != nil || year < 1970 || year > 2100 || product == "" {
+		writeError(w, http.StatusBadRequest, errors.New("invalid capacity selection"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if _, _, err := s.store.ProductSource(ctx, product); err != nil {
+		writeError(w, http.StatusNotFound, errors.New("unknown product"))
+		return
+	}
+	key := calendarCapacityKey{product, year}
+	result, ok := s.yearCapacity.read(ctx, key, func(ctx context.Context) calendarCapacityResult {
+		var out calendarCapacityResult
+		archiveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		bytes, err := s.store.CalendarArchivedBytes(archiveCtx, product, year)
+		cancel()
+		if err == nil {
+			out.ArchivedBytes = &bytes
+		}
+		reserved, err := s.downloader.ReservedCapacity(ctx, product, year)
+		if err == nil {
+			out.InFlightBytes, out.Unestimated = s.store.EstimateReservedCapacity(product, reserved.KnownBytes, reserved.UnsizedFiles)
+		}
+		return out
+	})
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, errors.New("capacity read busy"))
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}

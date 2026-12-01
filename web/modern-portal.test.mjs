@@ -134,7 +134,7 @@ function createHarness({pathname = '/', fetchImpl, hasEventSource = true} = {}) 
 
   const context = vm.createContext({
     document: doc,
-    window: {addEventListener() {}, location: {pathname, replace() {}}, matchMedia: () => ({matches: false})},
+    window: {addEventListener() {}, setInterval() {}, location: {pathname, replace() {}}, matchMedia: () => ({matches: false})},
     location: {pathname, replace() {}},
     history: {pushState() {}, replaceState() {}},
     Option: function(text, value) { this.text = text; this.value = value; },
@@ -195,8 +195,8 @@ test('modernized HTML keeps unified icons, native overlays, and pre-paint view a
   for (const sym of ['menu', 'calendar', 'download', 'layers', 'book', 'activity', 'key', 'help', 'globe']) {
     assert.match(iconsSVG, new RegExp(`id="${sym}"`));
   }
-  assert.match(loginHTML, /href="\/styles\.css\?v=41"/);
-  assert.match(indexHTML, /href="\/styles\.css\?v=41"/);
+  assert.match(loginHTML, /href="\/styles\.css\?v=42"/);
+  assert.match(indexHTML, /href="\/styles\.css\?v=42"/);
 });
 
 test('egress stream applies fresh metrics for an active primary proxy', () => {
@@ -320,9 +320,10 @@ test('renderProductCoverageViz and applyDownloadPage cursor state update DOM acc
     renderProductCoverageViz();
   `, h.context);
 
-  const viz = h.element('#product-coverage-viz');
-  assert.equal(viz.classList.contains('hidden'), false);
-  assert.match(viz.innerHTML, /完整度 <b>67%<\/b>/);
+  const metrics = h.element('#year-product-metrics');
+  const [viz] = metrics.children;
+  assert.equal(metrics.hidden, false);
+  assert.match(viz.innerHTML, /覆盖 <b>67%<\/b>/);
   assert.match(viz.innerHTML, /viz-seg complete/);
   assert.match(viz.innerHTML, /viz-seg partial/);
 

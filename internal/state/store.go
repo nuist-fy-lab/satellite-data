@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
@@ -244,6 +245,7 @@ type Store struct {
 	writer               *sql.DB
 	postgres             bool
 	archiveScanTempSpace string
+	capacityProfiles     atomic.Pointer[capacityProfiles]
 	coverageMu           sync.Mutex
 	coverageCache        map[coverageKey]*list.Element
 	coverageLRU          list.List

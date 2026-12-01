@@ -197,10 +197,29 @@ func safeJobPath(job string) string {
 func (i *Indexer) Run(ctx context.Context) {
 	go i.catalogLoop(ctx)
 	go i.automaticCalendarLoop(ctx)
+	go i.capacityLoop(ctx)
 	go i.officialLoop(ctx, 0)
 	go i.officialLoop(ctx, 1)
 	if strings.TrimSpace(i.archiveRoot) != "" {
 		go i.localLoop(ctx)
+	}
+}
+
+func (i *Indexer) capacityLoop(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		delay := 15 * time.Minute
+		if err := i.store.RefreshCapacityProfiles(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("refresh capacity samples", "error", err)
+			delay = time.Minute
+		}
+		timer.Reset(delay)
 	}
 }
 

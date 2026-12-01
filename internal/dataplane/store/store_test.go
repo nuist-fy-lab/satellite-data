@@ -415,3 +415,42 @@ func TestArchiveNotificationOutboxSurvivesRestart(t *testing.T) {
 		t.Fatalf("recompleted task should requeue event: %+v (%v)", pending, err)
 	}
 }
+
+func TestReservedCapacityCountsOnlyUnarchivedFilesForProductYear(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	for _, row := range []struct {
+		key, source, product, dir, state string
+		expected, observed               int64
+	}{
+		{"a", "goes", "goes18:rad", "goes18/ABI/2024/01/01", "queued", 100, 0},
+		{"b", "goes", "goes18:rad", "goes18/ABI/2024/02/01", "verifying", 100, 80},
+		{"c", "goes", "goes18:rad", "goes18/ABI/2024/03/01", "waiting_auth", 0, 0},
+		{"d", "goes", "goes18:rad", "goes18/ABI/2024/04/01", "done", 1000, 1000},
+		{"e", "goes", "goes18:rad", "goes18/ABI/2024/04/02", "failed", 1000, 0},
+		{"f", "goes", "goes18:rad", "goes18/ABI/2025/01/01", "downloading", 1000, 0},
+		{"g", "goes", "goes18:other", "goes18/ABI/2024/01/01", "downloading", 1000, 0},
+		{"h", "earthcare", "earthcare:ACM", "ACM/20241231", "promoting", 150, 120},
+	} {
+		item, _, err := s.Enqueue(ctx, model.TaskSpec{Key: row.key, SourceID: row.source, CollectionID: row.product,
+			Name: row.key, RelativeDir: row.dir, URL: "https://example.test/" + row.key, Size: row.expected})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET state=?,observed_size=? WHERE id=?`, row.state, row.observed, item.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.ReservedCapacity(ctx, "goes18:rad", 2024)
+	if err != nil || got.KnownBytes != 180 || got.UnsizedFiles != 1 {
+		t.Fatalf("GOES capacity: %+v, %v", got, err)
+	}
+	earthcare, err := s.ReservedCapacity(ctx, "earthcare:ACM", 2024)
+	if err != nil || earthcare.KnownBytes != 120 || earthcare.UnsizedFiles != 0 {
+		t.Fatalf("EarthCARE capacity: %+v, %v", earthcare, err)
+	}
+}

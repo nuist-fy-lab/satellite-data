@@ -84,6 +84,7 @@ test('actual selection preserves prior scan mode until explicitly changed', asyn
   await h.context.submitDownload({preventDefault(){}});
   assert.deepEqual([...h.run('state.downloads.confirmation.payload.options.g.granule_ids')],['g1']);
   assert.equal(h.run('state.downloads.productOptions.g.custom'),'12:00');
+  h.context.closeDownloadConfirmation();
   h.run('state.downloads.productOptions.g.granules.selected=[]');
   await h.context.submitDownload({preventDefault(){}});
   assert.deepEqual([...h.run('state.downloads.confirmation.payload.options.g.times')],['12:00']);
@@ -125,8 +126,15 @@ function harness() {
   };
   const context = vm.createContext({document:{querySelector:element,querySelectorAll:()=>[]},
     window:{addEventListener(){}}, localStorage:{getItem(){return null;},setItem(){}},
-    fetch:async (url,options={}) => {requests.push({url,options}); return {ok:true,json:async()=>({created:true,task:{id:1,downloads:[]}})};},
-    setTimeout,clearTimeout,console});
+    fetch:async (url,options={}) => {
+      if (url === '/api/v1/download-tasks/estimate') {
+        const {products} = JSON.parse(options.body);
+        return {ok:true,json:async()=>({estimated_bytes:products.length * 1000, products:products.map(product=>({product,bytes:1000,basis:'official_samples'}))})};
+      }
+      requests.push({url,options});
+      return {ok:true,json:async()=>({created:true,task:{id:1,downloads:[]}})};
+    },
+    AbortController,setTimeout,clearTimeout,console});
   vm.runInContext(app,context);
   vm.runInContext('loadDownloads = () => {}',context);
   return {context,element,requests,run:source=>vm.runInContext(source,context)};
@@ -456,7 +464,12 @@ test('timezone changes preserve minute-exact observation overrides through midni
     state.downloads.productOptions.observation={customTime:true,start:'2024-02-29T23:30',end:'2024-03-01T00:30'};
     state.downloads.productOptions.monthly={customTime:true,start:'2024-02',end:'2024-03'};`);
   h.element('#dl-start').value='2024-02-29'; h.element('#dl-end').value='2024-03-01';
-  const snapshot=async()=>{await h.context.submitDownload({preventDefault(){}});return h.run('JSON.parse(JSON.stringify(state.downloads.confirmation.payload.options))');};
+  const snapshot=async()=>{
+    await h.context.submitDownload({preventDefault(){}});
+    const payload = h.run('JSON.parse(JSON.stringify(state.downloads.confirmation.payload.options))');
+    h.context.closeDownloadConfirmation();
+    return payload;
+  };
   const before=await snapshot();
   h.context.setDownloadTimezone('BJT');
   const after=await snapshot();
@@ -476,7 +489,12 @@ test('timezone changes preserve exact overridden scan bounds and selected times'
     state.downloads.selectedProducts.add('scan');
     state.downloads.productOptions.scan={customTime:true,start:'2024-12-31',end:'2024-12-31',mode:'custom',custom:'00:10, 23:50'};`);
   h.element('#dl-start').value='2024-12-31'; h.element('#dl-end').value='2024-12-31';
-  const snapshot=async()=>{await h.context.submitDownload({preventDefault(){}});return h.run('JSON.parse(JSON.stringify(state.downloads.confirmation.payload.options.scan))');};
+  const snapshot=async()=>{
+    await h.context.submitDownload({preventDefault(){}});
+    const selection = h.run('JSON.parse(JSON.stringify(state.downloads.confirmation.payload.options.scan))');
+    h.context.closeDownloadConfirmation();
+    return selection;
+  };
   const before=await snapshot();
   h.context.setDownloadTimezone('BJT');
   assert.deepEqual(await snapshot(),before);
@@ -491,7 +509,12 @@ test('shared civil dates stay selected across zone changes while UTC periods sta
   h.run(`state.downloads.catalog=[{product_key:'observation',time_profile:{kind:'observation'}},
     {product_key:'daily',time_profile:{kind:'daily'}}];state.downloads.selectedProducts=new Set(['observation','daily']);`);
   h.element('#dl-start').value='2024-02-29'; h.element('#dl-end').value='2024-02-29';
-  const snapshot=async()=>{await h.context.submitDownload({preventDefault(){}});return h.run('JSON.parse(JSON.stringify(state.downloads.confirmation.payload.options))');};
+  const snapshot=async()=>{
+    await h.context.submitDownload({preventDefault(){}});
+    const selection = h.run('JSON.parse(JSON.stringify(state.downloads.confirmation.payload.options))');
+    h.context.closeDownloadConfirmation();
+    return selection;
+  };
   const before=await snapshot();
   h.context.setDownloadTimezone('BJT');
   const after=await snapshot();

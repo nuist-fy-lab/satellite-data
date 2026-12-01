@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=41">
+  <link rel="stylesheet" href="/styles.css?v=42">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -110,7 +110,10 @@
           </div>
         </div>
         <div id="year-layout">
-          <div id="year-product-heading" class="year-product-heading"></div>
+          <div class="year-product-header">
+            <div id="year-product-heading" class="year-product-heading"></div>
+            <div id="year-product-metrics" class="year-product-metrics" hidden></div>
+          </div>
           <div id="year-calendar" class="year-calendar">
             <div class="calendar-axis" aria-hidden="true">
               <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
@@ -174,7 +177,6 @@
           <div id="timeline" class="timeline-events"></div>
           <div id="granule-list" class="granule-list"></div>
         </section>
-        <div id="product-coverage-viz" class="product-coverage-viz hidden" aria-label="年度覆盖概览"></div>
         <div id="archive-index-status" class="archive-index-status hidden" role="status"><span id="archive-scan-state"></span><span id="archive-product-state"></span></div>
         <section id="satellite-timelines" class="satellite-timelines hidden" aria-label="卫星任务时间轴">
           <div class="timeline-heading"><strong>任务时间轴</strong></div>
@@ -207,11 +209,19 @@
             <label id="era5-type-field">类型<select id="era5-type"></select></label>
             <label>格式<select id="era5-format"></select></label>
             <fieldset id="era5-area"><legend>区域</legend><label>N<input id="era5-north" type="number" min="-90" max="90" step="any" value="90" required></label><label>W<input id="era5-west" type="number" min="-180" max="180" step="any" value="-180" required></label><label>S<input id="era5-south" type="number" min="-90" max="90" step="any" value="-90" required></label><label>E<input id="era5-east" type="number" min="-180" max="180" step="any" value="180" required></label></fieldset>
-            <button id="era5-submit" type="submit" disabled>提交</button>
+            <button id="era5-submit" type="submit" disabled>预览 CDS 请求</button>
           </div>
         </form>
         <div class="era5-job"><label>CDS Job ID<input id="era5-job-id" type="text" maxlength="128" autocomplete="off"></label><button id="era5-refresh" class="icon-button" type="button" title="查询作业" aria-label="查询作业"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button><a id="era5-result" class="hidden" target="_blank" rel="noopener noreferrer">下载结果</a></div>
         <div id="era5-status" role="status"></div>
+        <dialog id="era5-confirm" class="download-confirm-dialog" aria-labelledby="era5-confirm-title">
+          <header><h2 id="era5-confirm-title">确认 CDS 请求</h2></header>
+          <div id="era5-confirm-summary"></div>
+          <form method="dialog" class="download-confirm-actions">
+            <button type="submit" value="cancel" autofocus>返回修改</button>
+            <button type="submit" value="submit">确认提交</button>
+          </form>
+        </dialog>
       </section>
       <section id="era5-inventory-panel" aria-label="ERA5 本地库存">
         <div class="inventory-summary" id="era5-inventory-summary"></div>
@@ -267,14 +277,15 @@
               </section>
             </div>
           </div>
-          <div class="download-submit-actions"><span id="dl-submit-status" role="status"></span><button id="dl-submit" type="submit">一次提交，自动调度</button></div>
+          <div class="download-submit-actions"><span id="dl-submit-status" role="status"></span><button id="dl-submit" type="submit">预览下载任务</button></div>
         </form>
         <div id="dl-submit-result" class="download-submit-result hidden" role="status"></div>
         <dialog id="download-confirm" class="download-confirm-dialog" closedby="any" aria-labelledby="download-confirm-title">
           <header><h2 id="download-confirm-title">确认下载任务</h2><button id="dl-confirm-close" type="button" aria-label="关闭确认窗口">×</button></header>
+          <div id="dl-confirm-estimate" class="download-confirm-estimate" role="status"></div>
           <div id="dl-confirm-summary"></div>
           <div id="dl-confirm-error" class="form-error" role="alert"></div>
-          <footer><button id="dl-confirm-cancel" type="button">返回修改</button><button id="dl-confirm-submit" type="button">确认提交</button></footer>
+          <footer class="download-confirm-actions"><button id="dl-confirm-cancel" type="button" autofocus>返回修改</button><button id="dl-confirm-submit" type="button">确认提交</button></footer>
         </dialog>
       </section>
       <div id="downloads-error" class="form-error"></div>
@@ -485,6 +496,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=57"></script>
+  <script type="module" src="/app.js?v=58"></script>
 </body>
 </html>

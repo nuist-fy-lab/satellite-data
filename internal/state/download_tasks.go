@@ -79,7 +79,23 @@ func ParseDownloadTaskCursor(raw string) (DownloadTaskCursor, error) {
 // Task summaries need catalogue labels, without aggregating the archive's
 // potentially millions of local slots on every progress refresh.
 func (s *Store) DownloadTaskProducts(ctx context.Context) ([]model.Product, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT product_key,source_id,satellite,instrument,data_type,display_name,level,area_type,resolution,version,cadence,metadata_json FROM products ORDER BY product_key`)
+	return s.downloadTaskProducts(ctx, "")
+}
+
+func (s *Store) DownloadTaskProductsByKey(ctx context.Context, keys []string) ([]model.Product, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(keys))
+	for i, key := range keys {
+		args[i] = strings.TrimSpace(key)
+	}
+	return s.downloadTaskProducts(ctx, " WHERE product_key IN ("+strings.Repeat("?,", len(keys)-1)+"?)", args...)
+}
+
+func (s *Store) downloadTaskProducts(ctx context.Context, where string, args ...any) ([]model.Product, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT product_key,source_id,satellite,instrument,data_type,display_name,level,area_type,resolution,version,cadence,product_count,metadata_json
+		FROM products`+where+` ORDER BY product_key`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +104,7 @@ func (s *Store) DownloadTaskProducts(ctx context.Context) ([]model.Product, erro
 	for rows.Next() {
 		var p model.Product
 		var metadata string
-		if err := rows.Scan(&p.ProductKey, &p.SourceID, &p.Satellite, &p.Instrument, &p.DataType, &p.DisplayName, &p.Level, &p.AreaType, &p.Resolution, &p.Version, &p.Cadence, &metadata); err != nil {
+		if err := rows.Scan(&p.ProductKey, &p.SourceID, &p.Satellite, &p.Instrument, &p.DataType, &p.DisplayName, &p.Level, &p.AreaType, &p.Resolution, &p.Version, &p.Cadence, &p.ProductCount, &metadata); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(metadata), &p.Metadata); err != nil {

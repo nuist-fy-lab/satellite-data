@@ -12,6 +12,7 @@ const timezoneEl = $('#timezone');
 const gridEl = $('#year-grid');
 const yearFrameEl = $('#year-calendar');
 const yearMonthsEl = $('#calendar-months');
+const yearMetricsEl = $('#year-product-metrics');
 const tipEl = $('#tip');
 const detailEl = $('#day-detail');
 const state = {
@@ -687,6 +688,7 @@ function updateSelectedProduct({year} = {}) {
 
 function resetCalendarYear() {
   stopIndexStream();
+  clearYearMetrics(yearMetricsEl);
   state.calendarYearKey = '';
   state.mainYear = null;
   state.satelliteYears.clear();
@@ -706,7 +708,6 @@ function resetCalendarYear() {
   closeDetail();
   renderCoverageShell();
   renderArchiveIndex();
-  renderProductCoverageViz();
 }
 
 function renderProductDetails(product) {
@@ -786,10 +787,11 @@ async function submitERA5(event) {
     }
   }
   state.era5.submitting = true;
-  $('#era5-submit').disabled = true;
-  $('#era5-status').textContent = '提交中…';
-  $('#era5-result').classList.add('hidden');
   try {
+    if (!await confirmERA5Order(state.era5.selected, inputs, $('#era5-date').value) || seq !== state.era5.seq) return;
+    $('#era5-submit').disabled = true;
+    $('#era5-status').textContent = '提交中…';
+    $('#era5-result').classList.add('hidden');
     const job = await json('/api/v1/era5/requests', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({collection, inputs})});
     localStorage.setItem('satellite-data-era5-job', job.jobID);
     if (seq !== state.era5.seq) return;
@@ -801,6 +803,37 @@ async function submitERA5(event) {
     state.era5.submitting = false;
     $('#era5-submit').disabled = !state.era5.schema;
   }
+}
+
+function confirmERA5Order(product, inputs, date) {
+  const resolution = Number.parseFloat(product.resolution || product.metadata?.spatial_resolution);
+  const [north, west, south, east] = inputs.area || [90, -180, -90, 180];
+  // One field per variable, pressure level and requested time. CDS packs
+  // the result according to format, so show the uncompressed reference.
+  const gridPoints = (Math.floor((north - south) / resolution + 1e-8) + 1) *
+    Math.min(Math.round(360 / resolution), Math.floor((east - west) / resolution + 1e-8) + 1);
+  const bytes = gridPoints * inputs.variable.length * (inputs.pressure_level?.length || 1) * (inputs.time?.length || 1) * 4;
+  const fields = [
+    ['数据集', product.metadata?.title || product.id],
+    ['数据日期', date + ' UTC'],
+    ['变量', inputs.variable.join('、')],
+    ['气压层', inputs.pressure_level?.join('、')],
+    ['时次', inputs.time?.join('、')],
+    ['区域 N/W/S/E', inputs.area?.join(' / ')],
+    ['产品类型', inputs.product_type?.join('、')],
+    ['格式', inputs.data_format],
+  ];
+  $('#era5-confirm-summary').innerHTML =
+    '<p class="download-confirm-estimate">' + (Number.isFinite(bytes) && bytes > 0 ?
+      '未压缩参考容量约 ' + formatCapacity(bytes) : '容量暂不可估算') + '</p>' +
+    '<dl class="download-task-summary">' + fields.filter(([, value]) => value)
+      .map(([label, value]) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('') + '</dl>';
+  const dialog = $('#era5-confirm');
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'submit'), {once: true});
+    dialog.showModal();
+  });
 }
 
 async function refreshERA5() {
@@ -855,7 +888,7 @@ async function selectERA5Dataset() {
   const product = state.era5.catalog.find(item => item.product_key === $('#era5-dataset').value);
   const seq = ++state.era5.seq;
   state.era5.schema = null;
-  state.era5.selected = product ? {id: product.product_key, cadence: product.cadence, metadata: product.metadata} : null;
+  state.era5.selected = product ? {id: product.product_key, cadence: product.cadence, resolution: product.resolution, metadata: product.metadata} : null;
   $('#era5-submit').disabled = true;
   if (!product) { $('#era5-status').textContent = '目录无数据集'; return; }
   localStorage.setItem('satellite-data-era5-dataset', product.product_key);
@@ -942,6 +975,7 @@ function renderCalendar(waiting = false) {
   const year = Number(yearEl.value || defaultYear());
   const heading = $('#year-product-heading');
   heading.textContent = multiple ? calendarProductLabel(state.selected) : '';
+  if (state.selected) prepareYearMetrics(yearMetricsEl, state.selected, year);
   const calendars = $('#satellite-year-calendars');
   calendars.replaceChildren();
   fitYearCalendar();
@@ -956,10 +990,13 @@ function renderCalendar(waiting = false) {
   if (!waiting) renderYearGrid(gridEl, state.dayState, year, day => queryCalendarDay(state.selected, day));
   for (const product of products.slice(1)) {
     const entry = state.satelliteYears.get(product.id);
-    const {section, title, grid} = createCalendarPanel(product, year);
+    const {section, title, grid, metrics} = createCalendarPanel(product, year);
     if (waiting) showYearSkeleton(grid);
     else renderYearGrid(grid, entry?.days || new Map(), year, day => queryCalendarDay(product, day));
-    if (entry) Object.assign(entry, {grid, heading: title});
+    if (entry) {
+      Object.assign(entry, {grid, heading: title, metrics});
+      if (entry.ready) renderYearCoverage(metrics, entry.days);
+    }
     calendars.append(section);
   }
   if (!waiting) renderProductCoverageViz();
@@ -976,6 +1013,12 @@ function createCalendarPanel(product, year, interactive = false) {
     title.addEventListener('click', () => selectCalendarProduct(product));
   }
   title.title = title.textContent = calendarProductLabel(product);
+  const header = document.createElement('div');
+  header.className = 'year-product-header';
+  const metrics = document.createElement('div');
+  metrics.className = 'year-product-metrics';
+  prepareYearMetrics(metrics, product, year);
+  header.append(title, metrics);
   const frame = document.createElement('div');
   frame.className = 'year-calendar';
   const banded = bandCoverageSupported(product);
@@ -1004,8 +1047,8 @@ function createCalendarPanel(product, year, interactive = false) {
   wrap.append(grid);
   frame.append(wrap);
   configureYearFrame(frame, months, year, banded);
-  section.append(title, frame);
-  return {section, title, grid};
+  section.append(header, frame);
+  return {section, title, grid, metrics};
 }
 
 function calendarBaseStatus(item) {
@@ -1128,6 +1171,7 @@ function resetOverviewFrames(key, year) {
   gridEl.dataset.overviewKey = key;
   const heading = $('#year-product-heading');
   heading.title = heading.textContent = '';
+  clearYearMetrics(yearMetricsEl);
   $('#satellite-year-calendars').replaceChildren();
   if (typeof IntersectionObserver === 'undefined') return;
   const panels = new WeakMap();
@@ -1157,10 +1201,13 @@ function renderOverviewBatch(rows, year) {
       configureYearFrame(yearFrameEl, yearMonthsEl, year, bandCoverageSupported(product));
       const heading = $('#year-product-heading');
       heading.title = heading.textContent = calendarProductLabel(product);
+      prepareYearMetrics(yearMetricsEl, product, year);
+      renderYearCoverage(yearMetricsEl, row.spans);
       renderOverviewGrid(gridEl, year, row.spans, product);
       continue;
     }
-    const {section, title, grid} = createCalendarPanel(product, year, true);
+    const {section, title, grid, metrics} = createCalendarPanel(product, year, true);
+    renderYearCoverage(metrics, row.spans);
     showYearSkeleton(grid);
     fragment.append(section);
     const paint = () => {
@@ -1284,63 +1331,157 @@ function coverageStatus(row, officialState, cadence, hourly = false, mode = 'gri
   return complete || row[hourly ? 6 : 5] || dayHasLocal ? 'partial' : 'missing';
 }
 
-function renderProductCoverageViz() {
-  const node = $('#product-coverage-viz');
-  if (!node) return;
-  const onDemand = state.selected?.metadata?.availability_mode === 'on-demand';
-  if (onDemand || !state.selected) {
-    node.classList.add('hidden');
-    node.replaceChildren();
-    return;
-  }
-  const counts = {complete: 0, hourly_complete: 0, partial: 0, processing: 0, error: 0, missing: 0, official_missing: 0};
-  const cadence = Number.parseInt(state.selected?.cadence, 10) || 0;
-  if (state.coverage.supported) {
-    const hourly = state.coverage.time === 'hourly';
-    const band = state.coverage.band;
-    for (const row of state.coverage.yearDays.values()) {
-      const officialState = row?.[13] || 0;
-      let status;
-      if (band) {
-        const entry = row?.[12]?.find(item => item[0] === band);
-        status = coverageStatus(entry, officialState, cadence, hourly, row?.[14], coverageTotalsHaveLocal(row?.[12]));
-      } else {
-        status = row?.[1] || 'unknown';
+const yearCapacityQueue = new Set();
+const yearCapacityLoads = new WeakMap();
+let yearCapacityObserver;
+let yearCapacityRunning = 0;
+
+function clearYearMetrics(node) {
+  yearCapacityObserver?.unobserve(node);
+  yearCapacityQueue.delete(node);
+  yearCapacityLoads.get(node)?.controller.abort();
+  yearCapacityLoads.delete(node);
+  delete node.dataset.product;
+  delete node.dataset.year;
+  delete node.dataset.capacityAt;
+  node.hidden = true;
+  node.replaceChildren();
+}
+
+function prepareYearMetrics(node, product, year) {
+  if (node.dataset.product === product.id && node.dataset.year === String(year)) return;
+  clearYearMetrics(node);
+  node.dataset.product = product.id;
+  node.dataset.year = String(year);
+  const progress = document.createElement('span');
+  progress.className = 'year-coverage-progress';
+  progress.textContent = '覆盖 —';
+  const capacity = document.createElement('span');
+  capacity.className = 'year-capacity';
+  capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为已进入下载队列且未归档的文件总容量。';
+  capacity.textContent = '已归档 — · 在途 —';
+  node.append(progress, capacity);
+  node.hidden = false;
+  if (typeof IntersectionObserver !== 'undefined') {
+    yearCapacityObserver ||= new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (isIntersecting) queueYearCapacity(target);
+        else yearCapacityQueue.delete(target);
       }
-      if (status === 'complete' || status === 'complete_official_gap') counts.complete++;
-      else if (status === 'hourly_complete' || status === 'hourly_complete_official_gap') counts.hourly_complete++;
-      else if (Object.hasOwn(counts, status)) counts[status]++;
+    }, {rootMargin: '200px 0px'});
+    yearCapacityObserver.observe(node);
+  } else {
+    Promise.resolve().then(() => queueYearCapacity(node));
+  }
+}
+
+function queueYearCapacity(node) {
+  if (!node.isConnected || node.hidden || !node.dataset.product || yearCapacityLoads.has(node) ||
+      Date.now() - Number(node.dataset.capacityAt || 0) < 60000) return;
+  yearCapacityQueue.add(node);
+  loadVisibleYearCapacity();
+}
+
+function loadVisibleYearCapacity() {
+  while (yearCapacityRunning < 2 && yearCapacityQueue.size) {
+    const node = yearCapacityQueue.values().next().value;
+    yearCapacityQueue.delete(node);
+    if (!node.isConnected || node.hidden) continue;
+    const controller = new AbortController();
+    const {product, year} = node.dataset;
+    const capacity = node.children[1];
+    const current = () => node.isConnected && !node.hidden && node.dataset.product === product && node.dataset.year === year;
+    const timer = setTimeout(() => controller.abort(), 5500);
+    yearCapacityRunning++;
+    yearCapacityLoads.set(node, {controller});
+    json('/api/year/capacity?' + new URLSearchParams({product, year}), {signal: controller.signal})
+      .then(data => {
+        if (!current() || controller.signal.aborted) return;
+        const archived = Number.isFinite(data.archived_bytes) ? formatCapacity(data.archived_bytes) : '暂不可用';
+        let inFlight = Number.isFinite(data.in_flight_bytes) ? (data.in_flight_bytes > 0 ? '约 ' : '') + formatCapacity(data.in_flight_bytes) : '暂不可用';
+        if (data.unestimated_files > 0) {
+          inFlight = Number.isFinite(data.in_flight_bytes) ? '至少 ' + formatCapacity(data.in_flight_bytes) : '待估算';
+          inFlight += '（' + data.unestimated_files + ' 个文件待估）';
+        }
+        capacity.textContent = '已归档 ' + archived + ' · 在途 ' + inFlight;
+      }).catch(() => {
+        if (current() && yearCapacityLoads.get(node)?.controller === controller) capacity.textContent = '容量暂不可用';
+      }).finally(() => {
+        clearTimeout(timer);
+        if (yearCapacityLoads.get(node)?.controller === controller) {
+          node.dataset.capacityAt = String(Date.now());
+          yearCapacityLoads.delete(node);
+        }
+        yearCapacityRunning--;
+        loadVisibleYearCapacity();
+      });
+  }
+}
+
+function refreshVisibleYearCapacity() {
+  if (document.hidden || !$('#calendar-view').classList.contains('active')) return;
+  for (const node of document.querySelectorAll('.year-product-metrics[data-product]')) {
+    const bounds = node.getBoundingClientRect();
+    if (bounds.height && bounds.bottom >= 0 && bounds.top <= window.innerHeight) queueYearCapacity(node);
+  }
+}
+
+function renderYearCoverage(metrics, days, bandRows) {
+  const progress = metrics?.children[0];
+  if (!progress) return;
+  const statusGroups = {complete_official_gap: 'complete', hourly_complete_official_gap: 'hourly_complete'};
+  const order = [['complete', '完整'], ['hourly_complete', '整点'], ['partial', '部分覆盖'],
+    ['downloading', '下载中'], ['processing', '处理中'], ['error', '错误'], ['missing', '本地缺失']];
+  const counts = new Map(order.map(([status]) => [status, 0]));
+  const count = (status, days = 1) => {
+    const key = statusGroups[status] || status;
+    if (counts.has(key)) counts.set(key, counts.get(key) + days);
+  };
+  if (Array.isArray(days)) {
+    for (const [first, end, code] of days) count(overviewDayStatuses[code & (OVERVIEW_INDEXING - 1)], end - first);
+  } else if (bandRows) {
+    const {band, time} = state.coverage;
+    const hourly = time === 'hourly';
+    const cadence = Number.parseInt(state.selected?.cadence, 10) || 0;
+    for (const row of bandRows.values()) {
+      if (band && row[15] !== false) {
+        const entry = row[12]?.find(item => item[0] === band);
+        count(coverageStatus(entry, row[13] || 0, cadence, hourly, row[14], coverageTotalsHaveLocal(row[12])));
+      } else if (hourly && row[4]) {
+        const partial = row[5] > 0 || row[12]?.some(total => total[6] > 0);
+        const pending = ['downloading', 'processing', 'error'].includes(row[1]);
+        count(row[5] === row[4] ? 'hourly_complete' : pending ? row[1] : partial ? 'partial' : 'missing');
+      } else if (!hourly) {
+        count(row[1]);
+      }
     }
   } else {
-    for (const item of state.dayState.values()) {
-      const status = calendarBaseStatus(item);
-      if (status === 'complete' || status === 'complete_official_gap') counts.complete++;
-      else if (status === 'hourly_complete' || status === 'hourly_complete_official_gap') counts.hourly_complete++;
-      else if (Object.hasOwn(counts, status)) counts[status]++;
-    }
+    for (const day of days.values()) count(calendarBaseStatus(day));
   }
-  const known = counts.complete + counts.hourly_complete + counts.partial + counts.processing + counts.error + counts.missing + counts.official_missing;
-  if (!known) {
-    node.classList.add('hidden');
-    node.replaceChildren();
+  const total = [...counts.values()].reduce((sum, value) => sum + value, 0);
+  if (!total) {
+    progress.textContent = '覆盖 —';
+    progress.title = '暂无有效日';
+    progress.setAttribute('aria-label', '覆盖 · 暂无有效日');
     return;
   }
-  const available = Math.max(0, known - counts.official_missing);
-  const pct = available ? Math.round(((counts.complete + counts.hourly_complete) / available) * 100) : 0;
-  const order = [
-    ['complete', '完整'],
-    ['hourly_complete', '整点'],
-    ['partial', '部分'],
-    ['processing', '处理中'],
-    ['missing', '无数据'],
-    ['error', '错误'],
-    ['official_missing', '官方缺'],
-  ];
-  const segs = order.filter(([key]) => counts[key] > 0).map(([key, label]) =>
-    `<span class="viz-seg ${key}" style="flex-grow:${counts[key]}" title="${label}: ${counts[key]} 天"></span>`
-  ).join('');
-  node.classList.remove('hidden');
-  node.innerHTML = `<div class="viz-head"><div class="viz-metrics"><span>完整度 <b>${pct}%</b></span><span>完整 <b>${counts.complete}</b></span><span>整点 <b>${counts.hourly_complete}</b></span><span>部分 <b>${counts.partial}</b></span><span>缺测 <b>${counts.missing}</b></span></div><span class="badge">已统计 ${known} 天</span></div><div class="viz-bar" aria-hidden="true">${segs}</div>`;
+  const covered = counts.get('complete') + counts.get('hourly_complete');
+  const pct = covered === total ? 100 : Math.min(99, Math.round(covered / total * 100));
+  const label = '覆盖 ' + pct + '% · ' + order.filter(([key]) => counts.get(key) > 0)
+    .map(([key, name]) => name + ' ' + counts.get(key) + ' 天').join(' · ') + ' · 共 ' + total + ' 个有效日';
+  const segments = order.filter(([key]) => counts.get(key) > 0).map(([key]) =>
+    '<i class="viz-seg ' + key + '" style="flex-grow:' + counts.get(key) + '"></i>').join('');
+  progress.innerHTML = '<span class="viz-bar" aria-hidden="true">' + segments + '</span>' +
+    '<span>覆盖 <b>' + pct + '%</b></span>';
+  progress.title = label;
+  progress.setAttribute('aria-label', label);
+  progress.setAttribute('role', 'img');
+}
+
+function renderProductCoverageViz() {
+  if (!state.selected || state.selected.metadata?.availability_mode === 'on-demand') return;
+  prepareYearMetrics(yearMetricsEl, state.selected, Number(yearEl.value || defaultYear()));
+  renderYearCoverage(yearMetricsEl, state.dayState, state.coverage.supported ? state.coverage.yearDays : null);
 }
 
 function renderCoverageShell() {
@@ -1543,7 +1684,11 @@ function applyCalendarUpdate(entry, year, main, payload, snapshot, revision) {
     if (cache.size > 6) cache.delete(cache.keys().next().value);
   }
   if (entry.heading) entry.heading.textContent = calendarProductLabel(entry.product);
-  if (!main) return;
+  if (!main) {
+    if (first || (entry.changed || changed).size) renderYearCoverage(entry.metrics, entry.days);
+    entry.changed = null;
+    return;
+  }
   if (state.coverage.view === 'year') $('#coverage-status').textContent = calendarPendingText(payload.pending);
   const allChanged = entry.changed || changed;
   entry.changed = null;
@@ -3650,7 +3795,8 @@ function setDownloadMonitorTimezone(zone) {
 
 async function submitDownload(event) {
   event.preventDefault();
-  if (state.downloads.submitting) return;
+  const dialog = $('#download-confirm');
+  if (state.downloads.submitting || dialog.open) return;
   const status = $('#dl-submit-status');
   try {
     if ([...document.querySelectorAll('[data-download-slot]')].some(input => input.value && !state.downloads.productOptions[input.closest?.('[data-download-options]')?.dataset.downloadOptions]?.granules?.selected?.length)) throw new Error('请先添加已输入的时次，或清空时刻');
@@ -3671,12 +3817,76 @@ async function submitDownload(event) {
     const payload = {products: entries.map(entry => entry.product.product_key),
       start: entries.map(entry => entry.start).sort()[0], end: entries.map(entry => entry.end).sort().at(-1),
       options: Object.fromEntries(entries.map(({product, start, end, band, times, granules}) => [product.product_key, {start, end, band, times:granules.length ? [] : times, ...(granules.length ? {granule_ids:granules.map(item => item.id)} : {})}]))};
-    state.downloads.confirmation = JSON.parse(JSON.stringify({payload, products, entries, zone}));
-    $('#dl-confirm-summary').innerHTML = downloadSubmissionSummary(state.downloads.confirmation);
+    const snapshot = JSON.parse(JSON.stringify({payload, products, entries, zone}));
+    state.downloads.confirmation = snapshot;
+    $('#dl-confirm-summary').innerHTML = downloadSubmissionSummary(snapshot);
     $('#dl-confirm-error').textContent = '';
+    $('#dl-confirm-estimate').textContent = '正在估算容量…';
+    $('#dl-confirm-submit').disabled = true;
+    $('#dl-confirm-submit').textContent = '确认提交';
     status.textContent = '';
-    $('#download-confirm').showModal();
+    dialog.showModal();
+    await loadDownloadEstimate(snapshot);
   } catch (error) { status.textContent = error.message; return; }
+}
+
+function formatCapacity(bytes) {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+  let i = 0;
+  while (bytes >= 1000 && i < units.length - 1) {
+    bytes /= 1000;
+    i++;
+  }
+  return (i ? Number(bytes.toFixed(bytes >= 10 ? 1 : 2)) : Math.round(bytes)) + ' ' + units[i];
+}
+
+async function loadDownloadEstimate(snapshot) {
+  const controller = new AbortController();
+  state.downloads.estimateRequest = controller;
+  const timer = setTimeout(() => controller.abort(), 2800);
+  const current = () => state.downloads.confirmation === snapshot && $('#download-confirm').open;
+  const total = $('#dl-confirm-estimate');
+  const button = $('#dl-confirm-submit');
+  const basisLabels = {official_samples: '官方样本', archive_samples: '归档样本', related_samples: '同类产品粗估', catalog_samples: '目录样本粗估'};
+  try {
+    const data = await json('/api/v1/download-tasks/estimate', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(snapshot.payload), signal: controller.signal,
+    });
+    if (!current()) return;
+    if (!Array.isArray(data.products) || !Number.isFinite(data.estimated_bytes)) throw new Error('容量响应不完整');
+    const byProduct = new Map(data.products.map(item => [item.product, item]));
+    let known = 0;
+    const rows = snapshot.entries.map(({product}) => {
+      const estimate = byProduct.get(product.product_key);
+      if (!Number.isFinite(estimate?.bytes) || estimate.bytes < 0) return '容量暂不可估算';
+      known++;
+      return '约 ' + formatCapacity(estimate.bytes) + ' · ' + (basisLabels[estimate.basis] || '样本估算');
+    });
+    for (const [index, row] of [...document.querySelectorAll('#dl-confirm-summary .download-confirm-product-capacity')].entries()) {
+      row.textContent = rows[index];
+    }
+    const missing = rows.length - known;
+    total.textContent = known === 0 ? '容量暂不可估算' : missing ?
+      '已估算部分约 ' + formatCapacity(data.estimated_bytes) + ' · ' + missing + ' 个产品待估' :
+      '所选数据约 ' + formatCapacity(data.estimated_bytes);
+    total.title = '按所选数据估算，实际新增下载量会随归档复用而减少。';
+    button.textContent = missing ? '仍然提交' : '确认提交';
+    button.disabled = false;
+  } catch (error) {
+    if (!current()) return;
+    total.textContent = controller.signal.aborted ? '容量估算超时' : '容量估算暂不可用';
+    for (const row of document.querySelectorAll('#dl-confirm-summary .download-confirm-product-capacity')) row.textContent = '容量暂不可估算';
+    if ([400, 404, 422].includes(error.status)) {
+      $('#dl-confirm-error').textContent = '请返回修改：' + error.message;
+    } else {
+      button.textContent = '仍然提交';
+      button.disabled = false;
+    }
+  } finally {
+    clearTimeout(timer);
+    if (state.downloads.estimateRequest === controller) state.downloads.estimateRequest = null;
+  }
 }
 
 function downloadSubmissionSummary(snapshot) {
@@ -3688,19 +3898,26 @@ function downloadSubmissionSummary(snapshot) {
     entries.map(entry => { const {product, band, times} = entry; const version=downloadVersionLabel(product); return '<li><strong>' + esc([product.satellite, product.data_type, version ? '版本 ' + version : ''].filter(Boolean).join(' · ')) +
       '</strong><span>' + esc(downloadProductName(product)) + '</span><span>' + esc(downloadEntryPeriod(entry)) + '</span>' +
       '<span>' + esc(entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone)) +
-      (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') + '</span>' +
+      (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') + '</span><span class="download-confirm-product-capacity">正在估算容量…</span>' +
       (entry.granules?.length ? '<details><summary>场景明细</summary><div class="download-confirm-granules">' + entry.granules.map(item => '<div>' + esc(downloadGranuleTime(item.start, entry.zone)) + '</div>').join('') + '</div></details>' : '') + '</li>'; }).join('') + '</ul>';
 }
 
 function closeDownloadConfirmation() {
   if (state.downloads.submitting) return;
+  clearDownloadConfirmation();
   closeTopLayerDialog($('#download-confirm'));
+}
+
+function clearDownloadConfirmation() {
+  state.downloads.estimateRequest?.abort();
   state.downloads.confirmation = null;
 }
 
 async function confirmDownloadSubmission() {
   const snapshot = state.downloads.confirmation;
-  if (!snapshot || state.downloads.submitting) return;
+  const button = $('#dl-confirm-submit');
+  if (!snapshot || state.downloads.submitting || button.disabled || !$('#download-confirm').open) return;
+  const confirmLabel = button.textContent;
   state.downloads.submitting = true;
   for (const id of ['dl-confirm-submit', 'dl-confirm-cancel', 'dl-confirm-close', 'dl-submit']) $('#' + id).disabled = true;
   $('#dl-confirm-submit').textContent = '正在提交…';
@@ -3717,7 +3934,7 @@ async function confirmDownloadSubmission() {
     $('#dl-submit-result').innerHTML = '<h3>' + esc(title) + '</h3>' + downloadTaskDetails(task);
     $('#dl-submit-result').classList.remove('hidden');
     $('#download-confirm').close();
-    state.downloads.confirmation = null;
+    clearDownloadConfirmation();
     state.downloads.page = 1;
     loadDownloads(true);
   } catch (error) {
@@ -3725,7 +3942,7 @@ async function confirmDownloadSubmission() {
   } finally {
     state.downloads.submitting = false;
     for (const id of ['dl-confirm-submit', 'dl-confirm-cancel', 'dl-confirm-close']) $('#' + id).disabled = false;
-    $('#dl-confirm-submit').textContent = '确认提交';
+    button.textContent = confirmLabel;
     $('#dl-submit').disabled = selectedDownloadProducts().length === 0;
   }
 }
@@ -5323,6 +5540,9 @@ function bind() {
   $('#dl-confirm-submit').addEventListener('click', confirmDownloadSubmission);
   $('#dl-confirm-cancel').addEventListener('click', closeDownloadConfirmation);
   $('#dl-confirm-close').addEventListener('click', closeDownloadConfirmation);
+  $('#download-confirm').addEventListener('close', () => {
+    if (!$('#download-confirm').open) clearDownloadConfirmation();
+  });
   $('#download-confirm').addEventListener('cancel', event => {
     event.preventDefault();
     closeDownloadConfirmation();
@@ -5440,6 +5660,7 @@ async function boot() {
   fillMonths();
   fitYearCalendar();
   bind();
+  window.setInterval(refreshVisibleYearCapacity, 30000);
   // The health indicator is not a prerequisite for drawing the calendar.
   // Waiting for /healthz used to delay navigation even when year data was ready.
   void health();

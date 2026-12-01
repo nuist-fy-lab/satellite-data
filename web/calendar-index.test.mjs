@@ -496,6 +496,7 @@ test('all products show recorded statuses in the appropriate year grid and skip 
   assert.equal(main.children.length, 5);
   assert.equal(main.children[0].dataset.day, '2025-01-04');
   assert.equal(main.children[0].className, 'c complete');
+  assert.match(h.element('#year-product-metrics').children[0].innerHTML, /覆盖 <b>50%<\/b>/);
   assert.deepEqual(main.children.slice(2).map(child => child.className), ['c downloading', 'c processing', 'c unknown indexing']);
   assert.equal(frame.hidden, false);
   assert.equal(frame.classList.contains('year-calendar-compact'), false);
@@ -503,6 +504,7 @@ test('all products show recorded statuses in the appropriate year grid and skip 
   assert.equal(panels.length, 2);
   assert.equal(panels[0].children[1].classList.contains('year-calendar-compact'), false);
   assert.equal(panels[1].children[1].classList.contains('year-calendar-compact'), true);
+  assert.match(panels[0].children[0].children[1].children[0].innerHTML, /覆盖 <b>0%<\/b>/);
   assert.equal(h.element('#coverage-status').textContent, '');
   h.run(`instrumentEl.value='GLM';`);
   await h.context.loadYear(true);

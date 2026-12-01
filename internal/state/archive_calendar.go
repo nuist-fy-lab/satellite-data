@@ -95,3 +95,15 @@ func archiveCalendarStatus(status string) int {
 	}
 	return calendarStatusCodes["partial"]
 }
+
+func (s *Store) CalendarArchivedBytes(ctx context.Context, product string, year int) (int64, error) {
+	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
+	var bytes int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(size),0) FROM (
+			SELECT MAX(size) AS size FROM local_slots WHERE product_key=?
+			  AND slot_ts>=? AND slot_ts<? AND state='ok' AND size>0
+			GROUP BY path
+		) AS files`, product, start.Format(time.DateOnly), start.AddDate(1, 0, 0).Format(time.DateOnly)).Scan(&bytes)
+	return bytes, err
+}

@@ -86,6 +86,13 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 		Days: []string{"2006-07-23"}}, []model.Granule{granule, granule}); err != nil {
 		t.Fatalf("duplicate granule in one response: %v", err)
 	}
+	if err := s.RefreshCapacityProfiles(ctx); err != nil {
+		t.Fatalf("read PostgreSQL capacity sample: %v", err)
+	}
+	estimates := s.EstimateOrderCapacity([]GroupProduct{{Collection: product.ProductKey}}, start, start.AddDate(0, 0, 1))
+	if len(estimates) != 1 || estimates[0].Bytes == nil || *estimates[0].Bytes <= 1<<40 || estimates[0].Basis != "official_samples" {
+		t.Fatalf("PostgreSQL capacity estimate: %+v", estimates)
+	}
 	var granuleCount, assetCount int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_official_granule_keys
 		WHERE product_key=?`, product.ProductKey).Scan(&granuleCount); err != nil || granuleCount != 1 {

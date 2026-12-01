@@ -44,6 +44,11 @@ type TaskStatus struct {
 	LastError string `json:"last_error,omitempty"`
 }
 
+type ReservedCapacity struct {
+	KnownBytes   int64 `json:"known_bytes"`
+	UnsizedFiles int64 `json:"unsized_files"`
+}
+
 type ProviderStatus struct {
 	SourceID            string         `json:"source_id"`
 	Enabled             bool           `json:"enabled"`
