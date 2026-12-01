@@ -110,10 +110,11 @@ or restart production services.
 ## Production install / 生产安装
 
 Run from the workstation with Bash, Python 3.11 or newer, GitHub CLI and SSH
-access via `c2ln1` to `c2ln6`. Use the full commit SHA of the CI release.
+access via `c2ln1` to `c2ln7`. Use the full commit SHA of the CI release.
 Set `SATELLITE_DEPLOY_PYTHON` if the workstation interpreter is outside
-`PATH`. On `c2ln6`, the installer uses `python3.11` and loads the cluster's
-`python/3.11.12` module when needed.
+`PATH`. On `c2ln7`, the installer uses `python3.11` and loads the cluster's
+`python/3.11.12` module when needed. The production site's
+`~/.config/c2ln7-satellite/active` marker must be present.
 For maintenance and migration tools that import `sqlite3`, use a Python
 3.11 environment with that module available, such as the site's `fzr`
 Conda environment.
@@ -124,7 +125,7 @@ Conda environment.
 ```
 
 校验 GitHub 发布目标、资产 SHA-256、构建清单和 `SHA256SUMS` 后，脚本在
-`c2ln6` 安装服务二进制并原子切换 `~/.config/c2ln6-satellite/release`。仅重启
+`c2ln7` 安装服务二进制并原子切换 `~/.config/c2ln7-satellite/release`。仅重启
 内容变化的服务，按控制面、下载器、校验进程的顺序执行。检查运行中的二进制、
 控制面 HTTP 和下载器 Unix Socket。激活失败时尝试切回上一个版本并恢复已尝试
 重启的服务。`--dry-run` 只下载和校验，适用于部署前核对提交和产物来源。
@@ -158,4 +159,4 @@ python3.11 deploy/ci/plan.py --base <published-or-merge-base-sha> --head HEAD
 ```
 
 Builds and service integration tests run in GitHub Actions. Production
-installations on `c2ln6` consume the verified CI artifacts.
+installations on `c2ln7` consume the verified CI artifacts.

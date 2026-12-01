@@ -96,6 +96,25 @@ class InstallTests(unittest.TestCase):
         self.assertGreater(run.call_args.kwargs["timeout"], 30)
         health.assert_called_once_with(self.runtime, name)
 
+    def test_main_installs_at_the_active_c2ln7_site(self):
+        home = self.site.parent
+        site = home / ".config/c2ln7-satellite"
+        site.mkdir(parents=True)
+        with patch.object(installer.socket, "gethostname", return_value="c2ln7.cluster"), \
+                patch.object(installer.os, "getuid", return_value=3012), \
+                patch.object(installer.Path, "home", return_value=home), \
+                patch.object(installer.signal, "signal"), \
+                patch.object(installer.sys, "argv", ["apply-release.py", str(self.bundle), self.revision]), \
+                patch.object(installer, "activate") as activate:
+            with self.assertRaisesRegex(SystemExit, "site on c2ln7 is inactive"):
+                installer.main()
+            activate.assert_not_called()
+            (site / "active").touch()
+            installer.main()
+        activate.assert_called_once_with(self.bundle, self.revision, site,
+                                         home / ".local/opt/satellite-data/releases",
+                                         Path("/tmp/c2ln7-satellite-3012"))
+
 
 if __name__ == "__main__":
     unittest.main()

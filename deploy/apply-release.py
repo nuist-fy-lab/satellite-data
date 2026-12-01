@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install verified CI service binaries in the existing c2ln6 site."""
+"""Install verified CI service binaries in the active production site."""
 
 import argparse
 import fcntl
@@ -17,6 +17,7 @@ import tempfile
 import time
 
 
+PRODUCTION_NODE = "c2ln7"
 SERVICES = ("satellited", "satellite-data-downloader", "satellite-checksum-sidecar")
 
 
@@ -84,7 +85,7 @@ def check_running(ctl, runtime, expected):
 
 def restart(ctl, runtime, directory, name):
     # Process Compose waits through graceful shutdown before starting the
-    # replacement. The c2ln6 checksum sidecar may use all 30 seconds.
+    # replacement. The checksum sidecar may use all 30 seconds.
     subprocess.run([str(ctl), "process", "restart", name], check=True, timeout=90)
     deadline = time.monotonic() + 50
     while time.monotonic() < deadline:
@@ -107,7 +108,8 @@ def point_release(link, target):
 
 
 def install(bundle, selected, previous, releases, revision, expected):
-    directory = Path(tempfile.mkdtemp(prefix="satellite-ln6-ci-" + revision[:12] + "-", dir=str(releases)))
+    node = PRODUCTION_NODE.removeprefix("c2")
+    directory = Path(tempfile.mkdtemp(prefix=f"satellite-{node}-ci-{revision[:12]}-", dir=str(releases)))
     try:
         for name, checksum in expected.items():
             source = bundle if name in selected else previous
@@ -181,16 +183,19 @@ def main():
     parser.add_argument("bundle", type=Path)
     parser.add_argument("revision")
     args = parser.parse_args()
-    if socket.gethostname().split(".", 1)[0] != "c2ln6":
-        parser.error("Run the installer on c2ln6")
+    if socket.gethostname().split(".", 1)[0] != PRODUCTION_NODE:
+        parser.error(f"Run the installer on {PRODUCTION_NODE}")
     if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
         parser.error("Expected a full commit SHA")
     signal.signal(signal.SIGHUP, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
     home = Path.home()
+    site = home / ".config" / f"{PRODUCTION_NODE}-satellite"
+    runtime = Path(f"/tmp/{PRODUCTION_NODE}-satellite-{os.getuid()}")
     try:
-        activate(args.bundle, args.revision, home / ".config/c2ln6-satellite",
-                 home / ".local/opt/satellite-data/releases", Path("/tmp/c2ln6-satellite-" + str(os.getuid())))
+        if not (site / "active").is_file():
+            raise RuntimeError(f"The Satellite site on {PRODUCTION_NODE} is inactive")
+        activate(args.bundle, args.revision, site, home / ".local/opt/satellite-data/releases", runtime)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit("deploy: " + str(error))
 

@@ -6,8 +6,8 @@ usage() {
     cat <<'EOF'
 Usage: ./deploy.sh [--dry-run] <ci-latest|ci-pr-N-SHA12> <full commit SHA>
 
-Verify the GitHub release and deploy its service binaries to c2ln6 via c2ln1.
---dry-run verifies the artifacts locally and exits before connecting to c2ln6.
+Verify the GitHub release and deploy its service binaries to c2ln7 via c2ln1.
+--dry-run verifies the artifacts locally and exits before connecting to c2ln7.
 Set SATELLITE_DEPLOY_PYTHON to select the workstation Python (3.11 or newer).
 EOF
 }
@@ -50,12 +50,12 @@ quote_shell() {
 
 remote=$(cat <<'REMOTE'
 set -eu
-test "$(hostname -s)" = c2ln6
+test "$(hostname -s)" = c2ln7
 if ! command -v python3.11 >/dev/null 2>&1; then
     . /etc/profile.d/modules.sh
     module load python/3.11.12
 fi
-runtime="/tmp/c2ln6-satellite-$(id -u)"
+runtime="/tmp/c2ln7-satellite-$(id -u)"
 test -d "$runtime" && test -O "$runtime" && test ! -L "$runtime" || exit 1
 umask 077
 incoming=$(mktemp -d "$runtime/deploy.XXXXXXXX")
@@ -66,7 +66,7 @@ REMOTE
 )
 remote_command="bash -c $(quote_shell "$remote") deploy $revision"
 ssh_options=(-T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8)
-gateway_command="ssh ${ssh_options[*]} c2ln6 $(quote_shell "$remote_command")"
+gateway_command="ssh ${ssh_options[*]} c2ln7 $(quote_shell "$remote_command")"
 # The gateway receives the locally assembled and quoted inner SSH command.
 # shellcheck disable=SC2029
 COPYFILE_DISABLE=1 tar -cf - -C "$root/deploy" apply-release.py -C "$work" bundle |

@@ -158,7 +158,7 @@ docs/                          Architecture and operations documentation
 
 GitHub Actions tests and builds affected modules (`CGO_ENABLED=0`, `GOAMD64=v1` static binaries). `ci-latest` always contains all four binaries plus `deployment.tar.gz`: unchanged assets are reused after digest and dependency checks, with each asset's actual source commit recorded in `build-manifest.json`. See [Module CI/CD](docs/ci-cd.md) for selection rules, release verification and manual full builds. The legacy [satellite-data-downloader repository](https://github.com/nuist-fy-lab/satellite-data-downloader) is archived; development and releases use this monorepo.
 
-Production cluster node `c2ln6` runs the service stack under the `c2ln6-satellite` Process Compose project. Use [the deployment script](docs/ci-cd.md#production-install--生产安装) to install a verified CI release. `deploy/systemd/c2ln1/` contains the legacy systemd units.
+Production cluster node `c2ln7` runs the service stack under the `c2ln7-satellite` Process Compose project. Use [the deployment script](docs/ci-cd.md#production-install--生产安装) to install a verified CI release. `deploy/systemd/c2ln1/` contains the legacy systemd units.
 
 Production egress uses the node's direct connection, nine iStoreOS WAN routes, and the East-HPC proxy group. The iStoreOS paths use a single SSH hop to a scheduler-assigned HPC login node and a GOST RTCP reverse connection through the private c2ln4 relay. See [download egress transport](docs/download-egress-ssh.md) for port mappings and operational checks.
 

@@ -1,6 +1,6 @@
 # Download egress transport: single SSH + GOST RTCP relay
 
-The current production data plane runs on `c2ln6` and has a direct route from
+The current production data plane runs on `c2ln7` and has a direct route from
 the node alongside the iStoreOS routes. The nine WAN-specific
 SOCKS5 routes are exposed locally at `127.0.0.1:14881–14889`; the East-HPC
 HTTP proxy group is exposed at `127.0.0.1:17980–17984`, with the existing
@@ -13,12 +13,12 @@ to the private GOST Relay on `c2ln4`. The login node is not pinned: when the
 scheduler assigns another node, the RTCP client registers the same logical
 WAN route through the relay. There is no second SSH `ProxyCommand` / `ssh -W`
 hop in the migrated Satellite paths. iStoreOS manages the SSH sessions with
-procd; c2ln4 runs the persistent relay as a user service; c2ln6 manages its
+procd; c2ln4 runs the persistent relay as a user service; c2ln7 manages its
 local GOST forwarders with the existing Process Compose project.
 
 The current relay allocation is:
 
-| Purpose | iStoreOS reverse SSH port | c2ln4 RTCP listener | c2ln6 local port |
+| Purpose | iStoreOS reverse SSH port | c2ln4 RTCP listener | c2ln7 local port |
 | --- | ---: | ---: | ---: |
 | WAN 1–9 | `42381–42389` | `25181–25189` | `14881–14889` |
 | East-HPC base + four parallel paths | `42390–42394` | `25190–25194` | `17980–17984` |
@@ -27,11 +27,11 @@ The current relay allocation is:
 `17985` remains the existing East-HPC relay/fallback entry and is not one of
 the five RTCP-backed HTTP proxy listeners. The metrics collector remains on
 iStoreOS; its aggregate-only Unix Socket is forwarded through the same RTCP
-relay and exposed locally on c2ln6. It serves `GET /snapshot` only.
+relay and exposed locally on c2ln7. It serves `GET /snapshot` only.
 
 Both services read `SATELLITE_DOWNLOAD_EGRESS_FILE`, with separate files in
 production. The control plane uses
-`~/.config/c2ln6-satellite/download-egress.json` for routing, and the downloader
+`~/.config/c2ln7-satellite/download-egress.json` for routing, and the downloader
 uses `~/.config/satellite-data/download-egress.ssh.json` for worker limits.
 These files describe logical routes and their observed public egress IPs.
 `deploy/systemd/satellite-download-egress.ssh.json.example` illustrates the JSON
@@ -57,7 +57,7 @@ relay-backed routes fail. The centre exposes the active route counts and cooldow
 `GET /v1/egress/status` on its private Unix socket.
 
 When a WAN MAC or private source IP changes, update the iStoreOS WAN binding.
-Verify the outbound IP from each c2ln6 local route and confirm that the
+Verify the outbound IP from each c2ln7 local route and confirm that the
 corresponding procd and RTCP sessions are healthy. If the public NAT address
 changes, update both egress files, restart the two services and verify their
 concurrency limits.
