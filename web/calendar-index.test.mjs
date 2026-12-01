@@ -430,6 +430,35 @@ test('all satellites use the same scientific product and version, including MODI
   assert.equal(h.context.calendarProductType({source_id:'viirs',product:'VNP02MOD'}), h.context.calendarProductType({source_id:'viirs',product:'VJ202MOD'}));
 });
 
+test('calendar version options follow upstream filters and restore the selected family version', () => {
+  const h = harness();
+  h.run(`sourceEl.value = 'modis';
+    updateSelectedProduct = ({year} = {}) => { state.selected = selectedCollection(); globalThis.selectedYear = year; };
+    const catalog = [
+      {product_key:'different',data_type:'MYD03',version:'61',resolution:'1 km'},
+      {product_key:'old',data_type:'MYD04',version:'6',resolution:'1 km'},
+      {product_key:'current',data_type:'MYD04',resolution:'1 km',metadata:{version:'61'}},
+      {product_key:'unspecified',data_type:'MYD05',resolution:'5 km'},
+    ].map(row => ({source_id:'modis',satellite:'Aqua',instrument:'MODIS',level:'L2',...row}));
+    applyCatalog(catalog, 'modis', {family:'modis',version:'6',product:'old'});`);
+  const version = h.element('#version'), products = h.element('#product');
+  assert.deepEqual(version.options.map(option => option.value), ['', '6', '61']);
+  assert.equal(version.value, '6');
+  assert.deepEqual(products.options.map(option => option.value), [':all-archived:', 'old']);
+  version.value = '61';
+  h.context.rebuildFilters('version');
+  assert.equal(products.value, 'current');
+  assert.equal(h.context.selectedYear, '2025');
+  assert.match(h.context.calendarProductLabel(h.run('state.selected')), /版本 61/);
+  h.context.persistFilters();
+  assert.equal(h.context.readFamilyFilters('modis').version, '61');
+  h.element('#resolution').value = '5 km';
+  h.context.rebuildFilters('resolution');
+  assert.equal(version.disabled, true);
+  assert.equal(version.value, '');
+  assert.deepEqual(products.options.map(option => option.value), [':all-archived:', 'unspecified']);
+});
+
 test('all satellite calendars stream once and patch only the matching calendar', async () => {
   const h = harness(); family(h);
   await h.context.loadYear(true);
@@ -493,6 +522,7 @@ test('year snapshots paint progressively and an unchanged revision resumes witho
 test('all products show recorded statuses in the appropriate year grid and skip products without dated records', async () => {
   const h = harness(); family(h);
   h.run(`state.sources = ['goes16','goes18','goes19'].map(id=>({id}));
+    state.collections.find(item=>item.id==='goes19:ABI-L1b-RadF').metadata.version='2';
     state.collections.push({id:'goes18:GLM-L2-LCFA',source_id:'goes18',satellite:'GOES-18',
       instrument:'GLM',level:'L2',product:'GLM-L2-LCFA',metadata:{}});
     sourceEl.value='goes';state.selected=null;
@@ -554,6 +584,14 @@ test('all products show recorded statuses in the appropriate year grid and skip 
   await h.context.loadYear(true);
   assert.equal(h.requests.length, 2);
   assert.equal(main.children[0].className, 'c downloading');
+  h.run(`satelliteEl.value=''; rebuildFilters('satellite',false,{product:ALL_PRODUCTS});`);
+  await h.context.loadYear(true);
+  assert.equal(h.element('#satellite-year-calendars').children.length, 2);
+  h.run(`versionEl.value='2'; rebuildFilters('version',false);`);
+  await h.context.loadYear(true);
+  assert.equal(h.requests.length, 2, 'version filter reuses the family snapshot');
+  assert.equal(h.element('#satellite-year-calendars').children.length, 0);
+  assert.match(h.element('#year-product-heading').textContent, /GOES-19.*版本 2/);
 });
 
 test('month index priority applies to every displayed satellite, not only the first', async () => {

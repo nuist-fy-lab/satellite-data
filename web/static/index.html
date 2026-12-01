@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=42">
+  <link rel="stylesheet" href="/styles.css?v=43">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -46,6 +46,7 @@
             <label><span>区域</span><select id="area" title="产品空间范围"></select></label>
             <label><span>分辨率</span><select id="resolution" title="产品名义分辨率；实际值依日期、文件和波段"></select></label>
             <label class="product-filter"><span>产品</span><select id="product" title="产品"></select></label>
+            <label for="version"><span>版本</span><select id="version" title="产品目录版本" disabled></select></label>
             <label><span>年</span><select id="year" title="年份"></select></label>
             <input id="month" type="hidden" value="0">
             <label><span>时区</span><select id="timezone" title="显示时区">
@@ -496,6 +497,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=59"></script>
+  <script type="module" src="/app.js?v=60"></script>
 </body>
 </html>

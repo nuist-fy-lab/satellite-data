@@ -5,6 +5,7 @@ const instrumentEl = $('#instrument');
 const levelEl = $('#level');
 const areaEl = $('#area');
 const resolutionEl = $('#resolution');
+const versionEl = $('#version');
 const productEl = $('#product');
 const yearEl = $('#year');
 const monthEl = $('#month');
@@ -351,7 +352,7 @@ function normalizeCatalogProduct(product) {
 function productOptionLabel(product) {
   const type = product.metadata?.product_type;
   const parts = [product.level, type, product.product];
-  const version = product.metadata?.version;
+  const version = productVersion(product);
   if (version && !product.product.endsWith(version)) parts.push(version);
   if (product.metadata?.spatial_resolution) parts.push(product.metadata.spatial_resolution);
   const satellites = collectionSatellites(product);
@@ -373,6 +374,10 @@ function resolutionValues(value) {
 }
 
 function metadataFilterValues(product, field) {
+  if (field === 'version') {
+    const version = productVersion(product);
+    return version ? [version] : [];
+  }
   const value = field === 'level' ? product.level : field === 'area_type' ? product.metadata?.area_type : product.metadata?.spatial_resolution;
   if (field === 'level' && ['AUX','ORBIT'].includes(value)) return [];
   if (value) return field === 'resolution' ? resolutionValues(value) : [value];
@@ -385,7 +390,7 @@ function fillMetadataSelect(node, products, field) {
   node.replaceChildren();
   node.add(new Option('全部', ''));
   for (const value of values) {
-    const label = areaLabels[value] || value;
+    const label = field === 'area_type' ? areaLabels[value] || value : value;
     const option = new Option(label, value);
     option.title = value;
     node.add(option);
@@ -397,16 +402,19 @@ function fillMetadataSelect(node, products, field) {
 function calendarProductLabel(product) {
   const satellites = collectionSatellites(product);
   const satellite = satellites.length > 1 ? `${satellites.join(' + ')}（联合产品）` : product.satellite;
-  return [satellite, product.instrument, product.level, product.metadata?.product_type || product.product].filter(Boolean).join(' · ');
+  const type = product.metadata?.product_type || product.product;
+  const version = productVersion(product);
+  const includesVersion = type === version || type?.endsWith('-' + version) || type?.endsWith('_' + version);
+  return [satellite, product.instrument, product.level, type, version && !includesVersion ? '版本 ' + version : ''].filter(Boolean).join(' · ');
 }
 
-function calendarProductType(product) {
+function calendarProductType(product, version = productVersion(product)) {
   let type = product.product;
   if (product.source_id === 'modis') type = type.replace(/^(MOD|MYD)/, 'MODIS');
   if (product.source_id === 'viirs') type = type.replace(/^(VNP|VJ1|VJ2)/, 'VIIRS');
   if (product.source_id === 'modis') type = type.replace(/_MODIS_(Terra|Aqua)$/, '_MODIS');
   if (product.source_id === 'viirs') type = type.replace(/_VIIRS_(NOAA20|NOAA21|SNPP)$/, '_VIIRS');
-  return JSON.stringify([type, product.instrument, catalogLevel(product.source_id, product.level), product.metadata?.version || '', product.metadata?.area_type || '', resolutionValues(product.metadata?.spatial_resolution).join('|')]);
+  return JSON.stringify([type, product.instrument, catalogLevel(product.source_id, product.level), version, product.metadata?.area_type || '', resolutionValues(product.metadata?.spatial_resolution).join('|')]);
 }
 
 function selectedCalendarProducts() {
@@ -414,7 +422,7 @@ function selectedCalendarProducts() {
   if (!selected || satelliteEl.value || collectionSatellites(selected).length > 1) return selected ? [selected] : [];
   const type = calendarProductType(selected);
   const bySatellite = new Map();
-  for (const product of filteredCollections(5)) {
+  for (const product of filteredCollections()) {
     if (collectionSatellites(product).length !== 1 || calendarProductType(product) !== type) continue;
     if (!bySatellite.has(product.satellite)) bySatellite.set(product.satellite, product);
   }
@@ -549,6 +557,7 @@ function filteredCollections(stage = 6) {
     if (stage > 2 && levelEl.value && !metadataFilterValues(item, 'level').includes(levelEl.value)) return false;
     if (stage > 3 && areaEl.value && !metadataFilterValues(item, 'area_type').includes(areaEl.value)) return false;
     if (stage > 4 && resolutionEl.value && !metadataFilterValues(item, 'resolution').includes(resolutionEl.value)) return false;
+    if (stage > 5 && versionEl.value && productVersion(item) !== versionEl.value) return false;
     return true;
   });
 }
@@ -577,7 +586,11 @@ function rebuildFilters(changed = 'source', update = true, saved = {}) {
     fillMetadataSelect(resolutionEl, filteredCollections(4), 'resolution');
     restoreSelect(resolutionEl, saved.resolution);
   }
-  const products = filteredCollections(5).sort((a, b) => {
+  if (['source','satellite','instrument','level','area','resolution'].includes(changed)) {
+    fillMetadataSelect(versionEl, filteredCollections(5), 'version');
+    restoreSelect(versionEl, saved.version);
+  }
+  const products = filteredCollections().sort((a, b) => {
     if (sourceEl.value !== 'mtg' && sourceEl.value !== 'iasi' && sourceEl.value !== 'iasi-ng') return 0;
     return Number(!/^L1/i.test(a.level)) - Number(!/^L1/i.test(b.level));
   });
@@ -590,13 +603,18 @@ function rebuildFilters(changed = 'source', update = true, saved = {}) {
     productEl.add(option);
   }
   if ([...productEl.options].some(option => option.value === previous)) productEl.value = previous;
-  else if (counterpart && products.some(item => calendarProductType(item) === counterpart)) productEl.value = products.find(item => calendarProductType(item) === counterpart).id;
+  else if (changed === 'version' && state.selected) {
+    const type = calendarProductType(state.selected, '');
+    const variants = products.filter(item => calendarProductType(item, '') === type);
+    const variant = variants.find(item => item.satellite === state.selected.satellite) || variants[0];
+    productEl.value = variant?.id || ALL_PRODUCTS;
+  } else if (counterpart && products.some(item => calendarProductType(item) === counterpart)) productEl.value = products.find(item => calendarProductType(item) === counterpart).id;
   else if (products.length) productEl.value = products[0].id;
   const reanalysis = sourceEl.value === 'era5';
   $('#satellite-filter-label').textContent = reanalysis ? '机构' : '卫星';
   $('#instrument-filter-label').textContent = reanalysis ? '数据集' : '仪器';
   $('#level-filter-label').textContent = reanalysis ? '类型' : '级别';
-  if (update) updateSelectedProduct();
+  if (update) updateSelectedProduct({year: changed === 'version' ? yearEl.value : undefined});
 }
 
 function defaultYear() {
@@ -670,7 +688,7 @@ function updateSelectedProduct({year} = {}) {
   const metadata = [];
   if (product.cadence && product.cadence !== 'event') metadata.push(`时次 ${product.cadence}`);
   if (product.metadata?.spatial_resolution) metadata.push(product.metadata.spatial_resolution);
-  if (product.metadata?.version) metadata.push(`版本 ${product.metadata.version}`);
+  if (products.length > 1 && productVersion(product)) metadata.push(`版本 ${productVersion(product)}`);
   if (source) metadata.push(tierLabels[source.tier] || source.tier);
   metadata.push(product.metadata?.local_covered ? '本地已覆盖' : '本地未覆盖');
   $('#product-meta').title = $('#product-meta').textContent = metadata.join(' · ');
@@ -1093,7 +1111,7 @@ function loadCalendarOverview(refresh = false) {
   const family = sourceEl.value;
   const year = Number(yearEl.value);
   const key = family + '|' + year;
-  const candidates = filteredCollections(5);
+  const candidates = filteredCollections();
   const filter = candidates.map(item => item.id).join('|');
   const cached = overview.cache.get(key);
   if (cached && Date.now() - cached.loadedAt >= 30_000) refresh = true;
@@ -2563,7 +2581,7 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
           official_id: product.official_id || '',
           title: product.display_name || product.data_type,
           spatial_resolution: product.resolution || '',
-          version: product.version || '',
+          version: productVersion(product),
           area_type: product.area_type || '',
           catalog_source: product.catalog_source || '',
           product_count: product.product_count ? String(product.product_count) : '',
@@ -2575,15 +2593,15 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
     }));
   }
   state.collections = familyCatalogCache.get(family);
-  if (changed) for (const select of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, productEl]) select.value = '';
+  if (changed) for (const select of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, versionEl, productEl]) select.value = '';
   const restored = savedFamily(saved) === family ? {...saved, level: catalogLevel(family, saved.level)} : {};
   if (!Object.hasOwn(restored, 'satellite') && restored.source) {
     restored.satellite = state.sources.find(item => item.id === restored.source)?.name || '';
   }
-  if (restored.product === ALL_PRODUCTS) restoreSelect(yearEl, restored.year);
   setCatalogLoading(false);
   rebuildFilters('source', false, restored);
-  updateSelectedProduct();
+  const year = (restored.version || restored.product === ALL_PRODUCTS) && restored.product === productEl.value ? restored.year : undefined;
+  updateSelectedProduct({year});
 }
 
 function applySources(sources, preferred) {
@@ -2690,7 +2708,7 @@ function showCatalogError(error, retry) {
 
 function setCatalogLoading(loading) {
   $('.controls').setAttribute('aria-busy', String(loading));
-  for (const node of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, productEl, yearEl, monthEl, timezoneEl]) node.disabled = loading;
+  for (const node of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, versionEl, productEl, yearEl, monthEl, timezoneEl]) node.disabled = loading;
   $('#query-month').disabled = loading;
   $('#clear-calendar').disabled = loading;
 }
@@ -2776,6 +2794,7 @@ function persistFilters() {
     level: levelEl.value,
     area: areaEl.value,
     resolution: resolutionEl.value,
+    version: versionEl.value,
     product: productEl.value,
     year: yearEl.value,
     month: monthEl.value,
@@ -2797,6 +2816,7 @@ function resetFilters() {
   else sourceEl.selectedIndex = 0;
   yearEl.value = String(defaultYear());
   monthEl.value = String(new Date().getUTCMonth());
+  versionEl.value = '';
   loadCatalog();
 }
 
@@ -3122,8 +3142,8 @@ function downloadResolutionLabel(product, band = 0) {
   return values.map(downloadFieldLabel).join(' / ');
 }
 
-function downloadVersionLabel(product) {
-  return product.version || product.metadata?.version || '';
+function productVersion(product) {
+  return String(product.version ?? '').trim() || String(product.metadata?.version ?? '').trim();
 }
 
 function downloadVersionAlternativesLabel(product) {
@@ -3190,7 +3210,7 @@ function downloadProductRow(product, selected = false) {
   const fields = [['卫星', product.satellite],
     ['传感器', downloadFieldLabel(downloadFilterValues('instrument', product, p => p.instrument)[0])],
     ['级别', downloadFieldLabel(downloadFilterValues('level', product, p => p.level)[0])],
-    ['产品', code], ['版本', downloadVersionLabel(product)],
+    ['产品', code], ['版本', productVersion(product)],
     ['同系列集合', downloadVersionAlternativesLabel(product)],
     ['区域', downloadFieldLabel(downloadFilterValues('area', product, p => p.area_type)[0])],
     ['标称分辨率', downloadResolutionLabel(product, selected ? downloadSettings(product).band : 0)],
@@ -3910,7 +3930,7 @@ function downloadSubmissionSummary(snapshot) {
   return '<dl class="download-task-summary"><div><dt>卫星</dt><dd>' + esc(satellites) + '</dd></div>' +
     '<div><dt>时间基准</dt><dd>' + esc([...new Set(entries.map(entry => entry.zone))].join(' / ')) + '</dd></div></dl>' +
     '<h3>产品清单 · ' + products.length + ' 个</h3><ul class="download-confirm-products">' +
-    entries.map(entry => { const {product, band, times} = entry; const version=downloadVersionLabel(product); return '<li><strong>' + esc([product.satellite, product.data_type, version ? '版本 ' + version : ''].filter(Boolean).join(' · ')) +
+    entries.map(entry => { const {product, band, times} = entry; const version=productVersion(product); return '<li><strong>' + esc([product.satellite, product.data_type, version ? '版本 ' + version : ''].filter(Boolean).join(' · ')) +
       '</strong><span>' + esc(downloadProductName(product)) + '</span><span>' + esc(downloadEntryPeriod(entry)) + '</span>' +
       '<span>' + esc(entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone)) +
       (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') + '</span><span class="download-confirm-product-capacity">正在估算容量…</span>' +
@@ -5318,6 +5338,7 @@ function bind() {
   levelEl.addEventListener('change', () => { rebuildFilters('level'); persistFilters(); });
   areaEl.addEventListener('change', () => { rebuildFilters('area'); persistFilters(); });
   resolutionEl.addEventListener('change', () => { rebuildFilters('resolution'); persistFilters(); });
+  versionEl.addEventListener('change', () => rebuildFilters('version'));
   productEl.addEventListener('change', updateSelectedProduct);
   yearEl.addEventListener('change', () => changeCalendarYear());
   timezoneEl.addEventListener('change', () => {

@@ -42,6 +42,7 @@ window.styleFixture = async function(view, mode, wide) {
   levelEl.replaceChildren(new Option('L1b','L1b'));
   fillMetadataSelect(areaEl,state.collections,'area_type');
   fillMetadataSelect(resolutionEl,state.collections,'resolution');
+  fillMetadataSelect(versionEl,state.collections,'version');
   productEl.replaceChildren(new Option('ABI-L1b-RadF','goes18:ABI-L1b-RadF'));
   const totals = bands.map(band => [band,144,band===6?24:0,24,band===6?24:0,0,0,0,0,0,0]);
   const hours = Array.from({length:24}, (_, hour) => [hour,16,1,0,0,0]);
