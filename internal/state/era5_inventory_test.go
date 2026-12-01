@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 func TestERA5InventoryRequiresLocalFileAndCurrentVerification(t *testing.T) {
@@ -23,12 +23,12 @@ func TestERA5InventoryRequiresLocalFileAndCurrentVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	part := ERA5Part{Start: first, End: first.AddDate(0, 0, 1), JobID: "job-one", Submission: era5.Submission{CollectionID: order.CollectionID, Inputs: inputs}}
-	if err := s.RecordERA5Result(ctx, order.ID, 1, "job-one", order.CollectionID, "result-one", "data.nc", 100, part); err != nil {
+	part := OnDemandPart{Start: first, End: first.AddDate(0, 0, 1), JobID: "job-one", Submission: copernicus.Submission{CollectionID: order.CollectionID, Inputs: inputs}}
+	if err := s.RecordOnDemandResult(ctx, order.ID, 1, "job-one", order.CollectionID, "result-one", "data.nc", 100, part); err != nil {
 		t.Fatal(err)
 	}
 	// A second remote result has no indexed local file and must not become stock.
-	if err := s.RecordERA5Result(ctx, order.ID, 2, "remote-only", order.CollectionID, "remote-result", "remote.nc", 200); err != nil {
+	if err := s.RecordOnDemandResult(ctx, order.ID, 2, "remote-only", order.CollectionID, "remote-result", "remote.nc", 200); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordVerifiedArchiveFile(ctx, "/era5/data.nc", 100, 5, strings.Repeat("a", 64), "era5", order.CollectionID, "era5:job-one", "result-one"); err != nil {
@@ -99,14 +99,14 @@ func TestERA5InventoryRecoversOnlyMatchingLegacyJobSlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	submission := era5.Submission{CollectionID: order.CollectionID, Inputs: inputs}
-	if err := s.PrepareERA5Part(ctx, order, submission, first.AddDate(0, 0, 1)); err != nil {
+	submission := copernicus.Submission{CollectionID: order.CollectionID, Inputs: inputs}
+	if err := s.PrepareOnDemandPart(ctx, order, submission, first.AddDate(0, 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetERA5PartStage(ctx, order.ID, "submitted", "legacy-job"); err != nil {
+	if err := s.SetOnDemandPartStage(ctx, order.ID, "submitted", "legacy-job"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordERA5Result(ctx, order.ID, 1, "legacy-job", order.CollectionID, "asset", "file.nc", 100); err != nil {
+	if err := s.RecordOnDemandResult(ctx, order.ID, 1, "legacy-job", order.CollectionID, "asset", "file.nc", 100); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordVerifiedArchiveFile(ctx, "/era5/file.nc", 100, 1, strings.Repeat("b", 64), "era5", order.CollectionID, "era5:legacy-job", "asset"); err != nil {
@@ -122,7 +122,7 @@ func TestERA5InventoryRecoversOnlyMatchingLegacyJobSlice(t *testing.T) {
 	if inventory.Files[0].End != "2024-01-02T00:00:00Z" {
 		t.Fatalf("legacy part lost or full order range invented: %+v", inventory)
 	}
-	if err := s.SetERA5PartStage(ctx, order.ID, "submitted", "different-job"); err != nil {
+	if err := s.SetOnDemandPartStage(ctx, order.ID, "submitted", "different-job"); err != nil {
 		t.Fatal(err)
 	}
 	inventory, err = s.ERA5Inventory(ctx)

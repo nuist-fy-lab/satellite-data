@@ -7,6 +7,8 @@ const (
 	LAADSArchiveHost = "ladsweb.modaps.eosdis.nasa.gov"
 	LAADSCloudHost   = "data.laadsdaac.earthdatacloud.nasa.gov"
 	GESDISCDataHost  = "data.gesdisc.earthdata.nasa.gov"
+	CDSHost          = "cds.climate.copernicus.eu"
+	ADSHost          = "ads.atmosphere.copernicus.eu"
 )
 
 type Endpoint struct {
@@ -41,7 +43,8 @@ var routes = []Route{
 	singleRoute("calipso", "CALIPSO", "NASA CMR · ASDC", "NASA ASDC", "data.asdc.earthdata.nasa.gov", "earthdata"),
 	singleRoute("gpm", "GPM", "NASA CMR · GES DISC", "NASA GES DISC", GESDISCDataHost, "earthdata"),
 	singleRoute("cloudsat", "CloudSat", "CloudSat DPC · THREDDS", "CloudSat DPC · HTTPServer", "dpc-thredds.cira.colostate.edu", "cloudsat"),
-	singleRoute("era5", "ERA5 / ERA5-Land", "Copernicus CDS · STAC", "Copernicus CDS · 按需生成", "cds.climate.copernicus.eu", "cds"),
+	singleRoute("era5", "ERA5 / ERA5-Land", "Copernicus CDS · STAC", "Copernicus CDS · 按需生成", CDSHost, "cds"),
+	singleRoute("cams", "CAMS EAC4", "Copernicus ADS · STAC", "Copernicus ADS · 按需生成", ADSHost, "ads"),
 }
 
 func singleRoute(id, name, catalog, download, host, kind string) Route {

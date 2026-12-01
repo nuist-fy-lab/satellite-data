@@ -45,13 +45,14 @@ All providers use official cloud object stores, STAC/CMR catalogues, or authenti
 | **GPM** | Core Observatory DPR, GMI, combined products, and IMERG Early, Late and Final | NASA CMR + Earthdata Login GES DISC HTTPS |
 | **CloudSat** | 2B-GEOPROF / CPR | CIRA DPC THREDDS catalogue + authenticated HTTPServer |
 | **ERA5 / ERA5-Land** | Hourly & monthly single/pressure levels | Copernicus CDS STAC catalogue + asynchronous subset retrieval |
+| **CAMS EAC4** | Three-hourly atmospheric composition reanalysis on single, pressure and model levels | Copernicus ADS STAC catalogue and asynchronous subset retrieval |
 
 ## Key Capabilities
 
 - **Download Tasks & Three-Layer Deduplication**: Submit up to 32 products once, with independent observation intervals, calendar periods, scan times and bands. The centre schedules them automatically. Deduplication covers identical user submissions, concurrent tasks targeting the same upstream asset, and verified archived files. See [product time selection](docs/download-tasks.md).
 - **Automated Availability Calendar & Archive Indexing**: Tracks daily and sub-daily band/slot coverage across fixed-cadence geostationary grids and event-based overpass timelines. Background indexers incrementally reconcile local filesystem changes and upstream availability with adaptive per-provider rate pacing.
 - **Centralized Credential & Route Governance**: Upstream tokens, OAuth2/OIDC credentials, CDS keys, and proxy routes are encrypted at rest inside `satellited` and managed exclusively by administrators.
-- **Unified ERA5 On-Demand Retrieval**: Supports both persistent multi-day/multi-month archive orders (automatically split, polled, verified, and archived) and low-level interactive CDS job inspection.
+- **On-demand reanalysis orders.** Select variables, levels, times and area for ERA5, ERA5-Land or CAMS EAC4. The centre groups requests by UTC month, splits larger batches and archives verified results.
 
 ## CLI Usage
 
@@ -100,17 +101,26 @@ satellite download submit \
   --product goes18:ABI-L1b-RadF \
   --start 2023-05-03 --end 2023-05-10
 
-# Unified ERA5 subset order (automatically split by UTC day/month and archived)
+# ERA5 subset archive order (--end is inclusive)
 satellite download submit \
   --product era5:reanalysis-era5-single-levels \
   --start 2024-01-01 --end 2024-01-02 \
   --variable 2m_temperature \
   --area 32.25,118.5,32,118.75
 
-# Check order progress
+# CAMS EAC4 single-level example, all eight UTC times in February 2020
+satellite download submit \
+  --product cams:cams-global-reanalysis-eac4 \
+  --start 2020-02-01 --end 2020-02-29 \
+  --variable particulate_matter_2.5um --variable total_aerosol_optical_depth_550nm \
+  --area 26,119,21,124 --data-format netcdf_zip
+
+# Track asynchronous orders
 satellite download status --id 1 --json
 satellite download batch-status --id 1
 ```
+
+Use the same CAMS EAC4 dataset for a separate pressure-level order with `--pressure-level` and matching variables. Use `--inputs-file` for model levels. NetCDF results are archived as ZIP files.
 
 > **Note**: Low-level CDS inspection commands (`satellite era5 schema|submit|status|result`) are also available for administrator keys when interacting with raw upstream CDS jobs without creating archive orders.
 
@@ -128,7 +138,8 @@ All portal pages and API endpoints require either an authenticated web session (
 | `GET /api/v1/download-tasks?page=1` | List tasks, at most 30 per page |
 | `GET /api/v1/archive/index-status` | Local archive scan status, year coverage, and index queue state |
 | `GET /api/v1/monitor/downloads?window=1h` | Provider-isolated transfer throughput and worker metrics (`realtime` to `1w`) |
-| `GET /api/v1/era5/schema` | Official CDS parameter schema for ERA5 collections |
+| `GET /api/v1/reanalysis/schema` | Request schema for ERA5, ERA5-Land and CAMS EAC4 |
+| `GET /api/v1/reanalysis/inventory` | Local reanalysis archive inventory and request provenance |
 
 ## Repository Layout
 
@@ -143,12 +154,12 @@ internal/
   archiveevent/                Shared IPC contract for archive completion notifications
   central/                     Encrypted credential vault & local authorization gateway
   dataplane/                   Downloader queue, IPC server, transfer engine & worker pools
-  downloadcoord/               Persistent order scheduling, deduplication & ERA5 orchestration
+  downloadcoord/               Persistent order scheduling, deduplication and reanalysis requests
   httpapi/                     REST & SSE endpoints
   indexer/                     Archive filesystem scanner & official calendar indexer
   model/                       Source / Collection / Granule / Asset domain models
   objectstore/                 Anonymous GCS and S3 listing clients
-  provider/                    Source adapters (calipso, cloudsat, earthcare, era5, eumetsat: MTG + IASI, goes, himawari, laads)
+  provider/                    Source adapters (calipso, cloudsat, copernicus, earthcare, eumetsat: MTG + IASI, goes, himawari, laads)
   state/                       SQLite & lossless PostgreSQL persistence layer
 web/                           Embedded dependency-free web interface
 deploy/                        Legacy systemd units, historical c2ln1 host guards & maintenance tools

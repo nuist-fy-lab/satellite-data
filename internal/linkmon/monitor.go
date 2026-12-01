@@ -39,6 +39,7 @@ var defaultTargets = []Target{
 	{SourceID: "calipso", Name: "CALIPSO", Host: "data.asdc.earthdata.nasa.gov", Port: 443},
 	{SourceID: "gpm", Name: "GPM", Host: sourceaccess.GESDISCDataHost, Port: 443},
 	{SourceID: "era5", Name: "ERA5 CDS", Host: "cds.climate.copernicus.eu", Port: 443},
+	{SourceID: "cams", Name: "CAMS ADS", Host: "ads.atmosphere.copernicus.eu", Port: 443},
 }
 
 func Targets() []Target {

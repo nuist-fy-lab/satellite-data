@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	_ "modernc.org/sqlite"
 )
 
@@ -447,22 +448,41 @@ type Binding struct {
 	TokenHash               string
 }
 
-func (s *Store) SaveBinding(ctx context.Context, jobID string, binding Binding) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO cds_jobs(job_id,account_id,credential_id,token_hash) VALUES(?,?,?,?) ON CONFLICT(job_id) DO NOTHING`, jobID, binding.AccountID, binding.CredentialID, binding.TokenHash)
+func jobBindingKey(source, jobID string) (string, error) {
+	if !copernicus.SupportsSource(source) || !copernicus.ValidJobID(jobID) {
+		return "", copernicus.ErrInvalidRequest
+	}
+	// Preserve the original keys of persisted CDS jobs.
+	if source == copernicus.ERA5 {
+		return jobID, nil
+	}
+	return source + ":" + jobID, nil
+}
+
+func (s *Store) SaveBinding(ctx context.Context, source, jobID string, binding Binding) error {
+	key, err := jobBindingKey(source, jobID)
 	if err != nil {
 		return err
 	}
-	actual, err := s.Binding(ctx, jobID)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO cds_jobs(job_id,account_id,credential_id,token_hash) VALUES(?,?,?,?) ON CONFLICT(job_id) DO NOTHING`, key, binding.AccountID, binding.CredentialID, binding.TokenHash)
+	if err != nil {
+		return err
+	}
+	actual, err := s.Binding(ctx, source, jobID)
 	if err != nil {
 		return err
 	}
 	if actual != binding {
-		return errors.New("CDS job already belongs to another route")
+		return errors.New("Copernicus job already belongs to another route")
 	}
 	return nil
 }
-func (s *Store) Binding(ctx context.Context, jobID string) (Binding, error) {
+func (s *Store) Binding(ctx context.Context, source, jobID string) (Binding, error) {
 	var binding Binding
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(account_id,0),COALESCE(credential_id,0),token_hash FROM cds_jobs WHERE job_id=?`, jobID).Scan(&binding.AccountID, &binding.CredentialID, &binding.TokenHash)
+	key, err := jobBindingKey(source, jobID)
+	if err != nil {
+		return binding, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(account_id,0),COALESCE(credential_id,0),token_hash FROM cds_jobs WHERE job_id=?`, key).Scan(&binding.AccountID, &binding.CredentialID, &binding.TokenHash)
 	return binding, err
 }

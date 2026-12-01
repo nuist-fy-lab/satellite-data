@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 type Authorizer interface {
@@ -29,7 +31,9 @@ func Build(kind string, secret Secret, client *http.Client) (Authorizer, error) 
 	case "laads":
 		return bearer(secret.Token, "LAADS download token"), nil
 	case "cds":
-		return &cdsAuthorizer{token: strings.TrimSpace(secret.Token)}, nil
+		return &copernicusAuthorizer{token: strings.TrimSpace(secret.Token), host: sourceaccess.CDSHost}, nil
+	case "ads":
+		return &copernicusAuthorizer{token: strings.TrimSpace(secret.Token), host: sourceaccess.ADSHost}, nil
 	case "earthdata":
 		return bearer(secret.Token, "NASA Earthdata bearer token"), nil
 	case "earthcare":

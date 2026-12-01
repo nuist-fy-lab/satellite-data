@@ -41,6 +41,8 @@ func InspectCredentialExpiry(kind string, encrypted []byte, secretVault *Vault) 
 	switch kind {
 	case "cds":
 		info.Source = "CDS Personal Access Token"
+	case "ads":
+		info.Source = "ADS Personal Access Token"
 	case "earthdata":
 		info.Source = "Earthdata Login token exp"
 		if expiry, ok := jwtExpiry(secret.Token); ok {

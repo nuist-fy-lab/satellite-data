@@ -35,7 +35,7 @@ func (s *Store) autoCalendarYears(ctx context.Context, now time.Time) ([]calenda
 		    substr(max(r.end_ts),1,4) last_year,0 carry_forward
 		    FROM download_requests r
 		    JOIN products p ON p.product_key=r.collection_id
-		    WHERE p.source_id<>'era5'
+		    WHERE p.source_id NOT IN ('era5', 'cams')
 		    GROUP BY r.collection_id
 		  UNION ALL
 		  -- A year that is already substantially tracked continues to

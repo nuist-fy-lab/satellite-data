@@ -66,6 +66,7 @@ func Load() Config {
 		provider("gpm", true, 2, 2, 2, 30*time.Minute),
 		provider("cloudsat", true, 2, 2, 2, 10*time.Minute),
 		provider("era5", true, 2, 2, 2, 10*time.Minute),
+		provider("cams", true, 2, 2, 2, 10*time.Minute),
 	}
 	cfg := Config{
 		SocketPath:           expandHomeToken(env("SATDOWN_SOCKET", filepath.Join(runtime, "satellite-data-downloader", "downloader.sock")), home),

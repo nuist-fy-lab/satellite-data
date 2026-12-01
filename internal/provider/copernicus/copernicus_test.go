@@ -1,4 +1,4 @@
-package era5
+package copernicus
 
 import (
 	"encoding/json"
@@ -26,7 +26,7 @@ func TestCatalogueUsesOfficialMetadataAndCachesWithoutAlias(t *testing.T) {
 		fmt.Fprintf(w, `{"id":%q,"title":%q,"license":"CC-BY-4.0","extent":{"temporal":{"interval":[["1940-01-01T00:00:00Z","2026-09-21T00:00:00Z"]]}}}`, id, "Official "+id)
 	}))
 	defer server.Close()
-	p := New(server.Client())
+	p := New(ERA5, server.Client())
 	p.base = server.URL
 	collections, err := p.Collections(t.Context())
 	if err != nil {
@@ -36,14 +36,14 @@ func TestCatalogueUsesOfficialMetadataAndCachesWithoutAlias(t *testing.T) {
 		t.Fatalf("count=%d calls=%d", len(collections), calls.Load())
 	}
 	for n, collection := range collections {
-		if collection.ID != "era5:"+datasets[n].id || collection.Metadata["title"] != "Official "+datasets[n].id || collection.Metadata["temporal_end"] != "2026-09-21T00:00:00Z" {
+		if collection.ID != "era5:"+datasets[ERA5][n].id || collection.Metadata["title"] != "Official "+datasets[ERA5][n].id || collection.Metadata["temporal_end"] != "2026-09-21T00:00:00Z" {
 			t.Fatalf("wrong collection: %#v", collection)
 		}
 		if collection.Metadata["availability_mode"] != "on-demand" || collection.SourceID != "era5" {
 			t.Fatal("missing on-demand metadata")
 		}
 		product := provider.ProductFromCollection(p.Source(), collection)
-		if product.CatalogSource != "Copernicus Climate Data Store STAC catalogue" || product.OfficialID != datasets[n].id {
+		if product.CatalogSource != "Copernicus Climate Data Store STAC catalogue" || product.OfficialID != datasets[ERA5][n].id {
 			t.Fatalf("product=%#v", product)
 		}
 	}
@@ -64,7 +64,7 @@ func TestCatalogueDoesNotHidePartialFailures(t *testing.T) {
 		fmt.Fprintf(w, `{"id":%q,"title":"Official"}`, id)
 	}))
 	defer server.Close()
-	p := New(server.Client())
+	p := New(ERA5, server.Client())
 	p.base = server.URL
 	if collections, err := p.Collections(t.Context()); err == nil || len(collections) != 0 || len(p.catalog) != 0 {
 		t.Fatal("partial catalogue reported as complete")
@@ -72,7 +72,7 @@ func TestCatalogueDoesNotHidePartialFailures(t *testing.T) {
 }
 
 func TestSearchNeverSubmitsOrInventsGranules(t *testing.T) {
-	p := New(nil)
+	p := New(ERA5, nil)
 	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	q := model.Query{CollectionID: "era5:reanalysis-era5-single-levels", Start: start, End: start.Add(time.Hour)}
 	granules, err := p.Search(t.Context(), q)
@@ -126,9 +126,9 @@ func TestAsynchronousSubmissionJobAndResult(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	p := New(server.Client())
+	p := New(ERA5, server.Client())
 	p.base = server.URL
-	p.token = func() (string, error) { return "test-only-placeholder", nil }
+	p.token = "test-only-placeholder"
 	job, err := p.Submit(t.Context(), Submission{CollectionID: "era5:reanalysis-era5-pressure-levels", Inputs: map[string]json.RawMessage{
 		"variable": json.RawMessage(`["temperature"]`), "pressure_level": json.RawMessage(`["850"]`), "year": json.RawMessage(`["2025"]`),
 	}})
@@ -174,9 +174,9 @@ func TestProtectedRequestsDoNotFollowRedirectsOrEchoErrors(t *testing.T) {
 		fmt.Fprint(w, `{"detail":"test-only-placeholder"}`)
 	}))
 	defer server.Close()
-	p := New(server.Client())
+	p := New(ERA5, server.Client())
 	p.base = server.URL
-	p.token = func() (string, error) { return "test-only-placeholder", nil }
+	p.token = "test-only-placeholder"
 	for _, id := range []string{"redirect", "denied"} {
 		_, err := p.Job(t.Context(), id)
 		var response *HTTPError
@@ -191,7 +191,7 @@ func TestProtectedRequestsDoNotFollowRedirectsOrEchoErrors(t *testing.T) {
 
 func TestCatalogueProviderCannotUseLegacyTokenEnvironment(t *testing.T) {
 	t.Setenv("CDS_API_TOKEN_FILE", "/unused/private-token")
-	if _, err := New(nil).token(); !errors.Is(err, ErrCredentialsRequired) {
+	if _, err := New(ERA5, nil).Job(t.Context(), "test-job"); !errors.Is(err, ErrCredentialsRequired) {
 		t.Fatal("catalogue provider unexpectedly owns a credential")
 	}
 }

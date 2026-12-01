@@ -103,7 +103,7 @@ session status at `/api/v1/auth/session`, and logout at `/api/v1/auth/logout`.
 `/api/v1/access/*` uses that same portal session, requires the administrator
 role and rejects cross-origin mutations; it does not ask for a second password.
 Legacy access-login endpoints remain compatible aliases. Secret values are write-only.
-The access page includes CDS credentials and ERA5 account binding.
+Use Data Access to bind a CDS token to ERA5 and an ADS token to CAMS EAC4. Accept the dataset licence in the corresponding Copernicus portal.
 
 Configuration (choose production paths explicitly):
 
@@ -163,25 +163,33 @@ database and key. Queue tables retain their existing layout. The new centre
 access database/key should be retained separately, not copied into the old
 downloader database. Do not remove either key until rollback is no longer needed.
 
-## ERA5 Jobs
+## On-demand reanalysis orders
 
-CDS submissions are explicitly initiated by an administrator; browsing does
-not enqueue jobs. The centre persists each accepted job's account, credential
-ID and credential fingerprint. After a restart it uses the same identity and
-refuses to poll an unknown job or a job whose original Token has changed.
+Use the reanalysis page or `POST /api/v1/downloads` for durable ERA5, ERA5-Land
+and CAMS EAC4 archive orders. The API accepts a half-open UTC date range and
+data-only inputs. Monthly means use complete UTC months. CAMS EAC4 accepts
+single-level, pressure-level or model-level selections in separate orders. ADS
+uses `netcdf_zip` for NetCDF. The centre archives the returned ZIP and records
+the request variables, levels, area, times and dates for the inventory.
 
-The unified `/api/v1/downloads` endpoint accepts ERA5 date ranges and data-only
-inputs under the same administrator authorization. Its persistent order survives
-CLI disconnects and centre restarts. The centre splits it into daily or monthly
-CDS requests, saves a pre-POST checkpoint, polls accepted Job IDs and forwards
-successful results to the downloader. A crash with an unknown POST outcome must
-not cause an automatic resubmission. An order is complete only when its transfer
-tasks have been verified and promoted, not when CDS merely generated results.
+The centre batches hourly and three-hourly orders within a calendar month.
+The documented field limits and an estimated uncompressed grid-volume
+target determine when to split a month into shorter batches. Sources use
+their own processes and credentials. See the [CDS efficiency guidance][cds]
+and [ADS documentation][ads] for upstream limits and formats.
 
-The downloader receives a stable `cds.climate.copernicus.eu` job reference.
-On every transfer/resume the centre checks the persisted credential binding and
-resolves the current result URL. CDS credentials are sent only to the API, never
-to asset object storage. Unknown result hosts are rejected. Deploy matching
-centre/downloader cloud artifacts together; the old downloader lacks ERA5 workers.
-The new order tables are additive. A rollback retains them and all queued tasks;
-the old centre cannot advance ERA5 orders until the matching new pair is restored.
+Before each execution POST, the centre persists a checkpoint. Accepted jobs
+are bound to their original source, account and credential fingerprint.
+After restart, the centre polls those jobs again. If the POST outcome is
+uncertain, the order records the error for review. The downloader receives a
+stable job reference resolved over the private socket. Upstream credentials
+stay on the API hosts, and asset transfers can resume independently.
+The order completes after verification and archive promotion.
+
+Administrator keys can also submit and inspect raw CDS jobs through
+`/api/v1/era5/requests` or `satellite era5`. Deploy matching control-plane
+and downloader builds to enable CAMS transfers. The CAMS worker uses the common archive root.
+
+
+[cds]: https://confluence.ecmwf.int/spaces/CKB/pages/174856258/Climate+Data+Store+CDS+documentation
+[ads]: https://confluence.ecmwf.int/pages/viewpage.action?pageId=462880874

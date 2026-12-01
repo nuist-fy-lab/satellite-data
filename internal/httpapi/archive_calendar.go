@@ -11,6 +11,7 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
@@ -43,7 +44,7 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 	sources := s.registry.Sources()
 	byFamily := make(map[string][]string)
 	for _, source := range sources {
-		if source.ID != "era5" {
+		if !copernicus.SupportsSource(source.ID) {
 			id := calendarFamily(source.ID)
 			byFamily[id] = append(byFamily[id], source.ID)
 		}
@@ -54,7 +55,7 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 			family = "goes"
 		} else {
 			for _, source := range sources {
-				if source.ID != "era5" {
+				if !copernicus.SupportsSource(source.ID) {
 					family = calendarFamily(source.ID)
 					break
 				}

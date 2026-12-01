@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 func TestERA5OrderPersistsInputsAndPreSubmissionCheckpoint(t *testing.T) {
@@ -24,10 +24,10 @@ func TestERA5OrderPersistsInputsAndPreSubmissionCheckpoint(t *testing.T) {
 	if _, ok, err := s.ClaimDownloadRequest(t.Context(), "era5"); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if err := s.PrepareERA5Part(t.Context(), order, era5.Submission{CollectionID: order.CollectionID, Inputs: inputs}, first.AddDate(0, 0, 1)); err != nil {
+	if err := s.PrepareOnDemandPart(t.Context(), order, copernicus.Submission{CollectionID: order.CollectionID, Inputs: inputs}, first.AddDate(0, 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetERA5PartStage(t.Context(), order.ID, "submitting", ""); err != nil {
+	if err := s.SetOnDemandPartStage(t.Context(), order.ID, "submitting", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -41,18 +41,18 @@ func TestERA5OrderPersistsInputsAndPreSubmissionCheckpoint(t *testing.T) {
 	if err := s.RecoverDownloadRequests(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	part, err := s.ERA5OrderPart(t.Context(), order)
+	part, err := s.OnDemandOrderPart(t.Context(), order)
 	if err != nil || part.Stage != "submitting" || part.JobID != "" {
 		t.Fatalf("lost uncertainty checkpoint: %+v %v", part, err)
 	}
-	restored, err := s.ERA5Inputs(t.Context(), order.ID)
+	restored, err := s.OnDemandInputs(t.Context(), order.ID)
 	if err != nil || string(restored["variable"]) != `["2m_temperature"]` {
 		t.Fatal("lost selection inputs")
 	}
-	if err := s.PrepareERA5Part(t.Context(), order, part.Submission, part.End); err != nil {
+	if err := s.PrepareOnDemandPart(t.Context(), order, part.Submission, part.End); err != nil {
 		t.Fatal(err)
 	}
-	part, _ = s.ERA5OrderPart(t.Context(), order)
+	part, _ = s.OnDemandOrderPart(t.Context(), order)
 	if part.Stage != "submitting" {
 		t.Fatal("preparing same part reset the submission checkpoint")
 	}
@@ -88,25 +88,23 @@ func TestERA5ResultManifestLinksOfficialJobToDownloaderTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordERA5Result(t.Context(), order.ID, 3693, "job-1", order.CollectionID, "result-1", "file.nc", 25171); err != nil {
+	if err := s.RecordOnDemandResult(t.Context(), order.ID, 3693, "job-1", order.CollectionID, "result-1", "file.nc", 25171); err != nil {
 		t.Fatal(err)
 	}
 	for _, item := range []struct {
-		taskID    int64
-		job, name string
-		size      int64
-		want      bool
+		taskID            int64
+		source, job, name string
+		want              bool
 	}{
-		{3693, "job-1", "file.nc", 25171, true},
-		{3694, "job-1", "file.nc", 25171, false},
-		{3693, "job-2", "file.nc", 25171, false},
-		{3693, "job-1", "other.nc", 25171, false},
-		// CDS job/task/asset identity is authoritative; size is only metadata.
-		{3693, "job-1", "file.nc", 1, true},
+		{3693, "era5", "job-1", "file.nc", true},
+		{3694, "era5", "job-1", "file.nc", false},
+		{3693, "era5", "job-2", "file.nc", false},
+		{3693, "era5", "job-1", "other.nc", false},
+		{3693, "cams", "job-1", "file.nc", false},
 	} {
-		match, err := s.ERA5ResultMatches(t.Context(), item.taskID, item.job, order.CollectionID, item.name, item.size)
+		_, match, err := s.OnDemandResultEvidence(t.Context(), item.taskID, item.source, item.job, order.CollectionID, item.name)
 		if err != nil || match != item.want {
-			t.Errorf("task %d job %s file %s size %d => %t (%v), want %t", item.taskID, item.job, item.name, item.size, match, err, item.want)
+			t.Errorf("task %d job %s source %s file %s => %t (%v), want %t", item.taskID, item.job, item.source, item.name, match, err, item.want)
 		}
 	}
 }

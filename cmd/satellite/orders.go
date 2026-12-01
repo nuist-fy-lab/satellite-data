@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 type commaValues []string
@@ -180,7 +181,7 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 			inputs["area"] = encoded
 		}
 	}
-	if sourceID != "era5" && len(inputs) != 0 {
+	if !copernicus.SupportsSource(sourceID) && len(inputs) != 0 {
 		return errors.New("on-demand input flags are not supported for this product")
 	}
 	startValue, endValue := first.Format(time.RFC3339), last.Format(time.RFC3339)
@@ -194,7 +195,7 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 			if err != nil {
 				return err
 			}
-			if itemSource != "era5" && len(inputs) != 0 {
+			if !copernicus.SupportsSource(itemSource) && len(inputs) != 0 {
 				return errors.New("on-demand input flags are not supported for this product")
 			}
 			itemSelection, err := (downloadfilter.Selection{Band: *band, Times: times, Scenes: scenes}).Normalize(itemSource, resolved)

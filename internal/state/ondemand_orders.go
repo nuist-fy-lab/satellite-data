@@ -7,9 +7,10 @@ import (
 	"errors"
 	"time"
 
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
+// Retain the original table names for existing ERA5 orders and results.
 const era5OrderSchema = `
 CREATE TABLE IF NOT EXISTS era5_order_inputs(
  request_id INTEGER PRIMARY KEY REFERENCES download_requests(id) ON DELETE CASCADE,
@@ -36,27 +37,27 @@ CREATE TABLE IF NOT EXISTS era5_result_slices(
  start_ts TEXT NOT NULL,end_ts TEXT NOT NULL,inputs_json TEXT NOT NULL
 );`
 
-type ERA5Part struct {
+type OnDemandPart struct {
 	Start, End   time.Time
-	Submission   era5.Submission
+	Submission   copernicus.Submission
 	Stage, JobID string
 }
 
-func (s *Store) RecordERA5Result(ctx context.Context, requestID, taskID int64, jobID, collectionID, assetID, filename string, size int64, slices ...ERA5Part) error {
+func (s *Store) RecordOnDemandResult(ctx context.Context, requestID, taskID int64, jobID, collectionID, assetID, filename string, size int64, slices ...OnDemandPart) error {
 	if requestID <= 0 || taskID <= 0 || jobID == "" || collectionID == "" || assetID == "" || filename == "" {
-		return errors.New("invalid ERA5 result provenance")
+		return errors.New("invalid on-demand result provenance")
 	}
 	if len(slices) > 1 {
-		return errors.New("multiple ERA5 result slices")
+		return errors.New("multiple on-demand result slices")
 	}
 	if len(slices) == 1 {
 		part := slices[0]
 		if !part.End.After(part.Start) || part.Submission.CollectionID != collectionID || (part.JobID != "" && part.JobID != jobID) {
-			return errors.New("invalid ERA5 result slice")
+			return errors.New("invalid on-demand result slice")
 		}
 	}
 	var found int64
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM download_requests WHERE id=? AND source_id='era5' AND collection_id=?`, requestID, collectionID).Scan(&found); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM download_requests WHERE id=? AND source_id IN ('era5','cams') AND collection_id=?`, requestID, collectionID).Scan(&found); err != nil {
 		return err
 	}
 	tx, err := s.writer.BeginTx(ctx, nil)
@@ -79,7 +80,7 @@ func (s *Store) RecordERA5Result(ctx context.Context, requestID, taskID int64, j
 		return err
 	}
 	if changed != 1 {
-		return errors.New("ERA5 result task belongs to a different request")
+		return errors.New("on-demand result task belongs to a different request")
 	}
 	if len(slices) > 0 {
 		part := slices[0]
@@ -95,17 +96,14 @@ func (s *Store) RecordERA5Result(ctx context.Context, requestID, taskID int64, j
 	return tx.Commit()
 }
 
-func (s *Store) ERA5ResultMatches(ctx context.Context, taskID int64, jobID, collection, filename string, size int64) (bool, error) {
-	_, matched, err := s.ERA5ResultEvidence(ctx, taskID, jobID, collection, filename, size)
-	return matched, err
-}
-
-func (s *Store) ERA5ResultEvidence(ctx context.Context, taskID int64, jobID, collection, filename string, size int64) (string, bool, error) {
+// Size is reported separately by the transfer pipeline. Job, task, collection,
+// source and filename identify the upstream result.
+func (s *Store) OnDemandResultEvidence(ctx context.Context, taskID int64, source, jobID, collection, filename string) (string, bool, error) {
 	var assetID string
 	err := s.db.QueryRowContext(ctx, `SELECT m.asset_id FROM era5_result_manifest m
 		JOIN download_requests r ON r.id=m.request_id
 		WHERE m.downloader_task_id=? AND m.job_id=? AND m.collection_id=? AND m.filename=?
-		AND r.source_id='era5' AND r.collection_id=m.collection_id`, taskID, jobID, collection, filename).Scan(&assetID)
+		AND r.source_id=? AND r.collection_id=m.collection_id`, taskID, jobID, collection, filename, source).Scan(&assetID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -117,7 +115,7 @@ func (s *Store) EnqueueERA5Order(ctx context.Context, collection string, start, 
 }
 
 func (s *Store) EnqueueERA5OrderOwned(ctx context.Context, ownerUserID, collection string, start, end time.Time, inputs map[string]json.RawMessage) (DownloadRequest, error) {
-	if err := era5.ValidateOrder(collection, start, end, inputs); err != nil {
+	if err := copernicus.ValidateOrder(copernicus.ERA5, collection, start, end, inputs); err != nil {
 		return DownloadRequest{}, err
 	}
 	encoded, err := json.Marshal(inputs)
@@ -143,7 +141,7 @@ func (s *Store) EnqueueERA5OrderOwned(ctx context.Context, ownerUserID, collecti
 	return s.DownloadRequest(ctx, id)
 }
 
-func (s *Store) ERA5Inputs(ctx context.Context, id int64) (map[string]json.RawMessage, error) {
+func (s *Store) OnDemandInputs(ctx context.Context, id int64) (map[string]json.RawMessage, error) {
 	var encoded string
 	if err := s.db.QueryRowContext(ctx, `SELECT inputs_json FROM era5_order_inputs WHERE request_id=?`, id).Scan(&encoded); err != nil {
 		return nil, err
@@ -153,8 +151,8 @@ func (s *Store) ERA5Inputs(ctx context.Context, id int64) (map[string]json.RawMe
 	return inputs, err
 }
 
-func (s *Store) ERA5OrderPart(ctx context.Context, request DownloadRequest) (ERA5Part, error) {
-	var part ERA5Part
+func (s *Store) OnDemandOrderPart(ctx context.Context, request DownloadRequest) (OnDemandPart, error) {
+	var part OnDemandPart
 	var start, end, encoded string
 	err := s.db.QueryRowContext(ctx, `SELECT start_ts,end_ts,inputs_json,stage,job_id FROM era5_order_parts WHERE request_id=? AND start_ts=?`, request.ID, formatTime(request.Cursor)).Scan(&start, &end, &encoded, &part.Stage, &part.JobID)
 	if err != nil {
@@ -166,7 +164,7 @@ func (s *Store) ERA5OrderPart(ctx context.Context, request DownloadRequest) (ERA
 	return part, err
 }
 
-func (s *Store) PrepareERA5Part(ctx context.Context, request DownloadRequest, submission era5.Submission, end time.Time) error {
+func (s *Store) PrepareOnDemandPart(ctx context.Context, request DownloadRequest, submission copernicus.Submission, end time.Time) error {
 	encoded, err := json.Marshal(submission.Inputs)
 	if err != nil {
 		return err
@@ -175,9 +173,9 @@ func (s *Store) PrepareERA5Part(ctx context.Context, request DownloadRequest, su
 	return err
 }
 
-func (s *Store) SetERA5PartStage(ctx context.Context, id int64, stage, jobID string) error {
+func (s *Store) SetOnDemandPartStage(ctx context.Context, id int64, stage, jobID string) error {
 	if stage != "pending" && stage != "submitting" && stage != "submitted" {
-		return errors.New("invalid ERA5 stage")
+		return errors.New("invalid on-demand stage")
 	}
 	result, err := s.writer.ExecContext(ctx, `UPDATE era5_order_parts SET stage=?,job_id=? WHERE request_id=?`, stage, jobID, id)
 	if err != nil {
@@ -188,7 +186,7 @@ func (s *Store) SetERA5PartStage(ctx context.Context, id int64, stage, jobID str
 		return err
 	}
 	if count != 1 {
-		return errors.New("ERA5 order part disappeared")
+		return errors.New("on-demand order part disappeared")
 	}
 	return nil
 }

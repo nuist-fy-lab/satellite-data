@@ -288,6 +288,8 @@ func ProductCatalogURL(item model.Product) string {
 		return "https://noaa-" + item.SourceID + ".s3.amazonaws.com/?" + url.Values{"list-type": {"2"}, "prefix": {item.DataType + "/"}, "delimiter": {"/"}}.Encode()
 	case item.SourceID == "era5":
 		return "https://cds.climate.copernicus.eu/datasets/" + url.PathEscape(item.DataType)
+	case item.SourceID == "cams":
+		return "https://ads.atmosphere.copernicus.eu/datasets/" + url.PathEscape(item.DataType)
 	default:
 		return ""
 	}
@@ -354,6 +356,8 @@ func catalogEvidence(item model.Product) string {
 		return "https://www.data.jma.go.jp/mscweb/en/himawari89/space_segment/spsg_ahi.html"
 	case item.SourceID == "era5":
 		return "https://cds.climate.copernicus.eu/datasets/" + item.DataType
+	case item.SourceID == "cams":
+		return "https://ads.atmosphere.copernicus.eu/datasets/" + item.DataType
 	default:
 		return catalogSource(item.SourceID)
 	}

@@ -1,9 +1,12 @@
 package indexer
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -14,6 +17,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/archiveevent"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
@@ -213,6 +217,75 @@ func TestERA5ArchiveRequiresCDSResultManifest(t *testing.T) {
 	status, err := store.ArchiveScanStatus(t.Context())
 	if err != nil || status.Verified != 0 || status.Unverified != 1 {
 		t.Fatalf("unmatched CDS file: %+v (%v)", status, err)
+	}
+}
+
+func TestCAMSZIPArchiveRetainsRequestProvenance(t *testing.T) {
+	ctx := t.Context()
+	base := t.TempDir()
+	root := filepath.Join(base, "archive")
+	filename := "result.zip"
+	filepathInArchive := filepath.Join(root, "cams", "2020", "02", "job-1", filename)
+	if err := os.MkdirAll(filepath.Dir(filepathInArchive), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	var payload bytes.Buffer
+	archive := zip.NewWriter(&payload)
+	member, err := archive.Create("data.nc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := member.Write([]byte("CDF\x02" + "test NetCDF fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepathInArchive, payload.Bytes(), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(filepath.Join(base, "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const collection = "cams:" + copernicus.EAC4
+	start := time.Date(2020, 2, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 1, 0)
+	selection := map[string]json.RawMessage{
+		"variable": json.RawMessage(`["ozone"]`), "model_level": json.RawMessage(`["60"]`), "time": json.RawMessage(`["03:00"]`),
+	}
+	group, _, err := store.EnqueueDownloadGroup(ctx, "operator", start, end, []state.GroupProduct{{
+		Source: "cams", Provider: "cams", Collection: collection, Inputs: selection,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := state.OnDemandPart{Start: start, End: end, JobID: "job-1",
+		Submission: copernicus.Submission{CollectionID: collection, Inputs: selection}}
+	if err := store.RecordOnDemandResult(ctx, group.Downloads[0].ID, 19, "job-1", collection, "cams:job-1", filename, int64(payload.Len()), part); err != nil {
+		t.Fatal(err)
+	}
+	idx := New(nil, store, root)
+	digest := sha256.Sum256(payload.Bytes())
+	event := archiveevent.Event{TaskID: 19, SourceID: "cams", CollectionID: collection, GranuleID: "cams:job-1",
+		Filename: filename, ArchivePath: filepathInArchive, Size: int64(payload.Len()), SHA256: hex.EncodeToString(digest[:])}
+	if err := idx.RecordArchiveEvent(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	idx.scanLocal(ctx)
+	inventory, err := store.OnDemandInventory(ctx, "")
+	if err != nil || len(inventory.Files) != 1 {
+		t.Fatalf("CAMS inventory: %+v (%v)", inventory, err)
+	}
+	file := inventory.Files[0]
+	if !file.Verified || file.Dataset != collection || file.Start != "2020-02-01T00:00:00Z" || file.End != "2020-03-01T00:00:00Z" ||
+		file.LevelType != "model" || len(file.Levels) != 1 || file.Levels[0] != "60" {
+		t.Fatalf("missing verified CAMS request provenance: %+v", file)
+	}
+	legacy, err := store.ERA5Inventory(ctx)
+	if err != nil || len(legacy.Files) != 0 {
+		t.Fatalf("ERA5 inventory included CAMS: %+v (%v)", legacy, err)
 	}
 }
 

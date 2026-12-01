@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	"golang.org/x/net/publicsuffix"
 )
@@ -61,11 +62,7 @@ func (j earthdataSessionCookies) SetCookies(u *url.URL, cookies []*http.Cookie) 
 	}
 }
 
-var cdsDownloadPath = regexp.MustCompile(`^/api/retrieve/v1/jobs/([A-Za-z0-9][A-Za-z0-9_-]{0,127})/download$`)
-
-func cdsAssetHost(host string) bool {
-	return host == "object-store.os-api.cci1.ecmwf.int" || host == "object-store.os-api.cci2.ecmwf.int"
-}
+var jobDownloadPath = regexp.MustCompile(`^/api/retrieve/v1/jobs/([A-Za-z0-9][A-Za-z0-9_-]{0,127})/download$`)
 
 func allowedRedirectHost(source, host string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
@@ -132,17 +129,17 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var binding *Binding
-	var cdsJobID string
-	if request.SourceID == "era5" {
-		match := cdsDownloadPath.FindStringSubmatch(u.Path)
+	var jobID string
+	if copernicus.SupportsSource(request.SourceID) {
+		match := jobDownloadPath.FindStringSubmatch(u.Path)
 		if len(match) != 2 || u.RawQuery != "" || u.Fragment != "" {
-			http.Error(w, "invalid CDS job download reference", http.StatusBadRequest)
+			http.Error(w, "invalid Copernicus job download reference", http.StatusBadRequest)
 			return
 		}
-		cdsJobID = match[1]
-		original, err := s.Store.Binding(r.Context(), cdsJobID)
+		jobID = match[1]
+		original, err := s.Store.Binding(r.Context(), request.SourceID, jobID)
 		if err != nil {
-			http.Error(w, "CDS centre job route not found", http.StatusNotFound)
+			http.Error(w, "Copernicus centre job route not found", http.StatusNotFound)
 			return
 		}
 		binding = &original
@@ -189,17 +186,17 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		route.client.Jar = earthdataSessionCookies{Jar: jar, assetHost: assetHost}
 	}
 	s.Store.markUsed(r.Context(), route)
-	if cdsJobID != "" {
+	if jobID != "" {
 		route.client.Timeout = 60 * time.Second
-		asset, err := route.provider.Result(r.Context(), cdsJobID)
+		asset, err := route.provider.Result(r.Context(), jobID)
 		route.client.Timeout = 0
 		if err != nil {
-			http.Error(w, "CDS result is unavailable", http.StatusBadGateway)
+			http.Error(w, "Copernicus result is unavailable", http.StatusBadGateway)
 			return
 		}
 		u, err = url.Parse(asset.URL)
-		if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") || !cdsAssetHost(u.Hostname()) {
-			http.Error(w, "CDS result host is not allowed", http.StatusBadGateway)
+		if err != nil || !copernicus.IsObjectStoreURL(u) {
+			http.Error(w, "Copernicus result host is not allowed", http.StatusBadGateway)
 			return
 		}
 	}
@@ -219,7 +216,7 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	if request.IfRange != "" {
 		upstream.Header.Set("If-Range", request.IfRange)
 	}
-	if route.authorizer != nil && cdsJobID == "" {
+	if route.authorizer != nil && jobID == "" {
 		if err := route.authorizer.Authorize(r.Context(), upstream); err != nil {
 			if recordAuthFailure {
 				s.Store.markResult(context.WithoutCancel(r.Context()), route, false)
@@ -236,10 +233,10 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 			return errors.New("unsafe asset redirect")
 		}
 		host := next.URL.Hostname()
-		if cdsJobID != "" && !cdsAssetHost(host) {
-			return errors.New("CDS asset redirect host is not allowed")
+		if jobID != "" && !copernicus.IsObjectStoreURL(next.URL) {
+			return errors.New("Copernicus asset redirect host is not allowed")
 		}
-		if cdsJobID == "" && !allowedRedirectHost(request.SourceID, host) &&
+		if jobID == "" && !allowedRedirectHost(request.SourceID, host) &&
 			!(earthdataSession && allowedEarthdataLogin(next.URL, assetHost)) {
 			return errors.New("asset redirect host is not allowed")
 		}

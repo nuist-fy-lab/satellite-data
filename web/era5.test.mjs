@@ -23,6 +23,8 @@ function harness(product, schema) {
         replaceChildren(...items) { this.options = items; this.innerHTML = ''; value = ''; },
         add(option) { this.options.push(option); },
         addEventListener(name, callback) { this[name + 'Listener'] = callback; },
+        setAttribute(name, value) { this[name] = value; },
+        focus() {},
         showModal() { this.open = true; },
         close(value) { this.open = false; this.returnValue = value; this.closeListener?.(); },
         classList: {add() {}, remove() {}, toggle() {}},
@@ -36,7 +38,8 @@ function harness(product, schema) {
     Option: function(text, value) { this.text = text; this.value = value; this.selected = false; },
     fetch: async (url, options = {}) => {
       requests.push({url, ...options});
-      const payload = url.includes('/schema?') ? schema : {jobID: 'test-request-1', status: 'accepted'};
+      const payload = url.includes('/schema?') ? schema : url === '/api/v1/downloads' ?
+        {task_id: 42, created: true} : {jobID: 'test-request-1', status: 'accepted'};
       return {ok: true, status: 200, json: async () => payload};
     },
     setTimeout, clearTimeout, console,
@@ -97,9 +100,9 @@ test('hourly subset submits exactly one day, explicit times and pressure levels'
   assert.equal(h.element('#era5-date').min, '1940-01-01');
   assert.equal(h.element('#era5-pressure').required, true);
   h.element('#era5-date').value = '2025-12-31';
-  h.element('#era5-pressure').options[0].selected = true;
+  h.element('#era5-pressure').options.find(option => option.value === '850').selected = true;
   selectInputs(h);
-  const submit = h.context.submitERA5({preventDefault() {}});
+  const submit = h.context.submitERA5({preventDefault() {}, submitter: {value: 'raw'}});
   assert.equal(h.element('#era5-confirm').open, true);
   assert.match(h.element('#era5-confirm-summary').innerHTML, /未压缩参考容量约 20.2 kB/);
   assert.equal(h.requests.filter(item => item.method === 'POST').length, 0);
@@ -151,6 +154,47 @@ test('stale process schema cannot replace the selected dataset form', async () =
   const h = harness(product(), schema(false));
   await h.context.prepareERA5(h.context.testProduct, 0);
   assert.equal(h.element('#era5-variables').options.length, 0);
+});
+
+test('CAMS EAC4 switches variable lists by layer and submits an inclusive date range as an order', async () => {
+  const selected = {id: 'cams:cams-global-reanalysis-eac4', cadence: '3h', resolution: '0.75 degrees',
+    metadata: {temporal_start: '2003-01-01', temporal_end: '2025-12-31'}};
+  const process = {
+    inputs: {
+      variable: {}, area: {}, date: {},
+      pressure_level: {schema: {items: {enum: ['1', '1000', '850']}}},
+      model_level: {schema: {items: {enum: ['1', '60']}}},
+      data_format: {schema: {enum: ['grib', 'netcdf_zip'], default: 'grib'}},
+      time: {schema: {items: {enum: ['00:00', '03:00', '06:00', '09:00', '12:00', '15:00', '18:00', '21:00']}}},
+    },
+    variables_by_level: {single: ['particulate_matter_10um'], pressure_level: ['dust_aerosol_0.03-0.55um_mixing_ratio'], model_level: ['ozone']},
+  };
+  const h = harness(selected, process);
+  await h.context.prepareERA5(selected, 1);
+  assert.match(h.requests[0].url, /^\/api\/v1\/reanalysis\/schema\?/);
+  assert.equal(h.element('#era5-variables').options[0].value, 'particulate_matter_10um');
+  assert.equal(h.element('#era5-pressure').disabled, true);
+  h.element('#era5-vertical').value = 'pressure_level';
+  h.context.setReanalysisLevel();
+  for (const option of h.element('#era5-pressure').options) option.selected = true;
+  h.element('#era5-date').value = '2020-02-01';
+  h.element('#era5-end').value = '2020-02-29';
+  selectInputs(h);
+  const submit = h.context.submitERA5({preventDefault() {}});
+  assert.equal(h.element('#era5-confirm').open, true);
+  h.element('#era5-confirm').close('submit');
+  await submit;
+  const request = h.requests.find(item => item.method === 'POST');
+  assert.equal(request.url, '/api/v1/downloads');
+  assert.deepEqual(JSON.parse(request.body), {
+    collection: selected.id, start: '2020-02-01', end: '2020-03-01',
+    inputs: {
+      variable: ['dust_aerosol_0.03-0.55um_mixing_ratio'],
+      pressure_level: ['1', '850', '1000'], time: ['00:00', '03:00', '06:00', '09:00', '12:00', '15:00', '18:00', '21:00'],
+      data_format: 'netcdf_zip', area: [20, 100, 10, 110],
+    },
+  });
+  assert.equal(h.element('#era5-status').textContent, '已提交归档订单 #42');
 });
 
 test('web CLI Key creation is session-only and never persists the returned Key', async () => {

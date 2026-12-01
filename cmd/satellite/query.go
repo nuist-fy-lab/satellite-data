@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 func parseCLIWindow(start, end, day string) (time.Time, time.Time, error) {
@@ -61,11 +62,11 @@ func (c *client) queryProducts(args []string) error {
 	if err != nil {
 		return err
 	}
-	if sourceID == "era5" {
+	if copernicus.SupportsSource(sourceID) {
 		if *band != 0 || *start != "" || *end != "" || *day != "" {
-			return errors.New("ERA5 has no published granule listing; query its schema without date flags, then use `satellite download submit --product " + key + " --inputs-file request.json`")
+			return errors.New("this product is generated on demand; query its schema without date flags, then use `satellite download submit --product " + key + " --inputs-file request.json`")
 		}
-		return c.era5Schema([]string{"--collection", key})
+		return c.showRequestSchema(sourceID, key)
 	}
 	first, last, err := parseCLIWindow(*start, *end, *day)
 	if err != nil {

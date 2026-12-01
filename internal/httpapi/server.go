@@ -19,6 +19,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/producttime"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 	webui "github.com/nuist-fy-lab/satellite-data/web"
 )
@@ -69,6 +70,8 @@ func newHandler(registry *provider.Registry, store *state.Store, downloaderClien
 	mux.HandleFunc("GET /api/v1/era5/requests/{id}", s.era5Job)
 	mux.HandleFunc("GET /api/v1/era5/requests/{id}/result", s.era5Result)
 	mux.HandleFunc("GET /api/v1/era5/inventory", s.era5Inventory)
+	mux.HandleFunc("GET /api/v1/reanalysis/schema", s.reanalysisSchema)
+	mux.HandleFunc("GET /api/v1/reanalysis/inventory", s.reanalysisInventory)
 	mux.HandleFunc("POST /api/v1/downloads", s.createDownload)
 	mux.HandleFunc("POST /api/v1/download-tasks", s.createDownloadTask)
 	mux.HandleFunc("POST /api/v1/download-tasks/estimate", s.estimateDownloadTask)
@@ -511,46 +514,8 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("collection does not belong to source"))
 		return
 	}
-	if payload.Source == "era5" {
-		if len(payload.Scenes) > 0 {
-			writeError(w, http.StatusBadRequest, errors.New("per-day scenes are only supported by archived products"))
-			return
-		}
-		if payload.Band != 0 {
-			writeError(w, http.StatusBadRequest, errors.New("ERA5 uses variables, not --band"))
-			return
-		}
-		if payload.Inputs == nil {
-			payload.Inputs = make(map[string]json.RawMessage)
-		}
-		if len(payload.Times) > 0 {
-			if _, exists := payload.Inputs["time"]; exists {
-				writeError(w, http.StatusBadRequest, errors.New("time must be specified once"))
-				return
-			}
-			selection, err := (downloadfilter.Selection{Times: payload.Times}).Normalize(payload.Source, payload.Collection)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err)
-				return
-			}
-			payload.Inputs["time"], _ = json.Marshal(selection.Times)
-		}
-		owner := user.ID
-		if owner == "" && !s.portalAuth {
-			owner = "local"
-		}
-		selection, _ := (downloadfilter.Selection{Times: payload.Times}).Normalize(payload.Source, payload.Collection)
-		task, created, err := s.store.EnqueueDownloadGroup(r.Context(), owner, start, end, []state.GroupProduct{{
-			Source: payload.Source, Provider: "era5", Collection: payload.Collection, Selection: selection, Inputs: payload.Inputs,
-		}})
-		if err != nil {
-			writeERA5Error(w, err)
-			return
-		}
-		writeJSON(w, http.StatusAccepted, map[string]any{"download": task.Downloads[0], "task_id": task.ID, "created": created})
-		return
-	}
-	if len(payload.Inputs) != 0 {
+	onDemand := copernicus.SupportsSource(payload.Source)
+	if !onDemand && len(payload.Inputs) != 0 {
 		writeError(w, http.StatusBadRequest, errors.New("inputs are only supported by on-demand products"))
 		return
 	}
@@ -576,17 +541,23 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		owner = "local"
 	}
 	task, created, err := s.store.EnqueueDownloadGroup(r.Context(), owner, start, end, []state.GroupProduct{{
-		Source: payload.Source, Provider: providerID, Collection: payload.Collection, Selection: selection,
+		Source: payload.Source, Provider: providerID, Collection: payload.Collection, Selection: selection, Inputs: payload.Inputs,
 	}})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		if onDemand {
+			writeReanalysisError(w, err)
+		} else {
+			writeError(w, http.StatusInternalServerError, err)
+		}
 		return
 	}
 	// Keep the official calendar/index pipeline moving in parallel with the
 	// download discovery pipeline. This is deliberately not awaited: download
 	// discovery has its own provider-isolated workers and must not depend on the
 	// calendar indexer finishing first.
-	_ = s.store.EnqueueRange(r.Context(), payload.Collection, start, end, 200)
+	if !onDemand {
+		_ = s.store.EnqueueRange(r.Context(), payload.Collection, start, end, 200)
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"download": task.Downloads[0], "task_id": task.ID, "created": created})
 }
 
@@ -668,7 +639,7 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 		if regionalGranuleProduct(product.SourceID, product.ProductKey) {
 			item.AvailableGranulesWindow = "10m"
 		}
-		if product.SourceID == "era5" {
+		if copernicus.SupportsSource(product.SourceID) {
 			item.OrderMode = "on-demand"
 		}
 		if profile := downloadfilter.ForProduct(product.SourceID, product.ProductKey); profile != nil {

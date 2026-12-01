@@ -22,7 +22,7 @@ func accessRoute(source string) (sourceaccess.Route, error) {
 
 func ValidateSecret(kind string, secret Secret) error {
 	switch kind {
-	case "cds", "laads", "earthdata", "earthcare":
+	case "cds", "ads", "laads", "earthdata", "earthcare":
 		token := strings.TrimSpace(secret.Token)
 		if token == "" || len(token) > 65536 {
 			return errors.New("token is required")

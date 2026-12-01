@@ -14,7 +14,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/central"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
@@ -57,7 +57,7 @@ func TestERA5RequiresAdminAndNeverUsesTheDownloaderForSubmissions(t *testing.T) 
 		}
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})}
-	p := era5.New(client)
+	p := copernicus.New(copernicus.ERA5, client)
 	vault, err := central.OpenVault(filepath.Join(dir, "master.key"))
 	if err != nil {
 		t.Fatal(err)
@@ -170,15 +170,15 @@ func TestERA5RequiresAdminAndNeverUsesTheDownloaderForSubmissions(t *testing.T) 
 			t.Fatalf("admin CLI %s: status=%d body=%s", endpoint.path, w.Code, w.Body.String())
 		}
 	}
-	if calls.Load() != 6 {
-		t.Fatalf("expected exactly one CDS submit and two polls: calls=%d", calls.Load())
+	if calls.Load() != 5 {
+		t.Fatalf("expected the second submit to reuse the public schema before two polls: calls=%d", calls.Load())
 	}
 	cross := httptest.NewRequest(http.MethodPost, "/api/v1/era5/requests", strings.NewReader(body))
 	cross.Header.Set("Authorization", "Bearer "+adminKey)
 	cross.Header.Set("Origin", "https://other.example")
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, cross)
-	if w.Code != http.StatusForbidden || calls.Load() != 6 {
+	if w.Code != http.StatusForbidden || calls.Load() != 5 {
 		t.Fatal("cross-origin CLI submission reached CDS")
 	}
 	for _, path := range []string{"/api/v1/me/api-keys", "/api/v1/access/pools", "/api/v1/era5/requests/request-1/extra"} {
@@ -203,7 +203,7 @@ func TestERA5CatalogueDaysDoNotQueueIndexWork(t *testing.T) {
 	if err := store.UpsertProducts(t.Context(), "era5", []model.Product{product}); err != nil {
 		t.Fatal(err)
 	}
-	handler := New(provider.NewRegistry(era5.New(nil)), store)
+	handler := New(provider.NewRegistry(copernicus.New(copernicus.ERA5, nil)), store)
 	for _, endpoint := range []struct{ method, url string }{
 		{http.MethodGet, "/api/day?product=" + product.ProductKey + "&day=2025-01-01"},
 		{http.MethodPost, "/api/index?product=" + product.ProductKey + "&start=2025-01-01&end=2025-01-02"},

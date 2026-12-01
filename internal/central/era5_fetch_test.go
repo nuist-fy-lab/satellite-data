@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/era5"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 func TestCDSFetchUsesBoundIdentityAndNeverForwardsProviderToken(t *testing.T) {
@@ -39,7 +39,7 @@ func TestCDSFetchUsesBoundIdentityAndNeverForwardsProviderToken(t *testing.T) {
 		response.Header.Set("Content-Range", "bytes 0-3/128")
 		return response, nil
 	})})
-	if _, err := service.Submit(t.Context(), era5.Submission{CollectionID: "era5:reanalysis-era5-single-levels", Inputs: map[string]json.RawMessage{"variable": json.RawMessage(`["2m_temperature"]`)}}); err != nil {
+	if _, err := service.Submit(t.Context(), copernicus.Submission{CollectionID: "era5:reanalysis-era5-single-levels", Inputs: map[string]json.RawMessage{"variable": json.RawMessage(`["2m_temperature"]`)}}); err != nil {
 		t.Fatal(err)
 	}
 	request := func() *httptest.ResponseRecorder {

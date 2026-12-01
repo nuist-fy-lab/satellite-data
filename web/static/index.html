@@ -20,7 +20,7 @@
     <nav class="sidebar-nav">
       <a class="nav-item active" href="/calendar" data-view="calendar-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#calendar"/></svg><span class="nav-label">数据日历</span></a>
       <a class="nav-item" href="/downloads" data-view="downloads-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#download"/></svg><span class="nav-label">下载任务</span></a>
-      <a class="nav-item" href="/era5" data-view="era5-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#layers"/></svg><span class="nav-label">ERA5</span></a>
+      <a class="nav-item" href="/era5" data-view="era5-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#layers"/></svg><span class="nav-label">再分析数据</span></a>
       <a class="nav-item" href="/catalog" data-view="catalog-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#book"/></svg><span class="nav-label">产品目录</span></a>
       <a class="nav-item" href="/monitor" data-view="monitor-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg><span class="nav-label">运行监控</span></a>
       <a class="nav-item" href="/access" data-view="access-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#key"/></svg><span class="nav-label">数据访问</span></a>
@@ -189,34 +189,42 @@
     <section class="view" id="era5-view">
       <header class="simple-header">
         <div class="brand-group">
-          <div class="brand">ERA5</div>
-          <button type="button" class="icon-button guide-trigger" popovertarget="era5-guide" aria-label="ERA5 说明" title="ERA5 说明"><svg class="icon" aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
+          <div class="brand">再分析数据</div>
+          <button type="button" class="icon-button guide-trigger" popovertarget="era5-guide" aria-label="再分析数据说明" title="再分析数据说明"><svg class="icon" aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
           <div id="era5-guide" popover="auto" class="guide-popover">
-            <h4>ERA5 数据与作业说明</h4>
-            <p>已有数据展示本地已索引的 ERA5 归档文件；下载面板向 CDS 提交按需请求并跟踪任务状态与下载结果。</p>
+            <h4>再分析数据</h4>
+            <p>ERA5 和 ERA5-Land 通过 CDS 获取。CAMS EAC4 通过 ADS 获取。归档订单提交后可在下载中心跟踪进度。</p>
           </div>
         </div>
-        <div class="coverage-switch" role="tablist" aria-label="ERA5 板块"><button type="button" data-era5-tab="inventory" class="active" role="tab" aria-selected="true">已有数据</button><button type="button" data-era5-tab="download" role="tab" aria-selected="false">下载</button></div>
+        <div class="coverage-switch" role="tablist" aria-label="再分析数据"><button type="button" data-era5-tab="inventory" class="active" role="tab" aria-selected="true">已有数据</button><button type="button" data-era5-tab="download" role="tab" aria-selected="false">下载</button></div>
       </header>
-      <section id="era5-panel" class="era5-panel hidden" aria-label="ERA5 CDS 下载">
+      <section id="era5-panel" class="era5-panel hidden" aria-label="再分析数据下载">
         <label class="era5-dataset-field">数据集<select id="era5-dataset"></select></label>
         <div id="era5-dataset-meta" class="product-meta"></div>
-        <form id="era5-form" class="era5-form">
-          <label>变量<select id="era5-variables" multiple size="6" required></select></label>
-          <label id="era5-pressure-field" class="hidden">气压层 (hPa)<select id="era5-pressure" multiple size="6"></select></label>
+        <form id="era5-form" class="era5-form" method="post" action="/api/v1/downloads" aria-label="再分析数据订单">
+          <label>变量<select id="era5-variables" name="variable" multiple size="6" required></select></label>
+          <div>
+            <label id="era5-vertical-field" class="hidden">垂直坐标<select id="era5-vertical" name="vertical"><option value="single">单层</option><option value="pressure_level">气压层</option><option value="model_level">模式层</option></select></label>
+            <div id="era5-pressure-field" class="hidden">
+              <label><span id="era5-pressure-label">气压层 (hPa)</span><select id="era5-pressure" name="levels" multiple size="6"></select></label>
+              <button type="button" id="era5-levels-all">全选层</button>
+            </div>
+          </div>
           <div class="era5-options">
-            <label>日期 UTC<input id="era5-date" type="date" required></label>
-            <label id="era5-time-field">时次 UTC<select id="era5-time" multiple size="4"></select></label>
-            <label id="era5-type-field">类型<select id="era5-type"></select></label>
-            <label>格式<select id="era5-format"></select></label>
-            <fieldset id="era5-area"><legend>区域</legend><label>N<input id="era5-north" type="number" min="-90" max="90" step="any" value="90" required></label><label>W<input id="era5-west" type="number" min="-180" max="180" step="any" value="-180" required></label><label>S<input id="era5-south" type="number" min="-90" max="90" step="any" value="-90" required></label><label>E<input id="era5-east" type="number" min="-180" max="180" step="any" value="180" required></label></fieldset>
-            <button id="era5-submit" type="submit" disabled>预览 CDS 请求</button>
+            <label>起始日期 UTC<input id="era5-date" name="start" type="date" required></label>
+            <label>末日期 UTC（含）<input id="era5-end" name="end" type="date" required></label>
+            <label id="era5-time-field">时次 UTC<select id="era5-time" name="time" multiple size="4"></select></label>
+            <label id="era5-type-field">类型<select id="era5-type" name="product_type"></select></label>
+            <label>格式<select id="era5-format" name="data_format"></select></label>
+            <fieldset id="era5-area"><legend>区域</legend><label>N<input id="era5-north" name="north" type="number" min="-90" max="90" step="any" value="90" required></label><label>W<input id="era5-west" name="west" type="number" min="-180" max="180" step="any" value="-180" required></label><label>S<input id="era5-south" name="south" type="number" min="-90" max="90" step="any" value="-90" required></label><label>E<input id="era5-east" name="east" type="number" min="-180" max="180" step="any" value="180" required></label></fieldset>
+            <button id="era5-submit" type="submit" disabled>预览归档订单</button>
           </div>
         </form>
-        <div class="era5-job"><label>CDS Job ID<input id="era5-job-id" type="text" maxlength="128" autocomplete="off"></label><button id="era5-refresh" class="icon-button" type="button" title="查询作业" aria-label="查询作业"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button><a id="era5-result" class="hidden" target="_blank" rel="noopener noreferrer">下载结果</a></div>
+        <div class="era5-job" id="era5-job-panel"><label>CDS Job ID<input id="era5-job-id" type="text" maxlength="128" autocomplete="off"></label><button id="era5-refresh" class="icon-button" type="button" title="查询作业" aria-label="查询作业"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button><a id="era5-result" class="hidden" target="_blank" rel="noopener noreferrer">下载结果</a><button type="submit" form="era5-form" id="era5-raw-submit" value="raw" disabled>预览起始日期的 CDS 作业</button></div>
         <div id="era5-status" role="status"></div>
+        <a id="era5-order-link" class="hidden" href="/downloads" data-view="downloads-view">前往下载中心</a>
         <dialog id="era5-confirm" class="download-confirm-dialog" aria-labelledby="era5-confirm-title">
-          <header><h2 id="era5-confirm-title">确认 CDS 请求</h2></header>
+          <header><h2 id="era5-confirm-title">确认归档订单</h2></header>
           <div id="era5-confirm-summary"></div>
           <form method="dialog" class="download-confirm-actions">
             <button type="submit" value="cancel" autofocus>返回修改</button>
@@ -224,13 +232,13 @@
           </form>
         </dialog>
       </section>
-      <section id="era5-inventory-panel" aria-label="ERA5 本地库存">
+      <section id="era5-inventory-panel" aria-label="再分析数据本地库存">
         <div class="inventory-summary" id="era5-inventory-summary"></div>
         <div class="inventory-controls"><label>数据集<select id="era5-inventory-dataset"></select></label><label>变量<select id="era5-inventory-variable"></select></label><label>层<select id="era5-inventory-level"></select></label><label>区域<select id="era5-inventory-area"></select></label><label>年<select id="era5-inventory-year"></select></label><button id="era5-inventory-refresh" class="icon-button" type="button" title="刷新库存" aria-label="刷新库存"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
         <div id="era5-inventory-status" class="form-error" role="status"></div>
-        <div id="era5-inventory-empty" class="inventory-empty hidden">尚未索引到本地 ERA5 文件</div>
+        <div id="era5-inventory-empty" class="inventory-empty hidden">尚未索引到本地再分析文件</div>
         <div id="era5-inventory-calendars" class="inventory-calendars"></div>
-        <section id="era5-inventory-detail" class="inventory-detail hidden" aria-label="ERA5 库存明细"></section>
+        <section id="era5-inventory-detail" class="inventory-detail hidden" aria-label="再分析数据库存明细"></section>
       </section>
     </section>
 
@@ -497,6 +505,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=61"></script>
+  <script type="module" src="/app.js?v=62"></script>
 </body>
 </html>

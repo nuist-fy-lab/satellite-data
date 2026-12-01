@@ -186,14 +186,6 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 				return
 			}
 		}
-		if source != "era5" && len(req.Inputs) > 0 {
-			writeError(w, http.StatusBadRequest, errors.New("on-demand inputs cannot apply to ordinary archived products"))
-			return
-		}
-		if source == "era5" && band != 0 {
-			writeError(w, http.StatusBadRequest, errors.New("ERA5 uses variables, not bands"))
-			return
-		}
 		specs = append(specs, state.GroupProduct{Source: source, Provider: providerID,
 			Collection: key, Start: &from, End: &until, Selection: selection, Inputs: req.Inputs})
 	}
