@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -83,6 +84,8 @@ type ERA5InventoryFile struct {
 	Provenance string    `json:"provenance"`
 	Verified   bool      `json:"verified"`
 	State      string    `json:"state"`
+	path       string
+	collection string
 }
 
 type ERA5Inventory struct {
@@ -117,14 +120,13 @@ func (s *Store) OnDemandInventory(ctx context.Context, source string) (ERA5Inven
  SELECT path,source_id,size,mtime_ns,state FROM local_reanalysis_files
  UNION ALL
  SELECT f.path,'',f.size,f.mtime_ns,f.state FROM verified_reanalysis v JOIN local_files f ON f.path=v.path
- WHERE NOT EXISTS (SELECT 1 FROM local_reanalysis_files r WHERE r.path=v.path)
+ WHERE (SELECT 1 FROM local_reanalysis_files r WHERE r.path=v.path LIMIT 1) IS NULL
  )
  SELECT f.path,f.size,COALESCE(v.official_collection,''),
  COALESCE(v.source_id,f.source_id),COALESCE(v.start_ts,''),COALESCE(v.end_ts,''),COALESCE(v.inputs_json,'{}'),f.state,
  CASE WHEN f.state='ok' AND f.size=v.size AND f.mtime_ns=v.mtime_ns THEN 1 ELSE 0 END
  FROM inventory_files f LEFT JOIN verified_reanalysis v ON v.path=f.path
- WHERE (?='' OR v.source_id=? OR f.source_id=?)
- ORDER BY v.official_collection,f.path`, source, source, source)
+ WHERE (?='' OR v.source_id=? OR f.source_id=?)`, source, source, source)
 	if err != nil {
 		return result, err
 	}
@@ -136,6 +138,7 @@ func (s *Store) OnDemandInventory(ctx context.Context, source string) (ERA5Inven
 			return result, err
 		}
 		file.Name = filepath.Base(path)
+		file.path, file.collection = path, file.Dataset
 		result.Bytes += file.Bytes
 		if !file.Verified {
 			file.Provenance = "scanned_file_unverified"
@@ -177,6 +180,19 @@ func (s *Store) OnDemandInventory(ctx context.Context, source string) (ERA5Inven
 	}
 	if err := rows.Err(); err != nil {
 		return result, err
+	}
+	// Preserve the inventory order without spilling the response sort to disk.
+	slices.SortFunc(result.Files, func(a, b ERA5InventoryFile) int {
+		if s.postgres && (a.collection == "") != (b.collection == "") {
+			return strings.Compare(b.collection, a.collection)
+		}
+		if order := strings.Compare(a.collection, b.collection); order != 0 {
+			return order
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	for i := range result.Files {
+		result.Files[i].path, result.Files[i].collection = "", ""
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT scanned_at FROM local_scan_state WHERE id=1),'')`).Scan(&result.ScannedAt); err != nil {
 		return result, err
