@@ -97,6 +97,12 @@ func TestCalendarArchivedCapacityDeduplicatesPathsAndUsesObservationYear(t *test
 	}
 	defer s.Close()
 	product := "modis:capacity"
+	if err := s.UpsertProducts(ctx, "modis", []model.Product{{ProductKey: product, SourceID: "modis"}}); err != nil {
+		t.Fatal(err)
+	}
+	if size, pending := s.CachedCalendarArchiveBytes(product, 2024); size != nil || !pending {
+		t.Fatalf("cold archive capacity = %v, pending=%t", size, pending)
+	}
 	for _, item := range []struct {
 		stamp, path, state string
 		size               int64
@@ -115,5 +121,32 @@ func TestCalendarArchivedCapacityDeduplicatesPathsAndUsesObservationYear(t *test
 	}
 	if actual, err := s.CalendarArchivedBytes(ctx, product, 2024); err != nil || actual != 60 {
 		t.Fatalf("archived capacity = %d, %v", actual, err)
+	}
+	if count, err := s.RefreshCalendarArchiveCapacity(ctx); err != nil || count != 2 {
+		t.Fatalf("initial product-year aggregates = %d, %v", count, err)
+	}
+	check := func(year int, want int64) {
+		t.Helper()
+		if size, pending := s.CachedCalendarArchiveBytes(product, year); size == nil || *size != want || pending {
+			t.Fatalf("cached archive capacity %d = %v, pending=%t; want %d", year, size, pending, want)
+		}
+	}
+	check(2023, 0)
+	check(2024, 60)
+	check(2025, 1000)
+	if _, err := s.writer.ExecContext(ctx, `UPDATE local_slots SET size=50 WHERE path='/archive/b'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `INSERT INTO day_summary(product_key,day,status,updated_at) VALUES(?,?,?,?)`,
+		product, "2024-12-31", "partial", "2026-12-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	check(2024, 60)
+	if count, err := s.RefreshCalendarArchiveCapacity(ctx); err != nil || count != 1 {
+		t.Fatalf("changed product-year aggregates = %d, %v", count, err)
+	}
+	check(2024, 80)
+	if count, err := s.RefreshCalendarArchiveCapacity(ctx); err != nil || count != 0 {
+		t.Fatalf("unchanged product-year aggregates = %d, %v", count, err)
 	}
 }

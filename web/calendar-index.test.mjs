@@ -95,6 +95,28 @@ test('calendar distinguishes absent, partial, completed and indexing days', asyn
   assert.match(css, /\.coverage-year \.c i\.processing[^\n]*var\(--yellow\)/);
 });
 
+test('year capacity keeps the reserved total visible while archive statistics load', async () => {
+  const h = harness();
+  const metrics = h.element('#year-product-metrics');
+  metrics.isConnected = true;
+  metrics.getBoundingClientRect = () => ({height: 20, top: 50, bottom: 70});
+  h.context.window.innerHeight = 600;
+  const scheduled = [];
+  h.context.setTimeout = (callback, delay) => {
+    if (delay === 3000) scheduled.push(callback);
+  };
+  h.context.payload = {archived_bytes: null, archive_pending: true, in_flight_bytes: 2000};
+  h.context.prepareYearMetrics(metrics, {id: 'modis:capacity'}, 2025);
+  await new Promise(setImmediate);
+  assert.equal(metrics.children[1].textContent, '已归档 统计中… · 在途 约 2 kB');
+  assert.equal(scheduled.length, 1);
+  h.context.payload = {archived_bytes: 3000, in_flight_bytes: 2000};
+  scheduled[0]();
+  await new Promise(setImmediate);
+  assert.equal(metrics.children[1].textContent, '已归档 3 kB · 在途 约 2 kB');
+  assert.equal(h.requests.length, 2);
+});
+
 test('multiband days are white only if every band is locally absent', () => {
   const h = harness();
   const makeRow = (ordinal, totals) => [ordinal, 'partial', 12, 0, 2, 0, 0, 12, 0, 0, 0, '', totals, 2, 'grid'];

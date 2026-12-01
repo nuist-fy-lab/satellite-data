@@ -198,10 +198,33 @@ func (i *Indexer) Run(ctx context.Context) {
 	go i.catalogLoop(ctx)
 	go i.automaticCalendarLoop(ctx)
 	go i.capacityLoop(ctx)
+	go i.archiveCapacityLoop(ctx)
 	go i.officialLoop(ctx, 0)
 	go i.officialLoop(ctx, 1)
 	if strings.TrimSpace(i.archiveRoot) != "" {
 		go i.localLoop(ctx)
+	}
+}
+
+func (i *Indexer) archiveCapacityLoop(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		count, err := i.store.RefreshCalendarArchiveCapacity(ctx)
+		delay := 5 * time.Minute
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("refresh calendar archive capacity", "error", err)
+			delay = time.Minute
+		}
+		if count > 0 {
+			slog.Info("calendar archive capacity updated", "product_years", count)
+		}
+		timer.Reset(delay)
 	}
 }
 

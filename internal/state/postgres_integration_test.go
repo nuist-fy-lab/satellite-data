@@ -60,6 +60,12 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	}); err != nil || archived != 1 {
 		t.Fatalf("PostgreSQL archive calendar products: %d, %v", archived, err)
 	}
+	if _, err := s.RefreshCalendarArchiveCapacity(ctx); err != nil {
+		t.Fatalf("refresh PostgreSQL archive capacity: %v", err)
+	}
+	if bytes, pending := s.CachedCalendarArchiveBytes(product.ProductKey, 2006); bytes == nil || *bytes != 4 || pending {
+		t.Fatalf("PostgreSQL archive capacity: %v, pending=%t", bytes, pending)
+	}
 	var overview []CalendarProductSpans
 	if err := s.VisitCalendarOverview(ctx, []string{"goes18", "modis"}, 2006, func(row CalendarProductSpans) error {
 		overview = append(overview, row)

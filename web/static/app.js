@@ -1392,12 +1392,15 @@ function loadVisibleYearCapacity() {
     const capacity = node.children[1];
     const current = () => node.isConnected && !node.hidden && node.dataset.product === product && node.dataset.year === year;
     const timer = setTimeout(() => controller.abort(), 5500);
+    let archivePending = false;
     yearCapacityRunning++;
     yearCapacityLoads.set(node, {controller});
     json('/api/year/capacity?' + new URLSearchParams({product, year}), {signal: controller.signal})
       .then(data => {
         if (!current() || controller.signal.aborted) return;
-        const archived = Number.isFinite(data.archived_bytes) ? formatCapacity(data.archived_bytes) : '暂不可用';
+        const archivedKnown = Number.isFinite(data.archived_bytes);
+        archivePending = !archivedKnown && data.archive_pending === true;
+        const archived = archivedKnown ? formatCapacity(data.archived_bytes) : archivePending ? '统计中…' : '暂不可用';
         let inFlight = Number.isFinite(data.in_flight_bytes) ? (data.in_flight_bytes > 0 ? '约 ' : '') + formatCapacity(data.in_flight_bytes) : '暂不可用';
         if (data.unestimated_files > 0) {
           inFlight = Number.isFinite(data.in_flight_bytes) ? '至少 ' + formatCapacity(data.in_flight_bytes) : '待估算';
@@ -1409,8 +1412,15 @@ function loadVisibleYearCapacity() {
       }).finally(() => {
         clearTimeout(timer);
         if (yearCapacityLoads.get(node)?.controller === controller) {
-          node.dataset.capacityAt = String(Date.now());
           yearCapacityLoads.delete(node);
+          if (archivePending) {
+            delete node.dataset.capacityAt;
+            setTimeout(() => {
+              if (current() && yearCapacityVisible(node)) queueYearCapacity(node);
+            }, 3000);
+          } else {
+            node.dataset.capacityAt = String(Date.now());
+          }
         }
         yearCapacityRunning--;
         loadVisibleYearCapacity();
@@ -1418,11 +1428,16 @@ function loadVisibleYearCapacity() {
   }
 }
 
+function yearCapacityVisible(node) {
+  if (document.hidden || !$('#calendar-view').classList.contains('active')) return false;
+  const bounds = node.getBoundingClientRect();
+  return bounds.height > 0 && bounds.bottom >= 0 && bounds.top <= window.innerHeight;
+}
+
 function refreshVisibleYearCapacity() {
   if (document.hidden || !$('#calendar-view').classList.contains('active')) return;
   for (const node of document.querySelectorAll('.year-product-metrics[data-product]')) {
-    const bounds = node.getBoundingClientRect();
-    if (bounds.height && bounds.bottom >= 0 && bounds.top <= window.innerHeight) queueYearCapacity(node);
+    if (yearCapacityVisible(node)) queueYearCapacity(node);
   }
 }
 

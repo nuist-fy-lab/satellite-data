@@ -258,6 +258,11 @@ type Store struct {
 	calendarEnqueueJobs  map[string]bool
 	scanMu               sync.RWMutex
 	scanRuntime          archiveScanRuntime
+
+	archiveCapacityMu         sync.RWMutex
+	archiveCapacityRefreshing atomic.Bool
+	archiveCapacityYears      map[archiveCapacityYear]struct{}
+	archiveCapacity           map[archiveCapacityYear]archiveCapacityTotal
 }
 
 type YearDay struct {

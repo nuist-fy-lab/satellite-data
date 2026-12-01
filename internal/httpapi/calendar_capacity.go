@@ -11,9 +11,10 @@ import (
 )
 
 type calendarCapacityResult struct {
-	ArchivedBytes *int64 `json:"archived_bytes"`
-	InFlightBytes *int64 `json:"in_flight_bytes"`
-	Unestimated   int64  `json:"unestimated_files"`
+	ArchivedBytes  *int64 `json:"archived_bytes"`
+	ArchivePending bool   `json:"archive_pending,omitempty"`
+	InFlightBytes  *int64 `json:"in_flight_bytes"`
+	Unestimated    int64  `json:"unestimated_files"`
 }
 
 type calendarCapacityKey struct {
@@ -73,7 +74,7 @@ func (c *yearCapacityCache) read(ctx context.Context, key calendarCapacityKey, l
 	c.mu.Lock()
 	c.running--
 	ttl := time.Minute
-	if entry.result.ArchivedBytes == nil || entry.result.InFlightBytes == nil {
+	if entry.result.InFlightBytes == nil {
 		ttl = 10 * time.Second
 	}
 	entry.expires = time.Now().Add(ttl)
@@ -92,19 +93,13 @@ func (s *Server) calendarCapacity(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if _, _, err := s.store.ProductSource(ctx, product); err != nil {
+	if products, err := s.store.DownloadTaskProductsByKey(ctx, []string{product}); err != nil || len(products) == 0 {
 		writeError(w, http.StatusNotFound, errors.New("unknown product"))
 		return
 	}
 	key := calendarCapacityKey{product, year}
 	result, ok := s.yearCapacity.read(ctx, key, func(ctx context.Context) calendarCapacityResult {
 		var out calendarCapacityResult
-		archiveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		bytes, err := s.store.CalendarArchivedBytes(archiveCtx, product, year)
-		cancel()
-		if err == nil {
-			out.ArchivedBytes = &bytes
-		}
 		reserved, err := s.downloader.ReservedCapacity(ctx, product, year)
 		if err == nil {
 			out.InFlightBytes, out.Unestimated = s.store.EstimateReservedCapacity(product, reserved.KnownBytes, reserved.UnsizedFiles)
@@ -112,8 +107,8 @@ func (s *Server) calendarCapacity(w http.ResponseWriter, r *http.Request) {
 		return out
 	})
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, errors.New("capacity read busy"))
-		return
+		result = calendarCapacityResult{}
 	}
+	result.ArchivedBytes, result.ArchivePending = s.store.CachedCalendarArchiveBytes(product, year)
 	writeJSON(w, http.StatusOK, result)
 }
