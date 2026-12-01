@@ -180,13 +180,20 @@ window.downloadSharedFixture = function(compatible) {
 window.inventoryFixture = async function() {
   const module=await import('/era5-inventory.js');
   const files=[{dataset:'era5:reanalysis-era5-single-levels',name:'temperature_january.nc',bytes:25171,verified:true,state:'ok',start:'2024-01-01T00:00:00Z',end:'2024-02-01T00:00:00Z',variables:['2m_temperature','total_precipitation'],levels:[],times:['00:00','12:00'],area:[32.25,118.5,32,118.75]},
-    {dataset:'era5:reanalysis-era5-pressure-levels',name:'pressure.nc',bytes:65536,verified:true,state:'ok',start:'2024-02-01T00:00:00Z',end:'2024-03-01T00:00:00Z',variables:['temperature'],levels:['850','500'],times:['00:00'],area:[90,-180,-90,180]},
-    {dataset:'era5:unclassified',name:'historical_unclassified.nc',bytes:128,verified:false,state:'ok',start:'',end:'',variables:[],levels:[],times:[],area:[]}];
-  module.initialize({files,unverified_files:1,scanned_at:'2026-10-06T10:00:00Z'});
+    {dataset:'era5:reanalysis-era5-pressure-levels',name:'pressure.nc',bytes:65536,verified:true,state:'ok',start:'2024-02-01T00:00:00Z',end:'2024-03-01T00:00:00Z',variables:['temperature'],levels:['850','500'],times:['00:00'],area:[90,-180,-90,180]}];
+  const unclassified=[{dataset:'era5:unclassified',files:1,bytes:128,revision:'fixture'}];
+  let pageRequest='';
+  module.initialize({files,unclassified,unverified_files:1,scanned_at:'2026-10-06T10:00:00Z'},async url=>{
+    pageRequest=url;
+    return {files:[{name:'historical_unclassified.nc',bytes:128,state:'ok'}]};
+  });
+  $('.inventory-unresolved').click();
+  await new Promise(resolve=>requestAnimationFrame(resolve));
+  const unclassifiedDetails=$('#era5-inventory-detail').textContent;
   document.querySelector('.inventory-month.has-data[data-dataset="era5:reanalysis-era5-single-levels"][data-month="0"]').click();
   await new Promise(resolve=>requestAnimationFrame(resolve));
   return {datasets:document.querySelectorAll('.inventory-dataset').length,months:document.querySelectorAll('.inventory-month.has-data').length,
-    details:$('#era5-inventory-detail').textContent,status:$('#era5-inventory-status').textContent};
+    details:$('#era5-inventory-detail').textContent,status:$('#era5-inventory-status').textContent,unclassifiedDetails,pageRequest};
 };
 window.catalogFixture = async function() {
   const module=await import('/catalog.js');
@@ -642,6 +649,8 @@ try {
         const inventory=await driver.executeScript('return window.inventoryFixture()');
         assert.equal(inventory.datasets,3);assert.equal(inventory.months,2);
         assert.match(inventory.details,/2m_temperature/);assert.match(inventory.status,/待核验/);
+        assert.match(inventory.unclassifiedDetails,/historical_unclassified\.nc/);
+        assert.match(inventory.pageRequest,/unclassified=era5%3Aunclassified&revision=fixture&offset=0/);
       }
       if(view==='catalog-view') {
         const catalog=await driver.executeScript('return window.catalogFixture()');

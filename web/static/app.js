@@ -1019,10 +1019,10 @@ async function loadERA5Inventory() {
   const ticket = ++state.era5.inventorySeq;
   $('#era5-inventory-status').textContent = '读取库存…';
   try {
-    const [payload, module] = await Promise.all([json('/api/v1/reanalysis/inventory'), import('/era5-inventory.js?v=3')]);
+    const [payload, module] = await Promise.all([json('/api/v1/reanalysis/inventory?view=summary'), import('/era5-inventory.js?v=4')]);
     if (ticket !== state.era5.inventorySeq) return;
     state.era5.inventory = payload;
-    module.initialize(payload);
+    module.initialize(payload, json);
   } catch (error) { if (ticket === state.era5.inventorySeq) $('#era5-inventory-status').textContent = error.message; }
 }
 
