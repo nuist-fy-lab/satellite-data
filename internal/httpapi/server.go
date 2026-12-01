@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +37,7 @@ type Server struct {
 	portalAuth    bool
 	availableGate chan struct{}
 	yearCapacity  yearCapacityCache
+	inventory     reanalysisInventoryCache
 }
 
 func New(registry *provider.Registry, store *state.Store, clients ...*downloader.Client) http.Handler {
@@ -43,17 +45,24 @@ func New(registry *provider.Registry, store *state.Store, clients ...*downloader
 	if len(clients) > 0 {
 		downloaderClient = clients[0]
 	}
-	return newHandler(registry, store, downloaderClient, nil, 0, false)
+	return newHandler(nil, registry, store, downloaderClient, nil, 0, false)
 }
 
 func NewWithAuth(registry *provider.Registry, store *state.Store, downloaderClient *downloader.Client, auth *authstore.Store, sessionTTL time.Duration, services ...*central.Service) http.Handler {
-	return newHandler(registry, store, downloaderClient, auth, sessionTTL, true, services...)
+	return newHandler(nil, registry, store, downloaderClient, auth, sessionTTL, true, services...)
 }
 
-func newHandler(registry *provider.Registry, store *state.Store, downloaderClient *downloader.Client, auth *authstore.Store, sessionTTL time.Duration, portalAuth bool, services ...*central.Service) http.Handler {
+func NewWithRuntime(ctx context.Context, registry *provider.Registry, store *state.Store, downloaderClient *downloader.Client, auth *authstore.Store, sessionTTL time.Duration, services ...*central.Service) http.Handler {
+	return newHandler(ctx, registry, store, downloaderClient, auth, sessionTTL, true, services...)
+}
+
+func newHandler(runtime context.Context, registry *provider.Registry, store *state.Store, downloaderClient *downloader.Client, auth *authstore.Store, sessionTTL time.Duration, portalAuth bool, services ...*central.Service) http.Handler {
 	s := &Server{registry: registry, store: store, downloader: downloaderClient, auth: auth, sessionTTL: sessionTTL, portalAuth: portalAuth, availableGate: make(chan struct{}, 2)}
 	if len(services) > 0 {
 		s.central = services[0]
+	}
+	if runtime != nil && store != nil {
+		s.inventory.start(runtime, store)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)

@@ -15,6 +15,9 @@ func (s *Server) era5Inventory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reanalysisInventory(w http.ResponseWriter, r *http.Request) {
+	if s.inventory.write(w) {
+		return
+	}
 	s.serveReanalysisInventory(w, r, "")
 }
 
