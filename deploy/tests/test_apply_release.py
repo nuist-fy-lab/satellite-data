@@ -86,6 +86,16 @@ class InstallTests(unittest.TestCase):
         restart.assert_not_called()
         self.assertEqual(self.link.resolve(), self.previous)
 
+    def test_restart_allows_graceful_shutdown_before_checking_running_binary(self):
+        ctl = self.site / "ctl"
+        name = "satellite-checksum-sidecar"
+        with patch.object(installer.subprocess, "run") as run, \
+                patch.object(installer, "process_executables", return_value={name: self.previous / name}), \
+                patch.object(installer, "check_health") as health:
+            installer.restart(ctl, self.runtime, self.previous, name)
+        self.assertGreater(run.call_args.kwargs["timeout"], 30)
+        health.assert_called_once_with(self.runtime, name)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -83,7 +83,9 @@ def check_running(ctl, runtime, expected):
 
 
 def restart(ctl, runtime, directory, name):
-    subprocess.run([str(ctl), "process", "restart", name], check=True, timeout=30)
+    # Process Compose waits through graceful shutdown before starting the
+    # replacement. The c2ln6 checksum sidecar may use all 30 seconds.
+    subprocess.run([str(ctl), "process", "restart", name], check=True, timeout=90)
     deadline = time.monotonic() + 50
     while time.monotonic() < deadline:
         try:
@@ -155,9 +157,9 @@ def activate(bundle, revision, site, releases, runtime):
                 attempted.append(name)
                 restart(ctl, runtime, directory, name)
             check_running(ctl, runtime, expected)
-        except BaseException:
+        except BaseException as error:
             if os.readlink(str(link)) == str(directory):
-                print("Activation failed; restoring " + str(previous), file=sys.stderr, flush=True)
+                print("Activation failed: {}. Restoring {}".format(error, previous), file=sys.stderr, flush=True)
                 point_release(link, previous_link)
                 for name in attempted:
                     try:
