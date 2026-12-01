@@ -2,12 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,8 @@ import (
 )
 
 const accessSessionCookie = "satellite_access_session"
+
+var portalScriptSource = regexp.MustCompile(`"/app\.js\?v=[^"]+"`)
 
 type Server struct {
 	registry      *provider.Registry
@@ -166,6 +170,10 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 	basePortalHTML, basePortalErr := fs.ReadFile(static, "index.html")
 	portalPages := make(map[string][]byte, len(portalRoutes)+1)
 	if basePortalErr == nil {
+		if script, err := fs.ReadFile(static, "app.js"); err == nil {
+			digest := sha256.Sum256(script)
+			basePortalHTML = portalScriptSource.ReplaceAll(basePortalHTML, []byte(fmt.Sprintf(`"/app.js?v=%x"`, digest[:12])))
+		}
 		portalPages["/"] = renderPortalViewHTML(basePortalHTML, "/calendar", "calendar-view")
 		for path, viewID := range portalRoutes {
 			portalPages[path] = renderPortalViewHTML(basePortalHTML, path, viewID)

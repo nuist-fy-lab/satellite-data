@@ -8,7 +8,8 @@ const datasetName = id => {
   return id.replace(/^era5:reanalysis-/,'').replaceAll('-',' ');
 };
 const areaName = area => area?.length===4 ? `N ${area[0]} / W ${area[1]} / S ${area[2]} / E ${area[3]}` : '区域未记录';
-let inventory = {files:[]}, bound = false;
+let inventory = {files:[],unclassified:[]}, bound = false, loadJSON;
+let detailRevision = 0;
 
 export function interval(file) {
   const start = Date.parse(file.start),end = Date.parse(file.end);
@@ -43,23 +44,22 @@ function select(id,values,label,format=value=>value) {
 
 function fileLevels(file) {return file.levels?.length?file.levels.map(level => file.level_type === 'model' ? '模式层 '+level : level):[file.dataset.includes('pressure-levels')?'层未记录':'不适用'];}
 
-function filteredFiles() {
-  return inventory.files.filter(file=>{
-    const dataset=$('#era5-inventory-dataset').value,variable=$('#era5-inventory-variable').value;
-    const level=$('#era5-inventory-level').value,area=$('#era5-inventory-area').value;
-    return (!dataset || dataset===file.dataset) && (!variable || (file.variables?.length?file.variables:['变量未记录']).includes(variable)) &&
-      (!level || fileLevels(file).includes(level)) && (!area || areaName(file.area)===area);
-  });
+function inventoryFilter() {
+  const dataset=$('#era5-inventory-dataset').value,variable=$('#era5-inventory-variable').value;
+  const level=$('#era5-inventory-level').value,area=$('#era5-inventory-area').value;
+  return file=> (!dataset || dataset===file.dataset) && (!variable || (file.variables?.length?file.variables:['变量未记录']).includes(variable)) &&
+    (!level || fileLevels(file).includes(level)) && (!area || areaName(file.area)===area);
 }
 
 function refreshFilters(changed='dataset') {
   if(changed==='dataset') {
-    const subset=inventory.files.filter(file=>!$('#era5-inventory-dataset').value || file.dataset===$('#era5-inventory-dataset').value);
+    const dataset=$('#era5-inventory-dataset').value;
+    const subset=[...inventory.files,...inventory.unclassified].filter(file=>!dataset || file.dataset===dataset);
     select('variable',unique(subset.flatMap(file=>file.variables?.length?file.variables:['变量未记录'])),'全部变量');
     select('level',unique(subset.flatMap(fileLevels)),'全部层');
     select('area',unique(subset.map(file=>areaName(file.area))),'全部区域');
   }
-  const files=filteredFiles(),years=new Set();
+  const files=inventory.files.filter(inventoryFilter()),years=new Set();
   for(const file of files) {
     const bounds=interval(file);
     if(!bounds)continue;
@@ -74,17 +74,22 @@ function refreshFilters(changed='dataset') {
 }
 
 function render() {
-  const files=filteredFiles(),summary=inventorySummary(files),year=Number($('#era5-inventory-year').value);
+  detailRevision++;
+  const matches=inventoryFilter(),files=inventory.files.filter(matches),groups=inventory.unclassified.filter(matches);
+  const summary=inventorySummary(files),year=Number($('#era5-inventory-year').value);
+  const groupsByDataset=new Map(groups.map(group=>[group.dataset,group]));
+  for(const group of groups){summary.files+=group.files;summary.bytes+=group.bytes;summary.unknownDates+=group.files;}
   const metrics=[['数据集',summary.datasets],['本地文件',summary.files],['已核验',summary.verified],['容量',bytes(summary.bytes)]];
   $('#era5-inventory-summary').innerHTML=metrics.map(([name,value])=>`<div><span>${name}</span><strong>${escape(value)}</strong></div>`).join('');
-  $('#era5-inventory-empty').classList.toggle('hidden',files.length>0);
+  $('#era5-inventory-empty').classList.toggle('hidden',summary.files>0);
   $('#era5-inventory-calendars').replaceChildren();
   const unknown=files.filter(file=>!interval(file));
-  for(const dataset of unique(files.map(file=>file.dataset))) {
+  for(const dataset of unique([...files.map(file=>file.dataset),...groupsByDataset.keys()])) {
     const own=files.filter(file=>file.dataset===dataset),article=document.createElement('article');
+    const group=groupsByDataset.get(dataset),count=own.length+(group?.files || 0);
     article.className='inventory-dataset';
     const names=unique(own.flatMap(file=>file.variables || []));
-    article.innerHTML=`<header><strong>${escape(datasetName(dataset))}</strong><span>${own.length} 文件 · ${bytes(own.reduce((sum,file)=>sum+file.bytes,0))}</span></header><div class="inventory-variables">${names.map(name=>`<span title="${escape(name)}">${escape(name.replaceAll('_',' '))}</span>`).join('')}</div>`;
+    article.innerHTML=`<header><strong>${escape(datasetName(dataset))}</strong><span>${count} 文件 · ${bytes(own.reduce((sum,file)=>sum+file.bytes,group?.bytes || 0))}</span></header><div class="inventory-variables">${names.map(name=>`<span title="${escape(name)}">${escape(name.replaceAll('_',' '))}</span>`).join('')}</div>`;
     const months=document.createElement('div');months.className='inventory-months';
     for(let month=0;year && own.some(interval) && month<12;month++) {
       const matched=own.filter(file=>intersectsMonth(file,year,month));
@@ -98,7 +103,8 @@ function render() {
     }
     article.append(months);
     const unresolved=own.filter(file=>!interval(file));
-    if(unresolved.length){const button=document.createElement('button');button.type='button';button.className='inventory-unresolved';button.textContent=`${unresolved.length} 文件 · 覆盖日期未记录`;button.addEventListener('click',()=>showDetails(unresolved,datasetName(dataset)));article.append(button);}
+    const unresolvedCount=unresolved.length+(group?.files || 0);
+    if(unresolvedCount){const button=document.createElement('button');button.type='button';button.className='inventory-unresolved';button.textContent=`${unresolvedCount} 文件 · 覆盖日期未记录`;button.addEventListener('click',()=>showDetails(unresolved,datasetName(dataset),null,group));article.append(button);}
     $('#era5-inventory-calendars').append(article);
   }
   const note=[];
@@ -110,7 +116,8 @@ function render() {
   if(!year && unknown.length)showDetails(unknown,'已有文件');
 }
 
-function showDetails(files,title,month) {
+function showDetails(files,title,month,group) {
+  const revision=++detailRevision;
   const node=$('#era5-inventory-detail');node.classList.remove('hidden');
   let calendar='';
   if(month){
@@ -119,28 +126,43 @@ function showDetails(files,title,month) {
   }
   const pageSize=50;
   let shown=Math.min(pageSize,files.length);
+  const total=files.length+(group?.files || 0);
   const renderRows=slice=>slice.map(file=>{
     const badge=file.verified?'<span class="badge">已核验</span>':file.state==='error'?'<span class="badge">文件异常</span>':'<span class="badge">待核验</span>';
     return `<tr><td>${badge}</td><td>${file.start?escape(file.start.slice(0,10)+' ≤ t < '+file.end.slice(0,10)):'缺少日期溯源'}</td><td>${escape((file.variables?.length?file.variables:['缺少变量溯源']).join(', '))}</td><td>${escape(fileLevels(file).join(', '))}</td><td>${escape(areaName(file.area))}</td><td>${escape(file.times?.length?file.times.join(', '):'时次未记录')}</td><td>${escape(file.name)}<small>${bytes(file.bytes)}</small></td></tr>`;
   }).join('');
-  node.innerHTML=`<h2>${escape(title)}</h2>${calendar}<div class="inventory-table-wrap"><table><thead><tr><th>核验</th><th>日期 UTC</th><th>变量</th><th>层</th><th>区域</th><th>时次 UTC</th><th>文件 / 容量</th></tr></thead><tbody id="era5-inventory-tbody">${renderRows(files.slice(0,shown))}</tbody></table></div><div class="download-pagination${files.length>shown?'':' hidden'}" id="era5-inventory-more-wrap"><span id="era5-inventory-more-summary">已显示 ${shown} / ${files.length} 文件</span><button type="button" id="era5-inventory-more">加载更多</button></div>`;
+  node.innerHTML=`<h2>${escape(title)}</h2>${calendar}<div class="inventory-table-wrap"><table><thead><tr><th>核验</th><th>日期 UTC</th><th>变量</th><th>层</th><th>区域</th><th>时次 UTC</th><th>文件 / 容量</th></tr></thead><tbody id="era5-inventory-tbody">${renderRows(files.slice(0,shown))}</tbody></table></div><div class="download-pagination${total>shown?'':' hidden'}" id="era5-inventory-more-wrap"><span role="status" id="era5-inventory-more-summary">已显示 ${shown} / ${total} 文件</span><button type="button" id="era5-inventory-more">加载更多</button></div>`;
   const moreBtn=$('#era5-inventory-more');
   if(moreBtn){
-    moreBtn.addEventListener('click',()=>{
-      const nextEnd=Math.min(files.length,shown+pageSize);
-      const tbody=$('#era5-inventory-tbody');
-      if(tbody)tbody.insertAdjacentHTML('beforeend',renderRows(files.slice(shown,nextEnd)));
-      shown=nextEnd;
+    const loadPage=async()=>{
+      moreBtn.disabled=true;
       const summary=$('#era5-inventory-more-summary');
-      if(summary)summary.textContent=`已显示 ${shown} / ${files.length} 文件`;
-      if(shown>=files.length)$('#era5-inventory-more-wrap')?.classList.add('hidden');
-    });
+      try {
+        let rows=files.slice(shown,shown+pageSize);
+        if(group && shown>=files.length){
+          const params=new URLSearchParams({unclassified:group.dataset,revision:group.revision,offset:shown-files.length});
+          summary.textContent='读取文件明细…';
+          const page=await loadJSON('/api/v1/reanalysis/inventory?'+params);
+          rows=page.files.map(file=>({...file,dataset:group.dataset}));
+        }
+        if(revision!==detailRevision)return;
+        $('#era5-inventory-tbody').insertAdjacentHTML('beforeend',renderRows(rows));
+        shown+=rows.length;
+        summary.textContent=`已显示 ${shown} / ${total} 文件`;
+        if(shown>=total)$('#era5-inventory-more-wrap').classList.add('hidden');
+      } catch(error) {
+        if(revision===detailRevision)summary.textContent=error.message;
+      } finally { moreBtn.disabled=false; }
+    };
+    moreBtn.addEventListener('click',loadPage);
+    if(group && shown===0)loadPage();
   }
 }
 
-export function initialize(payload) {
-  inventory={...payload,files:payload.files || []};
-  select('dataset',unique(inventory.files.map(file=>file.dataset)),'全部数据集',datasetName);
+export function initialize(payload, json) {
+  loadJSON=json;
+  inventory={...payload,files:payload.files || [],unclassified:payload.unclassified || []};
+  select('dataset',unique([...inventory.files,...inventory.unclassified].map(file=>file.dataset)),'全部数据集',datasetName);
   if(!bound) {
     for(const id of ['dataset','variable','level','area'])$('#era5-inventory-'+id).addEventListener('change',()=>refreshFilters(id));
     $('#era5-inventory-year').addEventListener('change',render);

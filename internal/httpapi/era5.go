@@ -15,7 +15,12 @@ func (s *Server) era5Inventory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reanalysisInventory(w http.ResponseWriter, r *http.Request) {
-	if s.inventory.write(w) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.inventory.write(w, r) {
+		return
+	}
+	if query := r.URL.Query(); query.Get("view") == "summary" || query.Get("unclassified") != "" {
+		writeError(w, http.StatusServiceUnavailable, errors.New("库存正在准备，请稍后刷新"))
 		return
 	}
 	s.serveReanalysisInventory(w, r, "")
