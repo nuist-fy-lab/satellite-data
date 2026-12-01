@@ -43,6 +43,7 @@ All providers use official cloud object stores, STAC/CMR catalogues, or authenti
 | **EarthCARE** | L1 / L2 orbits | ESA MAAP STAC + OIDC-protected HTTPS |
 | **CALIPSO** | CALIOP L1 / L2 | NASA CMR + Earthdata Login ASDC HTTPS |
 | **GPM** | Core Observatory DPR, GMI, combined products, and IMERG Early, Late and Final | NASA CMR + Earthdata Login GES DISC HTTPS |
+| **Copernicus Sentinel** | Sentinel-1C/D SAR, Sentinel-2 MSI, Sentinel-3 OLCI/SLSTR/SRAL and synergy, Sentinel-5P TROPOMI, Sentinel-6 Poseidon-4 and AMR-C | Copernicus Data Space OData + OAuth2 HTTPS |
 | **CloudSat** | 2B-GEOPROF / CPR | CIRA DPC THREDDS catalogue + authenticated HTTPServer |
 | **ERA5 / ERA5-Land** | Hourly & monthly single/pressure levels | Copernicus CDS STAC catalogue + asynchronous subset retrieval |
 | **CAMS EAC4** | Three-hourly atmospheric composition reanalysis on single, pressure and model levels | Copernicus ADS STAC catalogue and asynchronous subset retrieval |

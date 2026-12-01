@@ -6,6 +6,7 @@ const HIMAWARI = 'https://www.data.jma.go.jp/mscweb/en/general/history.html';
 const MTG = 'https://www.esa.int/Applications/Observing_the_Earth/Meteorological_missions/meteosat_third_generation';
 const GPM = 'https://science.nasa.gov/mission/gpm/';
 const IMERG = 'https://gpm.nasa.gov/data/imerg';
+const sentinelDocs = 'https://documentation.dataspace.copernicus.eu/Data/SentinelMissions/';
 export const missions = {
   Terra: {launch:'1999-12-18T18:57Z',url:'https://science.nasa.gov/earth/earth-observatory/terra-launches-499/',text:'NASA 地球观测系统晨间极轨平台，观测陆地、大气、海洋与辐射收支。'},
   Aqua: {launch:'2002-05-04T09:55Z',url:'https://aqua.nasa.gov/content/about-aqua',text:'NASA 地球观测系统午后极轨平台，侧重水循环、云、海洋和陆地。'},
@@ -23,6 +24,11 @@ export const missions = {
   EarthCARE: {launch:'2024-05-28T22:20Z',url:'https://www.esa.int/Newsroom/Press_Releases/EarthCARE_launched_to_study_role_of_clouds_and_aerosols_in_Earth_s_climate',text:'ESA / JAXA 云、气溶胶和辐射联合任务，协同使用激光雷达、云雷达、成像仪和辐射计。'},
   GPM: {launch:'2014-02-27',url:GPM,text:'NASA / JAXA 全球降水测量核心卫星，使用双频降水雷达和微波成像仪观测降水。'},
   IMERG: {url:IMERG,text:'融合 GPM 星座等多卫星资料的格点降水估计。Final Run 还使用地面雨量站分析。'},
+  'Sentinel-1': {url:sentinelDocs+'Sentinel1.html',text:'C 波段合成孔径雷达任务，覆盖 Sentinel-1C 和 Sentinel-1D 的雷达与海洋产品。'},
+  'Sentinel-2': {url:sentinelDocs+'Sentinel2.html',text:'多光谱成像任务，提供 10、20 和 60 m 的大气顶与地表反射率。'},
+  'Sentinel-3': {url:sentinelDocs+'Sentinel3.html',text:'陆海联合观测任务，涵盖海陆色、短波红外与热红外成像、雷达测高及协同反演。'},
+  'Sentinel-5P': {url:sentinelDocs+'Sentinel5P.html',text:'TROPOMI 大气成分观测任务，覆盖辐射光谱、痕量气体、云和气溶胶。'},
+  'Sentinel-6': {url:sentinelDocs+'Sentinel6.html',text:'海洋测高任务，利用 Poseidon-4 与微波辐射计获取沿轨观测。'},
   MTG: {url:MTG,text:'EUMETSAT / ESA 第三代静止气象任务，分成像型 MTG-I 和探测型 MTG-S。官方集合按 MTG 系列组织，不限定单颗载星。',launches:[['MTG-I1 / Meteosat-12','2022-12-13'],['MTG-S1','2025-07-01'],['MTG-I2','2026-08-27']]},
   Metop: {url:'https://www.eumetsat.int/metop',text:'EUMETSAT 极轨气象卫星系列。Metop 搭载 IASI 高光谱红外探测仪，提供大气温湿廓线、痕量气体及地表和云辐射观测。',launches:[['Metop-A','2006-10-19'],['Metop-B','2012-09-17'],['Metop-C','2018-11-07']]},
   'Metop-A': {launch:'2006-10-19',url:'https://www.eumetsat.int/metop'},
@@ -49,6 +55,15 @@ const instruments = {
   GMI: ['GPM 微波成像仪','被动微波亮温用于反演降水。',GPM],
   'DPR + GMI': ['联合反演','联合雷达回波和微波亮温估计降水。','https://gpm.nasa.gov/data/directory'],
   IMERG: ['多卫星融合降水','提供半小时、日和月尺度的格点降水估计。',IMERG],
+  'C-SAR': ['C 波段合成孔径雷达','主动微波观测可用于陆地、海冰和海面状态研究。',sentinelDocs+'Sentinel1.html'],
+  'Sentinel-2 MSI': ['多光谱成像仪','通过可见光、近红外和短波红外波段观测陆地和沿海。',sentinelDocs+'Sentinel2.html'],
+  OLCI: ['海陆色成像仪','观测可见光及近红外辐射，用于海洋水色和陆地生态产品。',sentinelDocs+'Sentinel3.html'],
+  SLSTR: ['海陆表面温度辐射计','结合可见光、短波红外和热红外双视角观测。',sentinelDocs+'Sentinel3.html'],
+  SRAL: ['合成孔径雷达高度计','沿轨测量水面、陆地和冰面的高度及回波。',sentinelDocs+'Sentinel3.html'],
+  'OLCI + SLSTR': ['协同产品','使用 OLCI 与 SLSTR 观测反演地表反射率和气溶胶。',sentinelDocs+'Sentinel3.html'],
+  TROPOMI: ['对流层监测仪','测量紫外、可见光、近红外和短波红外光谱，用于大气成分反演。',sentinelDocs+'Sentinel5P.html'],
+  'Poseidon-4': ['雷达高度计','沿轨观测海面高度、波高及相关地球物理量。',sentinelDocs+'Sentinel6.html'],
+  'AMR-C': ['微波辐射计','微波亮温观测用于估计大气水汽和测高湿延迟。',sentinelDocs+'Sentinel6.html'],
   ATLID: ['大气激光雷达','高光谱分辨率激光雷达，区分分子、云和气溶胶散射。','https://visuals.earth.esa.int/satellites/earthcare'],
   MSI: ['多光谱成像仪','提供云和气溶胶的水平分布，为主动仪器的窄条带剖面补充背景。','https://visuals.earth.esa.int/satellites/earthcare'],
   BBR: ['宽波段辐射计','测量地球向外的短波与长波辐射，与云和气溶胶剖面配合。','https://visuals.earth.esa.int/satellites/earthcare'],
@@ -61,7 +76,7 @@ const instruments = {
   Auxiliary: ['辅助数据','校准、几何定位或反演所需的辅助信息，不是影像观测产品。','https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/'],
   Orbit: ['轨道资料','轨道预测、重建与几何定位所需的数据，不是影像观测产品。','https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/'],
 };
-const familyNames = {goes:'GOES',himawari:'Himawari',modis:'MODIS',viirs:'VIIRS',gpm:'GPM',cloudsat:'CloudSat',calipso:'CALIPSO',iasi:'IASI / Metop','iasi-ng':'IASI-NG / Metop-SG',earthcare:'EarthCARE',mtg:'MTG'};
+const familyNames = {goes:'GOES',himawari:'Himawari',modis:'MODIS',viirs:'VIIRS',gpm:'GPM',sentinel:'Copernicus Sentinel',cloudsat:'CloudSat',calipso:'CALIPSO',iasi:'IASI / Metop','iasi-ng':'IASI-NG / Metop-SG',earthcare:'EarthCARE',mtg:'MTG'};
 export const family = id => id.replace(/^goes\d+$/,'goes').replace(/^himawari\d+$/,'himawari');
 export const dateText = value => !value ? '' : /^\d{4}-\d{2}-\d{2}$/.test(value) ? value+' · 日期精度' : value.replace('T',' ').replace(/Z$/,' UTC');
 export function safeURL(value) {
@@ -190,7 +205,8 @@ function render() {
   for(const kind of unique(items.map(item=>item.instrument || '产品组'))) {
     if(selected.instrument && selected.instrument!==kind)continue;
     const own=items.filter(item=>(item.instrument || '产品组')===kind);
-    const [title,text,url]=instruments[kind] || [kind,'官方集合使用的仪器或产品分类。',missions[selected.satellite]?.url];
+    const instrumentKey=selected.satellite==='Sentinel-2' && kind==='MSI' ? 'Sentinel-2 MSI' : kind;
+    const [title,text,url]=instruments[instrumentKey] || [kind,'官方集合使用的仪器或产品分类。',missions[selected.satellite]?.url];
     const section=document.createElement('section');section.className='catalog-products';
       const physical=['MODIS','VIIRS','ABI','AHI','GLM','EXIS','SEISS','SUVI','MAG','CPR','CALIOP','IIR','WFC','ATLID','MSI','BBR','DPR','GMI'];
     const launch=physical.includes(kind)?missions[selected.satellite]?.launch:null;

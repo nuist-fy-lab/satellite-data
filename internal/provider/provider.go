@@ -147,6 +147,8 @@ func catalogSource(sourceID string) string {
 		return "NASA Common Metadata Repository (CMR)"
 	case "earthcare":
 		return "ESA MAAP OpenSearch/STAC catalogue"
+	case "sentinel":
+		return "Copernicus Data Space OData catalogue"
 	case "cloudsat":
 		return "CloudSat DPC THREDDS catalogue"
 	case "era5":

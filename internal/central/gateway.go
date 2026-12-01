@@ -128,6 +128,10 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "asset URL is not allowed for provider", http.StatusBadRequest)
 		return
 	}
+	if request.SourceID == "sentinel" && !sourceaccess.IsCDSEProductURL(u) {
+		http.Error(w, "invalid Copernicus Data Space product download URL", http.StatusBadRequest)
+		return
+	}
 	var binding *Binding
 	var jobID string
 	if copernicus.SupportsSource(request.SourceID) {
@@ -218,6 +222,10 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	}
 	if route.authorizer != nil && jobID == "" {
 		if err := route.authorizer.Authorize(r.Context(), upstream); err != nil {
+			if request.SourceID == "sentinel" && !IsCredentialError(err) {
+				http.Error(w, "Copernicus Data Space authentication is temporarily unavailable", http.StatusBadGateway)
+				return
+			}
 			if recordAuthFailure {
 				s.Store.markResult(context.WithoutCancel(r.Context()), route, false)
 			}
@@ -231,6 +239,13 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		}
 		if next.URL.Scheme != "https" || next.URL.User != nil || (next.URL.Port() != "" && next.URL.Port() != "443") {
 			return errors.New("unsafe asset redirect")
+		}
+		if request.SourceID == "sentinel" {
+			if !sourceaccess.IsCDSEProductURL(next.URL) || next.URL.Path != u.Path {
+				return errors.New("Copernicus Data Space asset redirect is not allowed")
+			}
+			next.Header.Del("Cookie")
+			return route.authorizer.Authorize(next.Context(), next)
 		}
 		host := next.URL.Hostname()
 		if jobID != "" && !copernicus.IsObjectStoreURL(next.URL) {

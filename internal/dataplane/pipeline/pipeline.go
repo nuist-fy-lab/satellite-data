@@ -407,6 +407,9 @@ func (r *Runtime) ValidateTask(spec model.TaskSpec) error {
 	if !allowedHost(spec.SourceID, parsed.Hostname()) {
 		return fmt.Errorf("asset host %q is not allowed for provider %q", parsed.Hostname(), spec.SourceID)
 	}
+	if spec.SourceID == "sentinel" && !sourceaccess.IsCDSEProductURL(parsed) {
+		return errors.New("invalid Copernicus Data Space product download URL")
+	}
 	if strings.TrimSpace(spec.Name) == "" || strings.TrimSpace(spec.CollectionID) == "" || strings.TrimSpace(spec.GranuleID) == "" {
 		return errors.New("name, collection_id and granule_id are required")
 	}

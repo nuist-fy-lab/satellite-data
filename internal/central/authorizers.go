@@ -42,6 +42,8 @@ func Build(kind string, secret Secret, client *http.Client) (Authorizer, error) 
 		return &basic{username: strings.TrimSpace(secret.Username), password: secret.Password}, nil
 	case "eumetsat":
 		return &eumetsatToken{client: client, key: strings.TrimSpace(secret.ConsumerKey), secret: secret.ConsumerSecret}, nil
+	case "cdse":
+		return newCDSEToken(client, secret), nil
 	default:
 		return nil, errors.New("unsupported credential kind")
 	}

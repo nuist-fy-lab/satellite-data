@@ -68,6 +68,20 @@ profiles. The Earthdata Login account must
 [authorize the GES DISC archive application](https://urs.earthdata.nasa.gov/documentation/for_users/how_to_preauth_app)
 before downloading. Saved tokens stay in the central Vault.
 
+## Copernicus Sentinel access through CDSE
+
+The Sentinel source uses the public [Copernicus Data Space OData catalogue](https://documentation.dataspace.copernicus.eu/APIs/OData.html)
+for standard products from Sentinel-1C/D, Sentinel-2A/B/C, Sentinel-3A/B,
+Sentinel-5P and Sentinel-6A/B. The product calendar uses OData sensing start
+and end times, and product packages retain their official names. SAFE, SEN3
+and SEN6 packages are archived as ZIP files. TROPOMI files remain NetCDF.
+
+In **数据访问 → 访问配置**, bind a **Copernicus Data Space 账号** credential to
+**Copernicus Sentinel**. Use a CDSE account that permits the documented
+non-interactive username/password token exchange. The central Vault stores
+the credential and refreshes the download tokens. The Sentinel download
+worker defaults to two concurrent transfers across all egress routes.
+
 ## RN SOCKS5 for MODIS
 
 The centre can create the disabled `RN-SOCKS5-MODIS` preset with

@@ -43,6 +43,7 @@ satellite-data-downloader ──► 经校验的正式科研归档
 | **EarthCARE** | L1 / L2 轨道产品 | ESA MAAP STAC + OIDC 认证 HTTPS |
 | **CALIPSO** | CALIOP L1 / L2 | NASA CMR + Earthdata Login ASDC HTTPS |
 | **GPM** | 核心卫星 DPR、GMI 和联合反演产品，IMERG Early、Late、Final 降水 | NASA CMR 目录 + Earthdata Login 认证的 GES DISC HTTPS |
+| **Copernicus Sentinel** | Sentinel-1C/D SAR、Sentinel-2 MSI、Sentinel-3 OLCI／SLSTR／SRAL 与协同产品、Sentinel-5P TROPOMI、Sentinel-6 测高与微波辐射计 | Copernicus Data Space OData 目录 + OAuth2 认证 HTTPS |
 | **CloudSat** | 2B-GEOPROF / CPR | CIRA DPC THREDDS 目录 + 认证 HTTPServer |
 | **ERA5 / ERA5-Land** | 逐时 / 月平均单层与等压面 | Copernicus CDS STAC 目录 + 异步子集定制提取 |
 | **CAMS EAC4** | 全球大气成分再分析，三小时时次，含单层、气压层与模式层 | Copernicus ADS STAC 目录与异步子集提取 |

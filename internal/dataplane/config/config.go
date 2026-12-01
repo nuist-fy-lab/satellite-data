@@ -64,6 +64,7 @@ func Load() Config {
 		provider("earthcare", true, 2, 2, 1, 10*time.Minute),
 		provider("calipso", true, 3, 3, 2, 10*time.Minute),
 		provider("gpm", true, 2, 2, 2, 30*time.Minute),
+		provider("sentinel", true, 2, 2, 1, time.Hour),
 		provider("cloudsat", true, 2, 2, 2, 10*time.Minute),
 		provider("era5", true, 2, 2, 2, 10*time.Minute),
 		provider("cams", true, 2, 2, 2, 10*time.Minute),
@@ -91,6 +92,10 @@ func Load() Config {
 		cfg.EgressUniqueIPs = pool.UniquePublicIPs()
 		for idx := range cfg.Providers {
 			p := &cfg.Providers[idx]
+			// CDSE limits parallel downloads by account across IPs.
+			if p.SourceID == "sentinel" {
+				continue
+			}
 			// Existing source-specific values are per-IP budgets. Do not inflate
 			// the verification pool or retry/scheduler rates.
 			perIP := min(p.TransferConcurrency, pool.Limit(p.SourceID))

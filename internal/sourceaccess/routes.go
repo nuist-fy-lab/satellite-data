@@ -1,7 +1,11 @@
 // Package sourceaccess describes download routes and their credential contracts.
 package sourceaccess
 
-import "slices"
+import (
+	"net/url"
+	"regexp"
+	"slices"
+)
 
 const (
 	LAADSArchiveHost = "ladsweb.modaps.eosdis.nasa.gov"
@@ -9,7 +13,30 @@ const (
 	GESDISCDataHost  = "data.gesdisc.earthdata.nasa.gov"
 	CDSHost          = "cds.climate.copernicus.eu"
 	ADSHost          = "ads.atmosphere.copernicus.eu"
+	CDSEDownloadHost = "download.dataspace.copernicus.eu"
+	CDSEZipperHost   = "zipper.dataspace.copernicus.eu"
 )
+
+const cdseUUIDPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
+
+var (
+	cdseProductID   = regexp.MustCompile(`^` + cdseUUIDPattern + `$`)
+	cdseProductPath = regexp.MustCompile(`^/odata/v1/Products\(` + cdseUUIDPattern + `\)/\$value$`)
+)
+
+func CDSEProductURL(id string) string {
+	if !cdseProductID.MatchString(id) {
+		return ""
+	}
+	return "https://" + CDSEDownloadHost + "/odata/v1/Products(" + id + ")/$value"
+}
+
+func IsCDSEProductURL(u *url.URL) bool {
+	host := u.Hostname()
+	return u.Scheme == "https" && u.User == nil && (u.Port() == "" || u.Port() == "443") &&
+		(host == CDSEDownloadHost || host == CDSEZipperHost) && cdseProductPath.MatchString(u.Path) &&
+		u.RawQuery == "" && u.Fragment == ""
+}
 
 type Endpoint struct {
 	Name           string `json:"name"`
@@ -42,6 +69,7 @@ var routes = []Route{
 	singleRoute("earthcare", "EarthCARE", "ESA MAAP · STAC", "ESA MAAP", "catalog.maap.eo.esa.int", "earthcare"),
 	singleRoute("calipso", "CALIPSO", "NASA CMR · ASDC", "NASA ASDC", "data.asdc.earthdata.nasa.gov", "earthdata"),
 	singleRoute("gpm", "GPM", "NASA CMR · GES DISC", "NASA GES DISC", GESDISCDataHost, "earthdata"),
+	singleRoute("sentinel", "Copernicus Sentinel", "Copernicus Data Space · OData", "Copernicus Data Space", CDSEDownloadHost, "cdse"),
 	singleRoute("cloudsat", "CloudSat", "CloudSat DPC · THREDDS", "CloudSat DPC · HTTPServer", "dpc-thredds.cira.colostate.edu", "cloudsat"),
 	singleRoute("era5", "ERA5 / ERA5-Land", "Copernicus CDS · STAC", "Copernicus CDS · 按需生成", CDSHost, "cds"),
 	singleRoute("cams", "CAMS EAC4", "Copernicus ADS · STAC", "Copernicus ADS · 按需生成", ADSHost, "ads"),

@@ -14,6 +14,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/gpm"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/himawari"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/laads"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/sentinel"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/viirs"
 )
 
@@ -23,7 +24,7 @@ func NewRegistry() (*provider.Registry, error) {
 
 func NewRegistryWithCloudSatMetadata(reader cloudsat.MetadataReader) (*provider.Registry, error) {
 	objects := objectstore.NewClient(nil)
-	providers := make([]provider.Provider, 0, 17)
+	providers := make([]provider.Provider, 0, 18)
 	for _, satellite := range []int{16, 17, 18, 19} {
 		p, err := goes.New(satellite, objects)
 		if err != nil {
@@ -46,6 +47,7 @@ func NewRegistryWithCloudSatMetadata(reader cloudsat.MetadataReader) (*provider.
 	providers = append(providers, earthcare.New(nil))
 	providers = append(providers, calipso.New(nil))
 	providers = append(providers, gpm.New(nil))
+	providers = append(providers, sentinel.New(nil))
 	providers = append(providers, cloudsat.NewWithMetadata(nil, reader))
 	providers = append(providers, copernicus.New(copernicus.ERA5, nil), copernicus.New(copernicus.CAMS, nil))
 	return provider.NewRegistry(providers...), nil

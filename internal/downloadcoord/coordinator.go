@@ -62,7 +62,7 @@ func ProviderForSource(sourceID string) (string, bool) {
 	switch sourceID {
 	case "goes16", "goes17", "goes18", "goes19":
 		return "goes", true
-	case "modis", "viirs", "mtg", "iasi", "iasi-ng", "earthcare", "calipso", "cloudsat", "gpm", "era5", "cams":
+	case "modis", "viirs", "mtg", "iasi", "iasi-ng", "earthcare", "calipso", "cloudsat", "gpm", "sentinel", "era5", "cams":
 		return sourceID, true
 	case "himawari8", "himawari9":
 		return sourceID, true

@@ -36,7 +36,7 @@ func ValidateSecret(kind string, secret Secret) error {
 		if strings.TrimSpace(secret.ConsumerKey) == "" || secret.ConsumerSecret == "" {
 			return errors.New("Consumer Key and Consumer Secret are required")
 		}
-	case "cloudsat":
+	case "cloudsat", "cdse":
 		if strings.TrimSpace(secret.Username) == "" || secret.Password == "" {
 			return errors.New("username and password are required")
 		}

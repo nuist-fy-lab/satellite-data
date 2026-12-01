@@ -438,6 +438,7 @@ const sourceFamilyLabels = Object.freeze({
   modis: 'MODIS',
   viirs: 'VIIRS',
   gpm: 'GPM',
+  sentinel: 'Copernicus Sentinel',
   earthcare: 'EarthCARE',
   cloudsat: 'CloudSat',
   calipso: 'CALIPSO',
@@ -1038,7 +1039,7 @@ async function loadEncyclopedia() {
   const ticket = ++state.encyclopedia.loading;
   $('#catalog-status').textContent = '读取目录…';
   try {
-    const modulePromise = state.encyclopedia.module || (state.encyclopedia.module = import('/catalog.js?v=45'));
+    const modulePromise = state.encyclopedia.module || (state.encyclopedia.module = import('/catalog.js?v=46'));
     const [products, module] = await Promise.all([
       streamNDJSON('/api/products?stream=1'),
       modulePromise,
@@ -4763,6 +4764,7 @@ const credentialTypes = {
   earthdata: {name: 'Earthdata Token', url: 'https://urs.earthdata.nasa.gov/', fields: [['token', 'User Token']]},
   earthcare: {name: 'ESA MAAP Token', url: 'https://portal.maap.eo.esa.int/ini/services/auth/token/90dToken.php', fields: [['token', '长期 Token']]},
   eumetsat: {name: 'EUMETSAT API 凭据', url: 'https://api.eumetsat.int/api-key/', fields: [['consumer_key', 'Consumer Key'], ['consumer_secret', 'Consumer Secret']]},
+  cdse: {name: 'Copernicus Data Space 账号', url: 'https://documentation.dataspace.copernicus.eu/Registration.html', fields: [['username', '账号'], ['password', '密码']]},
   cloudsat: {name: 'CloudSat THREDDS 账号', url: 'https://www.cloudsat.cira.colostate.edu/order/THREDDS-OpeNDAP-access', fields: [['username', '用户名'], ['password', 'THREDDS 密码']]},
   ads: {name: 'ADS Token', url: 'https://ads.atmosphere.copernicus.eu/profile', fields: [['token', '个人访问 Token']]},
   cds: {name: 'CDS Token', url: 'https://cds.climate.copernicus.eu/profile', fields: [['token', '个人访问 Token']]},
