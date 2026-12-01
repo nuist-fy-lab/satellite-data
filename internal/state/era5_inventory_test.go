@@ -35,8 +35,17 @@ func TestERA5InventoryRequiresLocalFileAndCurrentVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := []LocalFile{{SourceID: "era5", Path: "/era5/data.nc", Filename: "data.nc", Size: 100, MtimeNS: 5, State: "ok"}, {SourceID: "era5", Path: "/era5/legacy.nc", Filename: "legacy.nc", Size: 50, MtimeNS: 6, State: "ok"}, {SourceID: "goes18", Path: "/goes/file.nc", Filename: "file.nc", Size: 70, MtimeNS: 7, State: "ok"}}
+	files = append(files, LocalFile{SourceID: "cams", Path: "/cams/legacy.nc", Filename: "legacy.nc", Size: 25, MtimeNS: 8, State: "ok"})
 	if _, err := s.ReplaceLocalFiles(ctx, files, "first"); err != nil {
 		t.Fatal(err)
+	}
+	all, err := s.OnDemandInventory(ctx, "")
+	if err != nil || len(all.Files) != 3 || all.Bytes != 175 || all.Unverified != 2 {
+		t.Fatalf("wrong mixed reanalysis stock: %+v %v", all, err)
+	}
+	cams, err := s.OnDemandInventory(ctx, "cams")
+	if err != nil || len(cams.Files) != 1 || cams.Files[0].Dataset != "cams:unclassified" || cams.Bytes != 25 {
+		t.Fatalf("wrong CAMS stock: %+v %v", cams, err)
 	}
 	inventory, err := s.ERA5Inventory(ctx)
 	if err != nil {
@@ -131,5 +140,38 @@ func TestERA5InventoryRecoversOnlyMatchingLegacyJobSlice(t *testing.T) {
 	}
 	if inventory.Files[0].Start != "" || inventory.Files[0].End != "" {
 		t.Fatal("different job part used as file coverage")
+	}
+}
+
+func TestOnDemandInventoryBackfillsPreviousScan(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	files := []LocalFile{{SourceID: "era5", Path: "/era5/legacy.nc", Filename: "legacy.nc", Size: 50, MtimeNS: 6, State: "ok"}}
+	if _, err := s.ReplaceLocalFiles(ctx, files, "old-version"); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `DELETE FROM local_reanalysis_files; DELETE FROM local_reanalysis_scan`); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.ReplaceLocalFiles(ctx, files, "old-version"); err != nil {
+		t.Fatal(err)
+	}
+	inventory, err := s.OnDemandInventory(ctx, "")
+	if err != nil || len(inventory.Files) != 1 || inventory.Bytes != 50 || inventory.Unverified != 1 || inventory.ScannedAt == "" {
+		t.Fatalf("previous archive scan was not backfilled: %+v %v", inventory, err)
 	}
 }
