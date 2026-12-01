@@ -178,7 +178,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              *addr,
-		Handler:           httpapi.NewWithAuth(registry, store, downloaderClient, authStore, runtimeConfig.SessionTTL, centralService),
+		Handler:           httpapi.NewWithRuntime(ctx, registry, store, downloaderClient, authStore, runtimeConfig.SessionTTL, centralService),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,
