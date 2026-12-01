@@ -93,7 +93,7 @@ class InstallTests(unittest.TestCase):
                 patch.object(installer, "process_executables", return_value={name: self.previous / name}), \
                 patch.object(installer, "check_health") as health:
             installer.restart(ctl, self.runtime, self.previous, name)
-        self.assertGreater(run.call_args.kwargs["timeout"], 30)
+        self.assertGreater(run.call_args[1]["timeout"], 30)
         health.assert_called_once_with(self.runtime, name)
 
 
