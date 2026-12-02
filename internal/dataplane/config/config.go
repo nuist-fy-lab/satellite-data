@@ -52,22 +52,22 @@ func Load() Config {
 	state := filepath.Join(home, ".local", "state", "satellite-data-downloader")
 	runtime := runtimeRoot(home)
 	providers := []Provider{
-		provider("goes", true, 4, 8, 2, 3*time.Minute),
-		provider("himawari8", true, 1, 1, 1, 3*time.Minute),
-		provider("himawari9", true, 1, 1, 1, 3*time.Minute),
+		provider("goes", true, 4, 8, 3*time.Minute),
+		provider("himawari8", true, 1, 1, 3*time.Minute),
+		provider("himawari9", true, 1, 1, 3*time.Minute),
 		// Begin with 4 and let AIMD expand to 8 when LAADS stays healthy.
-		provider("modis", true, 4, 8, 2, 5*time.Minute),
-		provider("viirs", true, 4, 4, 2, 5*time.Minute),
-		provider("mtg", true, 2, 2, 1, 10*time.Minute),
-		provider("iasi", true, 2, 2, 1, 10*time.Minute),
-		provider("iasi-ng", true, 2, 2, 1, 10*time.Minute),
-		provider("earthcare", true, 2, 2, 1, 10*time.Minute),
-		provider("calipso", true, 3, 3, 2, 10*time.Minute),
-		provider("gpm", true, 2, 2, 2, 30*time.Minute),
-		provider("sentinel", true, 2, 2, 1, time.Hour),
-		provider("cloudsat", true, 2, 2, 2, 10*time.Minute),
-		provider("era5", true, 2, 2, 2, 10*time.Minute),
-		provider("cams", true, 2, 2, 2, 10*time.Minute),
+		provider("modis", true, 4, 8, 5*time.Minute),
+		provider("viirs", true, 4, 4, 5*time.Minute),
+		provider("mtg", true, 2, 2, 10*time.Minute),
+		provider("iasi", true, 2, 2, 10*time.Minute),
+		provider("iasi-ng", true, 2, 2, 10*time.Minute),
+		provider("earthcare", true, 2, 2, 10*time.Minute),
+		provider("calipso", true, 3, 3, 10*time.Minute),
+		provider("gpm", true, 2, 2, 30*time.Minute),
+		provider("sentinel", true, 2, 2, time.Hour),
+		provider("cloudsat", true, 2, 2, 10*time.Minute),
+		provider("era5", true, 2, 2, 10*time.Minute),
+		provider("cams", true, 2, 2, 10*time.Minute),
 	}
 	cfg := Config{
 		SocketPath:           expandHomeToken(env("SATDOWN_SOCKET", filepath.Join(runtime, "satellite-data-downloader", "downloader.sock")), home),
@@ -130,7 +130,7 @@ func runtimeRoot(home string) string {
 	return filepath.Join(home, ".local", "state")
 }
 
-func provider(source string, enabled bool, initialTransfers, maxTransfers, verifiers int, timeout time.Duration) Provider {
+func provider(source string, enabled bool, initialTransfers, maxTransfers int, timeout time.Duration) Provider {
 	access, _ := sourceaccess.ForRoute(source)
 	prefix := "SATDOWN_" + strings.ToUpper(strings.ReplaceAll(source, "-", "_"))
 	transferConcurrency := envInt(prefix+"_TRANSFER_CONCURRENCY", maxTransfers, 1, 128)
@@ -162,7 +162,7 @@ func provider(source string, enabled bool, initialTransfers, maxTransfers, verif
 		Enabled:                    envBool(prefix+"_ENABLED", enabled),
 		InitialTransferConcurrency: envInt(prefix+"_INITIAL_TRANSFER_CONCURRENCY", min(initialTransfers, transferConcurrency), 1, transferConcurrency),
 		TransferConcurrency:        transferConcurrency,
-		VerifyConcurrency:          envInt(prefix+"_VERIFY_CONCURRENCY", verifiers, 1, 32),
+		VerifyConcurrency:          envInt(prefix+"_VERIFY_CONCURRENCY", 10, 1, 32),
 		RequestTimeout:             envDuration(prefix+"_REQUEST_TIMEOUT", timeout),
 		LowThroughput: LowThroughputPolicy{
 			Profile:             profile,
