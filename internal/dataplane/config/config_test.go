@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -12,7 +13,7 @@ func TestGOESAdaptiveTransferDefaults(t *testing.T) {
 	cfg := Load()
 	for _, p := range cfg.Providers {
 		if p.SourceID == "goes" {
-			if p.InitialTransferConcurrency != 4 || p.TransferConcurrency != 8 || p.VerifyConcurrency != 2 {
+			if p.InitialTransferConcurrency != 4 || p.TransferConcurrency != 8 {
 				t.Fatalf("invalid GOES defaults: %+v", p)
 			}
 			if !p.LowThroughput.Enabled ||
@@ -36,7 +37,7 @@ func TestIASIUsesTheSharedEUMETSATCredentialRoute(t *testing.T) {
 		if p.SourceID != "iasi" {
 			continue
 		}
-		if !p.Enabled || p.AuthRef != "eumetsat" || p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 || p.VerifyConcurrency != 1 {
+		if !p.Enabled || p.AuthRef != "eumetsat" || p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 {
 			t.Fatalf("unexpected IASI worker configuration: %+v", p)
 		}
 		return
@@ -51,7 +52,7 @@ func TestIASINGUsesTheSharedEUMETSATCredentialRoute(t *testing.T) {
 		if p.SourceID != "iasi-ng" {
 			continue
 		}
-		if !p.Enabled || p.AuthRef != "eumetsat" || p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 || p.VerifyConcurrency != 1 {
+		if !p.Enabled || p.AuthRef != "eumetsat" || p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 {
 			t.Fatalf("unexpected IASI-NG worker configuration: %+v", p)
 		}
 		return
@@ -95,6 +96,28 @@ func TestInitialTransferConcurrencyNeverExceedsCeiling(t *testing.T) {
 		}
 	}
 	t.Fatal("GOES transfer worker missing")
+}
+
+func TestVerificationConcurrencyDefaultsToTenPerProvider(t *testing.T) {
+	for _, p := range Load().Providers {
+		key := "SATDOWN_" + strings.ToUpper(strings.ReplaceAll(p.SourceID, "-", "_")) + "_VERIFY_CONCURRENCY"
+		t.Setenv(key, "")
+	}
+	for _, p := range Load().Providers {
+		if p.VerifyConcurrency != 10 {
+			t.Errorf("%s verification concurrency = %d, want 10", p.SourceID, p.VerifyConcurrency)
+		}
+	}
+	t.Setenv("SATDOWN_IASI_NG_VERIFY_CONCURRENCY", "4")
+	for _, p := range Load().Providers {
+		want := 10
+		if p.SourceID == "iasi-ng" {
+			want = 4
+		}
+		if p.VerifyConcurrency != want {
+			t.Errorf("%s verification concurrency = %d, want %d", p.SourceID, p.VerifyConcurrency, want)
+		}
+	}
 }
 
 func TestMODISAdaptiveFourToEightAndComparedRecyclingPolicies(t *testing.T) {
@@ -148,7 +171,7 @@ func TestERA5WorkerUsesCentreIPC(t *testing.T) {
 	cfg := Load()
 	for _, p := range cfg.Providers {
 		if p.SourceID == "era5" {
-			if !p.Enabled || p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 || p.VerifyConcurrency != 2 || p.AuthRef != "cds" {
+			if !p.Enabled || p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 || p.AuthRef != "cds" {
 				t.Fatalf("invalid ERA5 defaults: %+v", p)
 			}
 			return
