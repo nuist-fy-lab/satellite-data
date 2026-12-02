@@ -81,6 +81,62 @@ func TestMissing404EvidencePersistsAndResets(t *testing.T) {
 	}
 }
 
+func TestRecoverPrioritizesInterruptedDownloadsOverNewTasks(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	enqueue := func(key string) int64 {
+		t.Helper()
+		task, _, err := s.Enqueue(ctx, model.TaskSpec{Key: key, SourceID: "viirs", Name: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task.ID
+	}
+	fresh := enqueue("fresh.nc")
+	legacy := enqueue("previous-restart.nc")
+	active := enqueue("downloading.nc")
+	staged := enqueue("promoting.nc")
+	future := time.Now().Add(time.Hour).UnixNano()
+	for _, setup := range []struct {
+		id    int64
+		state string
+		error string
+		path  string
+		size  int64
+	}{
+		{legacy, "queued", "recovered after downloader restart", "", 0},
+		{active, "downloading", "", "", 0},
+		{staged, "promoting", "", "/tmp/staged.nc", 123},
+	} {
+		if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET next_attempt_ns=?,attempts=2,
+			state=?,last_error=?,staging_path=?,observed_size=? WHERE id=?`,
+			future, setup.state, setup.error, setup.path, setup.size, setup.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := s.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []int64{legacy, active, fresh} {
+		task, ok, err := s.ClaimTransfer(ctx, "viirs")
+		if !ok || err != nil || task.ID != want || task.LastError != "" || !task.NextAttemptAt.IsZero() ||
+			(want != fresh && task.Attempts != 3) {
+			t.Fatalf("recovered claim=%+v ok=%t err=%v, want %d", task, ok, err, want)
+		}
+	}
+	task, ok, err := s.ClaimVerify(ctx, "viirs")
+	if !ok || err != nil || task.ID != staged || task.LastError != "" || task.StagingPath != "/tmp/staged.nc" || task.ObservedSize != 123 {
+		t.Fatalf("interrupted promotion lost its staged data: %+v %t %v", task, ok, err)
+	}
+}
+
 func TestAdoptVerifiedSharesExistingAcrossOrders(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "queue.db"))

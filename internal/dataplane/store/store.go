@@ -190,14 +190,16 @@ func (s *Store) Recover(ctx context.Context) error {
 	now := stamp(time.Now())
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
-		SET state='queued',started_at='',last_error='recovered after downloader restart',updated_at=?
-		WHERE state='downloading'`, now); err != nil {
+		SET state='retry_wait',started_at='',next_attempt_ns=0,last_error='',updated_at=?
+		WHERE state='downloading'
+		   OR (state='queued' AND last_error='recovered after downloader restart')`, now); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
-		SET state='verifying',last_error='recovered interrupted promotion',updated_at=?
-		WHERE state='promoting'`, now)
+		SET state='verifying',next_attempt_ns=0,last_error='',updated_at=?
+		WHERE state='promoting'
+		   OR (state='verifying' AND last_error='recovered interrupted promotion')`, now)
 	return err
 }
 
@@ -303,7 +305,7 @@ func (s *Store) ClaimTransfer(ctx context.Context, sourceID string) (model.Task,
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE tasks
-		SET state='downloading',attempts=attempts+1,started_at=?,last_error='',updated_at=?
+		SET state='downloading',attempts=attempts+1,started_at=?,next_attempt_ns=0,last_error='',updated_at=?
 		WHERE id=? AND state IN ('queued','retry_wait')`,
 		stamp(now), stamp(now), id)
 	if err != nil {
@@ -343,7 +345,7 @@ func (s *Store) ClaimVerify(ctx context.Context, sourceID string) (model.Task, b
 	}
 	now := stamp(time.Now())
 	result, err := tx.ExecContext(ctx, `
-		UPDATE tasks SET state='promoting',next_attempt_ns=0,updated_at=?
+		UPDATE tasks SET state='promoting',next_attempt_ns=0,last_error='',updated_at=?
 		WHERE id=? AND state IN ('verifying','verify_wait')`, now, id)
 	if err != nil {
 		return model.Task{}, false, err

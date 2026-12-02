@@ -310,7 +310,12 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		recordBytes = func(n int) { s.egress.RecordSourceBytes(request.SourceID, transferEgressID, n) }
 	}
 	_, copyErr := io.CopyBuffer(diagnostics.writer(w, recordBytes), response.Body, make([]byte, 128<<10))
-	if copyErr == nil && response.StatusCode/100 == 2 {
+	if copyErr != nil {
+		// A normal handler return would terminate a chunked response
+		// successfully even though the upstream body was truncated.
+		panic(http.ErrAbortHandler)
+	}
+	if response.StatusCode/100 == 2 {
 		s.Store.markResult(context.WithoutCancel(r.Context()), route, true)
 	}
 }

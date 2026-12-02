@@ -320,7 +320,10 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	requestCtx := ctx
 	var cancel context.CancelCauseFunc
 	var watchdog *idleWatchdog
-	if h.idleTimeout > 0 || h.lowThroughput.enabled() {
+	// Recycle at most once. A retry that is still progressing can finish;
+	// the idle watchdog remains responsible for genuinely stalled retries.
+	recycleSlowTransfer := task.Attempts <= 1 && h.lowThroughput.enabled()
+	if h.idleTimeout > 0 || recycleSlowTransfer {
 		requestCtx, cancel = context.WithCancelCause(ctx)
 		if h.idleTimeout > 0 {
 			watchdog = newIdleWatchdog(h.idleTimeout, cancel)
@@ -476,7 +479,11 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	if err != nil {
 		return DownloadResult{}, err
 	}
-	throughputWatchdog := newThroughputWatchdog(h.lowThroughput, cancel)
+	var throughputWatchdog *throughputWatchdog
+	if recycleSlowTransfer && remoteSize > 0 && strongETag(identity.ETag) &&
+		(appendMode || strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Ranges")), "bytes")) {
+		throughputWatchdog = newThroughputWatchdog(h.lowThroughput, cancel)
+	}
 	defer throughputWatchdog.Stop()
 	destination, err := spoolbudget.Wrap(requestCtx, handle)
 	if err != nil {

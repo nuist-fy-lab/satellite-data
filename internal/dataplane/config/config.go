@@ -101,6 +101,12 @@ func Load() Config {
 			perIP := min(p.TransferConcurrency, pool.Limit(p.SourceID))
 			p.TransferConcurrency = min(128, perIP*cfg.EgressUniqueIPs)
 			p.InitialTransferConcurrency = min(p.TransferConcurrency, p.InitialTransferConcurrency*cfg.EgressUniqueIPs)
+			if p.SourceID == "modis" && cfg.EgressUniqueIPs > 1 {
+				// The egress pool already ranks MODIS routes by measured speed.
+				// A provider-wide baseline overweights its fast routes and
+				// cancels useful downloads on slower ones.
+				p.LowThroughput.BaselineFraction = 0
+			}
 		}
 	}
 	return cfg
