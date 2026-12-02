@@ -114,3 +114,15 @@ func TestDiscoveryRetryDelayHasJitterAndCap(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectedGranuleIncludesSupersededRevision(t *testing.T) {
+	g := model.Granule{ID: "viirs:current", Metadata: map[string]string{"granule_aliases": "viirs:older viirs:old"}}
+	for _, id := range []string{"viirs:current", "viirs:older", "viirs:old"} {
+		if !selectedGranule([]string{id}, g) {
+			t.Fatalf("did not retain selection %s", id)
+		}
+	}
+	if selectedGranule([]string{"viirs:ol"}, g) {
+		t.Fatal("partial ID matched")
+	}
+}

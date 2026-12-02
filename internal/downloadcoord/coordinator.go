@@ -206,8 +206,7 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 		if coverage {
 			match = producttime.OwnsCoverage(granule.Start, granule.End, request.Start, request.Cursor, chunkEnd)
 			if len(request.Selection.GranuleIDs) > 0 {
-				index := sort.SearchStrings(request.Selection.GranuleIDs, granule.ID)
-				match = match && index < len(request.Selection.GranuleIDs) && request.Selection.GranuleIDs[index] == granule.ID
+				match = match && selectedGranule(request.Selection.GranuleIDs, granule)
 			}
 		} else {
 			mode := scanMode(granule)
@@ -430,4 +429,20 @@ func safeComponent(value string) string {
 	value = strings.Trim(strings.TrimSpace(value), ".")
 	value = unsafePathChars.ReplaceAllString(value, "_")
 	return strings.Trim(value, "_")
+}
+
+func selectedGranule(ids []string, g model.Granule) bool {
+	contains := func(id string) bool {
+		i := sort.SearchStrings(ids, id)
+		return i < len(ids) && ids[i] == id
+	}
+	if contains(g.ID) {
+		return true
+	}
+	for _, id := range strings.Fields(g.Metadata["granule_aliases"]) {
+		if contains(id) {
+			return true
+		}
+	}
+	return false
 }

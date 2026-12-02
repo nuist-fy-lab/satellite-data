@@ -238,6 +238,12 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 					return nil, errors.New("CMR VIIRS granule search returned incomplete results")
 				}
 			}
+			if conceptID == cloudPropertiesCollection {
+				out, err = p.currentCloudProperties(ctx, out)
+				if err != nil {
+					return nil, err
+				}
+			}
 			sort.Slice(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
 			return out, nil
 		}
