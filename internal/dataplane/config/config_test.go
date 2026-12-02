@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,6 +161,33 @@ func TestMODISDoesNotRecycleAllSlowButProgressingStreamsByDefault(t *testing.T) 
 		if provider.SourceID == "modis" {
 			if provider.LowThroughput.Enabled || provider.InitialTransferConcurrency != 4 || provider.TransferConcurrency != 8 {
 				t.Fatalf("unsafe LAADS watchdog or wrong adaptive limits: %+v", provider)
+			}
+			return
+		}
+	}
+	t.Fatal("MODIS source missing")
+}
+
+func TestMODISMultipleEgressRoutesUseAbsoluteThroughputFloor(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "egress.json")
+	data := []byte(`{"routes":[
+		{"id":"first","proxy":"socks5://127.0.0.1:10001","public_ip":"192.0.2.1"},
+		{"id":"second","proxy":"socks5://127.0.0.1:10002","public_ip":"192.0.2.2"}
+	]}`)
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SATELLITE_DOWNLOAD_EGRESS_FILE", file)
+	t.Setenv("SATDOWN_MODIS_LOW_THROUGHPUT_ENABLED", "true")
+	t.Setenv("SATDOWN_MODIS_LOW_THROUGHPUT_FLOOR_BPS", "8192")
+	cfg := Load()
+	if cfg.EgressConfigError != nil || cfg.EgressUniqueIPs != 2 {
+		t.Fatalf("egress config: unique IPs=%d err=%v", cfg.EgressUniqueIPs, cfg.EgressConfigError)
+	}
+	for _, p := range cfg.Providers {
+		if p.SourceID == "modis" {
+			if !p.LowThroughput.Enabled || p.LowThroughput.FloorBytesPerSecond != 8192 || p.LowThroughput.BaselineFraction != 0 {
+				t.Fatalf("MODIS must use the configured floor across distinct routes: %+v", p.LowThroughput)
 			}
 			return
 		}

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
@@ -565,6 +566,34 @@ func TestGatewayRangesAndHostBoundaries(t *testing.T) {
 	pools, _ := s.Pools(t.Context())
 	if pools.Accounts[0].LastUsedAt == "" || pools.Accounts[0].LastSuccessAt == "" {
 		t.Fatal("centre did not record transfer outcome")
+	}
+}
+
+func TestGatewayDoesNotCompleteTruncatedChunkedBody(t *testing.T) {
+	s := testStore(t)
+	addAccount(t, s, "viirs", "laads", Secret{Token: "fixture-bearer"})
+	const partialSize = 32 << 10
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: make(http.Header), ContentLength: -1,
+			Body: io.NopCloser(io.MultiReader(strings.NewReader(strings.Repeat("x", partialSize)), iotest.ErrReader(io.ErrUnexpectedEOF))),
+		}, nil
+	})}
+	server := httptest.NewServer(NewService(s, client).Gateway())
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/fetch",
+		strings.NewReader(`{"source_id":"viirs","url":"https://ladsweb.modaps.eosdis.nasa.gov/fixture.nc"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if len(data) == 0 || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("truncated chunked body returned %d bytes, err=%v", len(data), err)
 	}
 }
 

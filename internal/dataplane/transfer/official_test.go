@@ -114,6 +114,63 @@ func TestOfficialChecksumAPIsWithRealMetadataShapes(t *testing.T) {
 	}
 }
 
+func TestOfficialChecksumForLAADSArchiveRevision(t *testing.T) {
+	const name = "CLDPROP_L2_VIIRS_SNPP.A2026198.0400.011.2026223155723.nc"
+	const checksum = "f191f82702b492526028032812c3c6ca"
+	task := model.Task{TaskSpec: model.TaskSpec{
+		SourceID: "viirs", CollectionID: "viirs:C1643492740-LAADS",
+		GranuleID: "viirs:laads:" + name, Name: name,
+	}}
+	for _, test := range []struct {
+		label, body string
+		status      int
+		timedOut    bool
+		hasChecksum bool
+		wantError   bool
+	}{
+		{"registered", `{"hits":1,"items":[{"umm":{"DataGranule":{"ArchiveAndDistributionInformation":[{"Name":"Not provided","Checksum":{"Algorithm":"MD5","Value":"` + checksum + `"}}]}}}]}`, 200, false, true, false},
+		{"archive only", `{"hits":0,"items":[]}`, 200, false, false, false},
+		{"incomplete result", `{"hits":1,"items":[]}`, 200, false, false, true},
+		{"ambiguous", `{"hits":2,"items":[{},{}]}`, 200, false, false, true},
+		{"timeout", `{"hits":0,"items":[]}`, 200, true, false, true},
+		{"unavailable", `{}`, 503, false, false, true},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			resolver := officialTestResolver(t, func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				if r.URL.Path != "/search/granules.umm_json" || query.Get("collection_concept_id") != "C1643492740-LAADS" ||
+					query.Get("producer_granule_id") != name || query.Has("concept_id") {
+					t.Errorf("lookup did not use the exact revision: %s", r.URL)
+				}
+				if test.timedOut {
+					w.Header().Set("CMR-Time-Out", "true")
+				}
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(test.body))
+			})
+			got, err := resolver.Resolve(t.Context(), task)
+			if (err != nil) != test.wantError {
+				t.Fatalf("checksum lookup error=%v wantError=%v", err, test.wantError)
+			}
+			if test.hasChecksum {
+				if len(got) != 1 || got[0] != (OfficialChecksum{Algorithm: "MD5", Value: checksum}) {
+					t.Fatalf("checksum=%v, want MD5 %s", got, checksum)
+				}
+			} else if len(got) != 0 {
+				t.Fatalf("unexpected checksum %v", got)
+			}
+		})
+	}
+
+	resolver := officialTestResolver(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("an unrelated CMR ID must not use the archive lookup")
+	})
+	task.CollectionID = "viirs:C2105087643-LAADS"
+	if _, err := resolver.Resolve(t.Context(), task); err == nil {
+		t.Fatal("accepted archive ID for a different collection")
+	}
+}
+
 type replaceHostTransport struct {
 	target http.RoundTripper
 	host   string

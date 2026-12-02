@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,8 +261,8 @@ func TestDownloadResumesOnlyMatchingObject(t *testing.T) {
 	task := model.Task{ID: 42, TaskSpec: model.TaskSpec{SourceID: "goes", Name: "file.nc", URL: server.URL, Size: 10}}
 	root := t.TempDir()
 	client := NewHTTP(server.Client())
-	if _, err := client.Download(context.Background(), task, root, nil); err == nil {
-		t.Fatal("expected interrupted first download")
+	if _, err := client.Download(context.Background(), task, root, nil); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected interrupted first download, got %v", err)
 	}
 	result, err := client.Download(context.Background(), task, root, nil)
 	if err != nil {
@@ -318,51 +320,48 @@ func TestDownloadIdleTimeoutStopsStalledBody(t *testing.T) {
 }
 
 func TestDownloadLowThroughputRecyclesAndResumesPart(t *testing.T) {
-	const total = 256 << 10
+	const total = 8 << 10
 	payload := make([]byte, total)
 	for i := range payload {
 		payload[i] = byte(i)
 	}
-	requests := 0
+	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
+		attempt := requests.Add(1)
 		w.Header().Set("ETag", `"slow-flow"`)
-		if requests == 1 {
+		w.Header().Set("Accept-Ranges", "bytes")
+		start := 0
+		if attempt == 1 {
 			w.Header().Set("Content-Length", fmt.Sprint(total))
-			for offset := 0; offset < total; offset += 512 {
-				end := min(offset+512, total)
-				if _, err := w.Write(payload[offset:end]); err != nil {
-					return
-				}
-				if f, ok := w.(http.Flusher); ok {
-					f.Flush()
-				}
-				select {
-				case <-r.Context().Done():
-					return
-				case <-time.After(20 * time.Millisecond):
-				}
+		} else {
+			if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &start); err != nil || start <= 0 || start >= total {
+				t.Errorf("invalid resume range %q", r.Header.Get("Range"))
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
-			return
+			if r.Header.Get("If-Range") != `"slow-flow"` {
+				t.Errorf("unexpected If-Range %q", r.Header.Get("If-Range"))
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, total-1, total))
+			w.Header().Set("Content-Length", fmt.Sprint(total-start))
+			w.WriteHeader(http.StatusPartialContent)
 		}
-
-		var start int
-		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &start); err != nil || start <= 0 || start >= total {
-			t.Errorf("invalid resume range %q", r.Header.Get("Range"))
-			w.WriteHeader(http.StatusBadRequest)
-			return
+		for offset := start; offset < total; offset += 512 {
+			end := min(offset+512, total)
+			if _, err := w.Write(payload[offset:end]); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
 		}
-		if r.Header.Get("If-Range") != `"slow-flow"` {
-			t.Errorf("unexpected If-Range %q", r.Header.Get("If-Range"))
-		}
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, total-1, total))
-		w.Header().Set("Content-Length", fmt.Sprint(total-start))
-		w.WriteHeader(http.StatusPartialContent)
-		_, _ = w.Write(payload[start:])
 	}))
 	defer server.Close()
 
-	task := model.Task{ID: 45, TaskSpec: model.TaskSpec{
+	task := model.Task{ID: 45, Attempts: 1, TaskSpec: model.TaskSpec{
 		SourceID: "goes",
 		Name:     "slow-flow.nc",
 		URL:      server.URL,
@@ -387,13 +386,14 @@ func TestDownloadLowThroughputRecyclesAndResumesPart(t *testing.T) {
 		t.Fatalf("partial download size=%v err=%v", info, err)
 	}
 
-	result, err := base.Download(context.Background(), task, root, nil)
+	task.Attempts++
+	result, err := guarded.Download(context.Background(), task, root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(result.Path)
-	if err != nil || len(data) != total || requests != 2 {
-		t.Fatalf("resumed bytes=%d requests=%d err=%v", len(data), requests, err)
+	if err != nil || len(data) != total || requests.Load() != 2 {
+		t.Fatalf("resumed bytes=%d requests=%d err=%v", len(data), requests.Load(), err)
 	}
 	for i := range data {
 		if data[i] != payload[i] {

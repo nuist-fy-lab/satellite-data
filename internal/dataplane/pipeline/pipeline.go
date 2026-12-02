@@ -246,6 +246,9 @@ func (f *providerFlow) observeTransferRate(bytes int64, elapsed time.Duration, f
 
 func (f *providerFlow) lowThroughputThreshold(policy config.LowThroughputPolicy) int64 {
 	threshold := policy.FloorBytesPerSecond
+	if policy.BaselineFraction <= 0 {
+		return threshold
+	}
 	f.Lock()
 	rates := append([]float64(nil), f.normalTransferRates...)
 	f.Unlock()
@@ -460,6 +463,9 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 		route, err := r.access.Resolve(ctx, provider.SourceID, provider.AuthRef, provider.RequestTimeout)
 		if err != nil {
 			flow.finish(false, false, provider.TransferConcurrency)
+			if ctx.Err() != nil {
+				return
+			}
 			if errors.Is(err, access.ErrNoRoute) {
 				_ = r.store.WaitForAuth(context.WithoutCancel(ctx), task.ID, fmt.Errorf("%s access route is not configured", provider.SourceID))
 			} else {
@@ -470,7 +476,6 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 		}
 		if err := flow.pace(ctx); err != nil {
 			flow.finish(false, false, provider.TransferConcurrency)
-			r.scheduleTransferRetry(ctx, provider.SourceID, task, err)
 			return
 		}
 		transferClient := route.Transfer
@@ -491,7 +496,11 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			flow.addBytes(n)
 		})
 		if err != nil {
-			flow.finish(false, isCongestion(err), provider.TransferConcurrency)
+			flow.finish(false, ctx.Err() == nil && isCongestion(err), provider.TransferConcurrency)
+			if ctx.Err() != nil {
+				// Recover will requeue this claim with its partial file intact.
+				return
+			}
 			if errors.Is(err, spoolbudget.ErrFull) {
 				if deferErr := r.store.DeferTransferForSpace(context.WithoutCancel(ctx), task, err); deferErr != nil {
 					slog.Warn("defer transfer for shared staging budget", "provider", provider.SourceID, "task", task.ID, "error", deferErr)
@@ -558,6 +567,9 @@ func (r *Runtime) handleTransferError(ctx context.Context, provider config.Provi
 }
 
 func (r *Runtime) scheduleTransferRetry(ctx context.Context, source string, task model.Task, cause error) {
+	if ctx.Err() != nil {
+		return
+	}
 	now := time.Now().UTC()
 	decision := transferRetryDecision(task, cause, now)
 	var httpErr *transfer.HTTPError
@@ -612,6 +624,9 @@ func (r *Runtime) verifyLoop(ctx context.Context, provider config.Provider, work
 		if r.official != nil {
 			official, err = r.official.Resolve(ctx, task)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				slog.Warn("official checksum lookup delayed", "provider", provider.SourceID, "task", task.ID, "error", err)
 				_ = r.store.RetryVerification(context.WithoutCancel(ctx), task.ID, err, retryDelay(max(task.Attempts, 1)))
 				poll.Reset(25 * time.Millisecond)

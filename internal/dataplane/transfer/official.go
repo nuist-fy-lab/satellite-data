@@ -56,6 +56,9 @@ func NewOfficialResolver() *OfficialResolver {
 }
 
 var cmrConcept = regexp.MustCompile(`^G[0-9]+-[A-Z0-9_]+$`)
+var viirsCloudArchiveFile = regexp.MustCompile(`^CLDPROP_L2_VIIRS_SNPP\.A[0-9]{7}\.[0-9]{4}\.011\.[0-9]{13}\.nc$`)
+
+const viirsCloudCollection = "C1643492740-LAADS"
 
 // Resolve only queries known, fixed public metadata endpoints. This allows
 // thousands of already-queued tasks to acquire checksums without re-discovery
@@ -64,11 +67,7 @@ var cmrConcept = regexp.MustCompile(`^G[0-9]+-[A-Z0-9_]+$`)
 func (r *OfficialResolver) Resolve(ctx context.Context, task model.Task) ([]OfficialChecksum, error) {
 	switch task.SourceID {
 	case "modis", "viirs", "calipso", "gpm":
-		id, ok := strings.CutPrefix(task.GranuleID, task.SourceID+":")
-		if !ok || !cmrConcept.MatchString(id) {
-			return nil, fmt.Errorf("invalid CMR granule id for official checksum")
-		}
-		return r.cmrChecksums(ctx, id, task.Name)
+		return r.cmrChecksums(ctx, task)
 	case "goes":
 		return r.goesChecksums(ctx, task.URL)
 	case "mtg", "iasi", "iasi-ng":
@@ -94,11 +93,34 @@ func (r *OfficialResolver) loadJSON(ctx context.Context, endpoint string, target
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("official checksum metadata returned HTTP %d", response.StatusCode)
 	}
+	if strings.EqualFold(response.Header.Get("CMR-Time-Out"), "true") ||
+		strings.EqualFold(response.Header.Get("CMR-Timed-Out"), "true") {
+		return errors.New("CMR checksum metadata search timed out")
+	}
 	return json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(target)
 }
 
-func (r *OfficialResolver) cmrChecksums(ctx context.Context, concept, filename string) ([]OfficialChecksum, error) {
+func (r *OfficialResolver) cmrChecksums(ctx context.Context, task model.Task) ([]OfficialChecksum, error) {
+	var query url.Values
+	concept, ok := strings.CutPrefix(task.GranuleID, task.SourceID+":")
+	// An archive revision may be online at LAADS before CMR assigns it
+	// a concept ID. Look up that exact filename, including its production time.
+	archiveRevision := task.SourceID == "viirs" && task.CollectionID == "viirs:"+viirsCloudCollection &&
+		concept == "laads:"+task.Name && viirsCloudArchiveFile.MatchString(task.Name)
+	switch {
+	case ok && cmrConcept.MatchString(concept):
+		query = url.Values{"concept_id": {concept}}
+	case ok && archiveRevision:
+		query = url.Values{
+			"collection_concept_id": {viirsCloudCollection},
+			"producer_granule_id":   {task.Name},
+			"page_size":             {"2"},
+		}
+	default:
+		return nil, errors.New("invalid CMR granule id for official checksum")
+	}
 	var response struct {
+		Hits  *int `json:"hits"`
 		Items []struct {
 			UMM struct {
 				DataGranule struct {
@@ -113,9 +135,17 @@ func (r *OfficialResolver) cmrChecksums(ctx context.Context, concept, filename s
 			} `json:"umm"`
 		} `json:"items"`
 	}
-	endpoint := r.cmr + "/search/granules.umm_json?concept_id=" + url.QueryEscape(concept)
+	endpoint := r.cmr + "/search/granules.umm_json?" + query.Encode()
 	if err := r.loadJSON(ctx, endpoint, &response); err != nil {
 		return nil, err
+	}
+	if archiveRevision {
+		if response.Hits == nil || response.Items == nil || *response.Hits != len(response.Items) {
+			return nil, errors.New("incomplete CMR checksum search for LAADS archive revision")
+		}
+		if *response.Hits == 0 {
+			return nil, nil
+		}
 	}
 	if len(response.Items) != 1 {
 		return nil, fmt.Errorf("CMR expected one granule %s, got %d", concept, len(response.Items))
@@ -123,7 +153,7 @@ func (r *OfficialResolver) cmrChecksums(ctx context.Context, concept, filename s
 	archives := response.Items[0].UMM.DataGranule.Archives
 	var matches []OfficialChecksum
 	for _, record := range archives {
-		if record.Name != filename && !(len(archives) == 1 && (record.Name == "" || record.Name == "Not provided")) {
+		if record.Name != task.Name && !(len(archives) == 1 && (record.Name == "" || record.Name == "Not provided")) {
 			continue
 		}
 		if record.Checksum.Value == "" {
