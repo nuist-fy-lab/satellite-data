@@ -437,6 +437,23 @@ test('queue and product renderers expose native keyboard-operable expanders', ()
   assert.match(css,/\.download-queue-toggle[^{}]*\{[^}]*\}/);
 });
 
+test('file progress uses queued assets as the total for completed and in-flight requests', () => {
+  const h = harness();
+  for (const [total, done, failed, waitingAuth] of [
+    [1, 1, 0, 0],
+    [25011, 23286, 2, 3],
+    [104164, 83988, 1, 0],
+    [104164, 104163, 0, 0],
+  ]) {
+    const html = h.context.downloadTaskDetails({
+      assets_queued: total, files_done: done, files_failed: failed, files_waiting_auth: waitingAuth,
+    });
+    assert.ok(html.includes(`已发现 ${total} · 已完成 ${done}`));
+    assert.ok(html.includes(`<progress class="download-task-progress" aria-label="文件归档进度" value="${done}" max="${total}"></progress>`));
+  }
+  assert.doesNotMatch(h.context.downloadTaskDetails({assets_queued: 0, files_done: 0}), /<progress\b/);
+});
+
 test('legacy requests share paging and keep expansion separate from same-number groups', () => {
   const h=harness();
   h.run(`state.downloads.displayZone='UTC'; expandedDownloadTasks.add('legacy:7');`);
