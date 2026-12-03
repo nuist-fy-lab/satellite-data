@@ -4170,10 +4170,9 @@ function downloadTaskPeriod(task) {
 
 function downloadTaskDetails(task) {
   const doneCount = Number(task.files_done || 0);
-  const totalCount = doneCount + Number(task.files_failed || 0) + Number(task.assets_queued || 0) + Number(task.files_waiting_auth || 0);
-  const pct = totalCount > 0 ? Math.min(100, Math.round((doneCount / totalCount) * 100)) : 0;
+  const totalCount = Number(task.assets_queued || 0);
   const progressBar = totalCount > 0
-    ? '<div class="download-task-progress" role="progressbar" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100"><i style="width:' + pct + '%"></i></div>'
+    ? '<progress class="download-task-progress" aria-label="文件归档进度" value="' + Math.min(doneCount, totalCount) + '" max="' + totalCount + '"></progress>'
     : '';
   return '<dl class="download-task-summary"><div><dt>时间范围</dt><dd>' + esc(downloadTaskPeriod(task)) + '</dd></div>' +
     '<div><dt>提交时间</dt><dd>' + esc(downloadTimestamp(task.created_at, state.downloads.displayZone)) + '</dd></div>' +

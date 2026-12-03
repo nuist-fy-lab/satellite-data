@@ -724,13 +724,16 @@ try {
             const [group,old]=cards, a=group.querySelector('button'),b=old.querySelector('button');
             const heights=cards.map(card=>card.querySelector('button').getBoundingClientRect().height);
             b.click();const first=[a.getAttribute('aria-expanded'),b.getAttribute('aria-expanded')];
+            const progress=old.querySelector('progress.download-task-progress');
+            const fileProgress={value:progress.value,max:progress.max,height:progress.getBoundingClientRect().height};
             a.click();const second=[a.getAttribute('aria-expanded'),b.getAttribute('aria-expanded')];
             b.click();const third=[a.getAttribute('aria-expanded'),b.getAttribute('aria-expanded')];
-            return {heights,first,second,third,text:old.textContent,links:old.querySelectorAll('a').length,page:document.querySelector('#download-page-current').textContent};
+            return {heights,first,second,third,fileProgress,text:old.textContent,links:old.querySelectorAll('a').length,page:document.querySelector('#download-page-current').textContent};
           `);
           assert.ok(legacy.heights.every(height=>height<=40.1),JSON.stringify(legacy));
           assert.deepEqual(legacy.first,['false','true']);assert.deepEqual(legacy.second,['true','true']);assert.deepEqual(legacy.third,['true','false']);
           assert.match(legacy.text,/历史请求 #7/);assert.match(legacy.text,/传输中/);assert.match(legacy.text,/已发现 9 · 已完成 2/);
+          assert.deepEqual(legacy.fileProgress,{value:2,max:9,height:5});
           assert.equal(legacy.links,0);assert.equal(legacy.page,'第 2 / 2 页');
           await driver.executeScript("document.querySelector('#download-tasks').scrollIntoView({block:'center'})");
           await writeFile('dist/visual/download-legacy-'+width+'.png',Buffer.from(await viewportScreenshot(),'base64'));

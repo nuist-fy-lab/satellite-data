@@ -159,7 +159,7 @@ test('task cards expose satellite, product, time selection and progress before e
   assert.match(closed, /执行中/);
   assert.match(closed, /已发现 6 · 已完成 2/);
   assert.match(closed, /CMR MODIS search returned HTTP 502/);
-  assert.doesNotMatch(closed, /<progress\b|download-progress|progress-bar/);
+  assert.doesNotMatch(closed.split('</button>', 1)[0], /<progress\b|download-task-progress/);
   h.run('expandedDownloadTasks.add("task-43")');
   h.context.renderDownloadTasks([group]);
   assert.match(h.element('#download-tasks').innerHTML, /download-queue-card expanded/);
