@@ -88,7 +88,7 @@ func TestAllProvidersIgnoreCatalogByteCountAsIntegrityEvidence(t *testing.T) {
 	}
 }
 
-func TestCompletedDownloadCacheRequiresMatchingSHA256(t *testing.T) {
+func TestRecoveredDownloadIsVerifiedBeforeArchiving(t *testing.T) {
 	requests := 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -96,26 +96,49 @@ func TestCompletedDownloadCacheRequiresMatchingSHA256(t *testing.T) {
 		_, _ = w.Write([]byte("valid content"))
 	}))
 	defer server.Close()
-	task := model.Task{ID: 2, TaskSpec: model.TaskSpec{SourceID: "goes", Name: "file.nc", URL: server.URL, Size: 900}}
+	task := model.Task{ID: 2, TaskSpec: model.TaskSpec{
+		SourceID: "goes", Name: "file.nc", URL: server.URL, RelativeDir: "goes/2026/09/24", Size: 900,
+	}}
 	root := t.TempDir()
+	archive := t.TempDir()
 	client := NewHTTP(server.Client())
 	first, err := client.Download(context.Background(), task, root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Download(context.Background(), task, root, nil); err != nil || requests != 1 {
-		t.Fatalf("verified downloaded file should be reused: requests=%d err=%v", requests, err)
+	if recovered, err := client.Download(context.Background(), task, root, nil); err != nil || recovered != first || requests != 1 {
+		t.Fatalf("completed staging should be reused: result=%+v requests=%d err=%v", recovered, requests, err)
 	}
 	if err := os.WriteFile(first.Path, []byte("other content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	recovered, err := client.Download(context.Background(), task, root, nil)
+	if err != nil || recovered != first || requests != 1 {
+		t.Fatalf("expected recovery to leave the checksum to promotion: result=%+v requests=%d err=%v", recovered, requests, err)
+	}
+	task.StagingPath = recovered.Path
+	var integrity *IntegrityError
+	if _, err := Promote(task, archive); !errors.As(err, &integrity) {
+		t.Fatalf("same-size corruption must fail before publication: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(archive, task.RelativeDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("validation failure modified the archive: %v", err)
+	}
+	if err := RemoveStaging(task.ID, task.StagingPath); err != nil {
+		t.Fatal(err)
+	}
 	second, err := client.Download(context.Background(), task, root, nil)
 	if err != nil || requests != 2 {
-		t.Fatalf("same-size corrupted staging must be redownloaded: requests=%d err=%v", requests, err)
+		t.Fatalf("discarded staging must be redownloaded: requests=%d err=%v", requests, err)
 	}
-	data, err := os.ReadFile(second.Path)
+	task.StagingPath = second.Path
+	promoted, err := Promote(task, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(promoted.Path)
 	if err != nil || string(data) != "valid content" {
-		t.Fatalf("redownloaded content=%q err=%v", data, err)
+		t.Fatalf("archived content=%q err=%v", data, err)
 	}
 }
 
@@ -258,7 +281,9 @@ func TestDownloadResumesOnlyMatchingObject(t *testing.T) {
 		_, _ = w.Write([]byte("67890"))
 	}))
 	defer server.Close()
-	task := model.Task{ID: 42, TaskSpec: model.TaskSpec{SourceID: "goes", Name: "file.nc", URL: server.URL, Size: 10}}
+	task := model.Task{ID: 42, TaskSpec: model.TaskSpec{
+		SourceID: "goes", Name: "file.nc", URL: server.URL, RelativeDir: "goes/2026/09/24", Size: 10,
+	}}
 	root := t.TempDir()
 	client := NewHTTP(server.Client())
 	if _, err := client.Download(context.Background(), task, root, nil); !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -272,10 +297,17 @@ func TestDownloadResumesOnlyMatchingObject(t *testing.T) {
 	if err != nil || string(data) != "1234567890" || requests != 2 {
 		t.Fatalf("resumed content=%q requests=%d err=%v", data, requests, err)
 	}
+	task.StagingPath = result.Path
+	if _, err := Promote(task, t.TempDir()); err != nil {
+		t.Fatalf("digest must cover both the resumed prefix and new bytes: %v", err)
+	}
 }
 
 func TestDownloadIdleTimeoutTracksProgressNotTotalDuration(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
 		w.Header().Set("ETag", `"slow"`)
 		w.Header().Set("Content-Length", "6")
 		for _, b := range []byte("123456") {
@@ -288,8 +320,17 @@ func TestDownloadIdleTimeoutTracksProgressNotTotalDuration(t *testing.T) {
 	}))
 	defer server.Close()
 
+	// This test measures idle time between body chunks. Establish the TLS
+	// connection before starting the download's short idle watchdog.
+	client := server.Client()
+	warmup, err := client.Head(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warmup.Body.Close()
+
 	task := model.Task{ID: 43, TaskSpec: model.TaskSpec{SourceID: "goes", Name: "slow.nc", URL: server.URL, Size: 6}}
-	result, err := NewHTTP(server.Client(), 25*time.Millisecond).Download(context.Background(), task, t.TempDir(), nil)
+	result, err := NewHTTP(client, 25*time.Millisecond).Download(context.Background(), task, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

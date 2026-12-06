@@ -298,13 +298,24 @@ type partIdentity struct {
 	Size    int64  `json:"size"`
 }
 
-// A completed staging file is reusable only if its content still matches the
-// checksum recorded after an HTTP transfer. Catalogue byte counts, regardless
-// of provider, cannot establish that content is correct.
+// The transfer records the expected digest without reopening the completed
+// payload. Promotion checks it against the bytes read from disk.
 type readyIdentity struct {
 	URLHash string `json:"url_hash"`
 	ETag    string `json:"etag"`
 	SHA256  string `json:"sha256"`
+}
+
+func readReadyIdentity(path string) (readyIdentity, error) {
+	var identity readyIdentity
+	data, err := os.ReadFile(path + ".json")
+	if err != nil {
+		return identity, err
+	}
+	if err := json.Unmarshal(data, &identity); err != nil || len(identity.SHA256) != sha256.Size*2 {
+		return identity, &IntegrityError{Detail: "invalid completed download identity"}
+	}
+	return identity, nil
 }
 
 func strongETag(value string) bool {
@@ -354,13 +365,10 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	readyMetaPath := readyPath + ".json"
 
 	if info, err := os.Stat(readyPath); err == nil {
-		data, metaErr := os.ReadFile(readyMetaPath)
-		var receipt readyIdentity
-		if metaErr == nil && json.Unmarshal(data, &receipt) == nil && receipt.URLHash == urlHash(task.URL) &&
-			(!strongETag(task.ETag) || receipt.ETag == task.ETag) && len(receipt.SHA256) == 64 {
-			if digest, hashErr := fileSHA256(readyPath); hashErr == nil && digest == receipt.SHA256 {
-				return DownloadResult{Path: readyPath, Size: info.Size()}, nil
-			}
+		receipt, metaErr := readReadyIdentity(readyPath)
+		if metaErr == nil && info.Mode().IsRegular() && receipt.URLHash == urlHash(task.URL) &&
+			(!strongETag(task.ETag) || receipt.ETag == task.ETag) {
+			return DownloadResult{Path: readyPath, Size: info.Size()}, nil
 		}
 		if err := os.Remove(readyPath); err != nil {
 			return DownloadResult{}, err
@@ -469,15 +477,29 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 		}
 	}
 
-	flags := os.O_CREATE | os.O_WRONLY
+	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	if appendMode {
-		flags |= os.O_APPEND
-	} else {
-		flags |= os.O_TRUNC
+		flags = os.O_RDWR | os.O_APPEND
 	}
 	handle, err := os.OpenFile(partPath, flags, 0o640)
 	if err != nil {
 		return DownloadResult{}, err
+	}
+	buffer := make([]byte, transferBufferSize)
+	digest := sha256.New()
+	if appendMode {
+		// Hash the saved prefix before streaming the accepted range into the
+		// same file. The newly received suffix does not need to be read back.
+		prefix := progressWriter{Writer: digest, report: func(int64) { watchdog.Pulse() }}
+		n, err := io.CopyBuffer(prefix, io.LimitReader(handle, resumeFrom), buffer)
+		if err != nil {
+			_ = handle.Close()
+			return DownloadResult{}, err
+		}
+		if n != resumeFrom {
+			_ = handle.Close()
+			return DownloadResult{}, &IntegrityError{Detail: "staging file shrank before resuming download"}
+		}
 	}
 	var throughputWatchdog *throughputWatchdog
 	if recycleSlowTransfer && remoteSize > 0 && strongETag(identity.ETag) &&
@@ -490,6 +512,7 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 		_ = handle.Close()
 		return DownloadResult{}, err
 	}
+	destination = io.MultiWriter(destination, digest)
 	if watchdog != nil || throughputWatchdog != nil || len(onProgress) > 0 && onProgress[0] != nil {
 		destination = progressWriter{Writer: destination, report: func(n int64) {
 			watchdog.Pulse()
@@ -499,7 +522,7 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 			}
 		}}
 	}
-	_, copyErr := io.CopyBuffer(destination, resp.Body, make([]byte, transferBufferSize))
+	written, copyErr := io.CopyBuffer(destination, resp.Body, buffer)
 	syncErr := handle.Sync()
 	closeErr := handle.Close()
 	if copyErr != nil {
@@ -518,17 +541,21 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	if err != nil {
 		return DownloadResult{}, err
 	}
+	if appendMode {
+		written += resumeFrom
+	}
+	if info.Size() != written {
+		return DownloadResult{}, &IntegrityError{Detail: "staging size does not match the bytes hashed during download"}
+	}
 	if remoteSize > 0 && info.Size() != remoteSize {
 		return DownloadResult{}, &IntegrityError{Detail: fmt.Sprintf("downloaded size %d does not match expected size %d", info.Size(), remoteSize)}
 	}
 	if resp.StatusCode == http.StatusPartialContent && info.Size() != rangeEnd+1 {
 		return DownloadResult{}, &IntegrityError{Detail: "partial response did not cover the complete requested range"}
 	}
-	digest, err := fileSHA256(partPath)
-	if err != nil {
-		return DownloadResult{}, err
-	}
-	receipt, err := json.Marshal(readyIdentity{URLHash: urlHash(task.URL), ETag: resp.Header.Get("ETag"), SHA256: digest})
+	receipt, err := json.Marshal(readyIdentity{
+		URLHash: urlHash(task.URL), ETag: resp.Header.Get("ETag"), SHA256: hex.EncodeToString(digest.Sum(nil)),
+	})
 	if err != nil {
 		return DownloadResult{}, err
 	}
@@ -629,6 +656,15 @@ func PromoteWithOfficial(task model.Task, archiveRoot string, official []Officia
 	}
 	if source == target && (digest != receipt.SHA256 || info.Size() != receipt.Size) {
 		return PromoteResult{}, &CollisionError{Path: target}
+	}
+	if source != target && strings.HasSuffix(source, ".downloaded") {
+		identity, err := readReadyIdentity(source)
+		if err == nil && digest != identity.SHA256 {
+			return PromoteResult{}, &IntegrityError{Detail: "staged file SHA-256 does not match the completed download"}
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return PromoteResult{}, err
+		}
 	}
 	verification := PromoteResult{OfficialStatus: "local_only"}
 	if len(official) > 0 {
