@@ -25,7 +25,7 @@
 
 - **单主与进程管理。** 集群家目录共享 GPFS，生产应用使用 `SATELLITE_REQUIRE_HOST=c2ln7` 和站点 `active` 标记。应用的 Process Compose 配置在 `~/.config/c2ln7-satellite/`，数据库配置在 `~/.config/c2ln7-postgresql/`。分别使用站点的 `ctl process list -o json` 查看状态，通过 `ctl process restart <name>` 重启指定进程。三个应用进程为 `satellited`、`satellite-data-downloader` 和 `satellite-checksum-sidecar`，应用站点还管理网页入口和下载出口隧道。`c2ln6` 的两个站点已停用。
 - **运行目录与状态。** 应用的私有 Unix Socket 位于节点本地 `/tmp/c2ln7-satellite-3012/`，该目录用作 `$XDG_RUNTIME_DIR`，权限为 `0700`。控制面使用 `satellite-data/central.sock` 和 `satellite-data/archive-events.sock`，下载器使用 `satellite-data-downloader/downloader.sock`，应用 Process Compose 使用 `control.sock`。`satellited` 在 `127.0.0.1:8787` 提供 HTTP 服务。PostgreSQL 使用同一运行目录下的 `nsmc-postgresql/` 套接字目录，数据目录仍位于 `nuist_data1`。下载器状态库位于共享 GPFS 上的 `~/.local/state/satellite-data-downloader/downloader.sqlite3`。
-- **归档与暂存。** 通用归档为 `/misc/nuist_data1/public_sharing/satellite`，同一 `public_sharing` 下设有 `EarthCare`、`ERA5`、`Himawari` 归档目录。下载默认暂存于 `~/.local/state/satellite-data-downloader/delivery`，另配置 `SATDOWN_DATA1_DOWNLOAD_ROOT` 用于 `nuist_data1` 上的暂存。
+- **归档与暂存。** 通用归档为 `/misc/nuist_data1/public_sharing/Satellite_DATA`。下载器启用 `SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY`，按 `goes/GOES-*` 与 `himawari/Himawari-*` 归档。`public_sharing` 下另设 `EarthCare`、`ERA5`、`Himawari` 归档目录。下载默认暂存于 `~/.local/state/satellite-data-downloader/delivery`，另配置 `SATDOWN_DATA1_DOWNLOAD_ROOT` 用于 `nuist_data1` 上的暂存。
 - **内存目标。** `satellited`、下载器与校验进程的 Go `GOMEMLIMIT` 分别为 `256MiB`、`96MiB` 和 `32MiB`。这是运行时内存软目标。核查内存时以节点实测为准。
 
 ### 发布与回滚

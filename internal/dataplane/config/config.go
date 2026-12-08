@@ -34,17 +34,18 @@ type LowThroughputPolicy struct {
 }
 
 type Config struct {
-	SocketPath           string
-	DBPath               string
-	CentralSocket        string
-	DownloadRoot         string
-	TransfersPaused      bool
-	ArchiveRoot          string
-	ArchiveGroupWritable bool
-	ArchiveEventSocket   string
-	Providers            []Provider
-	EgressConfigError    error
-	EgressUniqueIPs      int
+	SocketPath                string
+	DBPath                    string
+	CentralSocket             string
+	DownloadRoot              string
+	TransfersPaused           bool
+	ArchiveRoot               string
+	ArchiveGroupGeostationary bool
+	ArchiveGroupWritable      bool
+	ArchiveEventSocket        string
+	Providers                 []Provider
+	EgressConfigError         error
+	EgressUniqueIPs           int
 }
 
 func Load() Config {
@@ -70,15 +71,16 @@ func Load() Config {
 		provider("cams", true, 2, 2, 10*time.Minute),
 	}
 	cfg := Config{
-		SocketPath:           expandHomeToken(env("SATDOWN_SOCKET", filepath.Join(runtime, "satellite-data-downloader", "downloader.sock")), home),
-		DBPath:               expandHomeToken(env("SATDOWN_DB", filepath.Join(state, "downloader.sqlite3")), home),
-		CentralSocket:        expandHomeToken(env("SATDOWN_CENTRAL_SOCKET", filepath.Join(runtime, "satellite-data", "central.sock")), home),
-		DownloadRoot:         expandHomeToken(env("SATDOWN_DOWNLOAD_ROOT", filepath.Join(state, "delivery")), home),
-		TransfersPaused:      envBool("SATDOWN_TRANSFERS_PAUSED", false),
-		ArchiveRoot:          expandHomeToken(env("SATDOWN_ARCHIVE_ROOT", defaultArchiveRoot(home)), home),
-		ArchiveGroupWritable: envBool("SATDOWN_ARCHIVE_GROUP_WRITABLE", true),
-		ArchiveEventSocket:   expandHomeToken(env("SATDOWN_ARCHIVE_EVENT_SOCKET", filepath.Join(runtime, "satellite-data", "archive-events.sock")), home),
-		Providers:            providers,
+		SocketPath:                expandHomeToken(env("SATDOWN_SOCKET", filepath.Join(runtime, "satellite-data-downloader", "downloader.sock")), home),
+		DBPath:                    expandHomeToken(env("SATDOWN_DB", filepath.Join(state, "downloader.sqlite3")), home),
+		CentralSocket:             expandHomeToken(env("SATDOWN_CENTRAL_SOCKET", filepath.Join(runtime, "satellite-data", "central.sock")), home),
+		DownloadRoot:              expandHomeToken(env("SATDOWN_DOWNLOAD_ROOT", filepath.Join(state, "delivery")), home),
+		TransfersPaused:           envBool("SATDOWN_TRANSFERS_PAUSED", false),
+		ArchiveRoot:               expandHomeToken(env("SATDOWN_ARCHIVE_ROOT", defaultArchiveRoot(home)), home),
+		ArchiveGroupGeostationary: envBool("SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY", false),
+		ArchiveGroupWritable:      envBool("SATDOWN_ARCHIVE_GROUP_WRITABLE", true),
+		ArchiveEventSocket:        expandHomeToken(env("SATDOWN_ARCHIVE_EVENT_SOCKET", filepath.Join(runtime, "satellite-data", "archive-events.sock")), home),
+		Providers:                 providers,
 	}
 	// Each distinct observed NAT public IP contributes its own transfer slots.
 	// Duplicate WANs sharing an IP contribute no additional concurrency. The

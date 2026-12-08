@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -46,6 +47,28 @@ func (r *Runtime) ArchiveRootFor(source string) (string, error) {
 		return p.ArchiveRoot, nil
 	}
 	return r.cfg.ArchiveRoot, nil
+}
+
+// ArchiveRelativeDir maps a task's staging directory to its publication directory.
+func (r *Runtime) ArchiveRelativeDir(source, relativeDir string) string {
+	if !r.cfg.ArchiveGroupGeostationary {
+		return relativeDir
+	}
+	platform, remainder, found := strings.Cut(filepath.Clean(strings.TrimSpace(relativeDir)), string(filepath.Separator))
+	if !found {
+		return relativeDir
+	}
+	switch platform {
+	case "goes16", "goes17", "goes18", "goes19":
+		if source == "goes" {
+			return filepath.Join("goes", remainder)
+		}
+	case "himawari8", "himawari9":
+		if source == platform {
+			return filepath.Join("himawari", remainder)
+		}
+	}
+	return relativeDir
 }
 
 type providerFlow struct {
@@ -633,7 +656,9 @@ func (r *Runtime) verifyLoop(ctx context.Context, provider config.Provider, work
 				continue
 			}
 		}
-		result, err := transfer.PromoteWithOfficial(task, archiveRoot, official, provider.ArchiveRoot != "" || r.cfg.ArchiveGroupWritable)
+		archiveTask := task
+		archiveTask.RelativeDir = r.ArchiveRelativeDir(task.SourceID, task.RelativeDir)
+		result, err := transfer.PromoteWithOfficial(archiveTask, archiveRoot, official, provider.ArchiveRoot != "" || r.cfg.ArchiveGroupWritable)
 		if err != nil {
 			var collision *transfer.CollisionError
 			if errors.As(err, &collision) {

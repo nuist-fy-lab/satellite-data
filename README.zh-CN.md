@@ -180,7 +180,9 @@ docs/                          架构与运维说明文档
 | :--- | :--- | :--- |
 | `SATELLITED_STATE_DB` | 中心状态与归档索引 SQLite 数据库 | `~/.local/state/satellite-data/state.sqlite3` |
 | `SATELLITE_CENTRAL_SOCKET` | 与下载器通信的私有 Unix Socket | `$XDG_RUNTIME_DIR/satellite-data/central.sock` |
-| `SATELLITED_ARCHIVE_ROOT` | 通用卫星数据归档根目录 | `/data/archive/satellite` |
+| `SATELLITED_ARCHIVE` | 通用卫星数据归档根目录 | `/misc/nuist_data1/public_sharing/Satellite_DATA` |
 | `SATELLITED_EARTHCARE_ARCHIVE` | EarthCARE 专用归档根目录 | `/data/archive/EarthCare` |
 | `SATELLITED_ERA5_ARCHIVE` | ERA5 专用归档根目录 | `/data/archive/ERA5` |
 | `SATELLITED_HIMAWARI_ARCHIVE` | Himawari 历史归档根目录 | `/data/archive/Himawari` |
+
+下载器通过 `SATDOWN_ARCHIVE_ROOT` 使用同一通用归档。设置 `SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY=true` 后，GOES 与 Himawari 分别归档至 `goes/GOES-*` 和 `himawari/Himawari-*`，暂存按原有目录规则继续运行。

@@ -91,7 +91,9 @@ func (s *Server) adoptVerified(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	path, size, err := transfer.VerifiedArchiveReuse(input.Task, root, input.ArchivePath, input.SHA256)
+	archiveTask := input.Task
+	archiveTask.RelativeDir = s.pipeline.ArchiveRelativeDir(input.Task.SourceID, input.Task.RelativeDir)
+	path, size, err := transfer.VerifiedArchiveReuse(archiveTask, root, input.ArchivePath, input.SHA256)
 	if err != nil {
 		writeError(w, http.StatusConflict, err)
 		return

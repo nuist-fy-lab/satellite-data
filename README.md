@@ -181,7 +181,9 @@ Key environment variables for `satellited`:
 | :--- | :--- | :--- |
 | `SATELLITED_STATE_DB` | Central state & index SQLite database | `~/.local/state/satellite-data/state.sqlite3` |
 | `SATELLITE_CENTRAL_SOCKET` | Private IPC socket shared with downloader | `$XDG_RUNTIME_DIR/satellite-data/central.sock` |
-| `SATELLITED_ARCHIVE_ROOT` | General satellite archive root | `/data/archive/satellite` |
+| `SATELLITED_ARCHIVE` | General satellite archive root | `/misc/nuist_data1/public_sharing/Satellite_DATA` |
 | `SATELLITED_EARTHCARE_ARCHIVE` | Dedicated EarthCARE archive root | `/data/archive/EarthCare` |
 | `SATELLITED_ERA5_ARCHIVE` | Dedicated ERA5 archive root | `/data/archive/ERA5` |
 | `SATELLITED_HIMAWARI_ARCHIVE` | Historical Himawari archive root | `/data/archive/Himawari` |
+
+Set `SATDOWN_ARCHIVE_ROOT` to the same general archive root. With `SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY=true`, the downloader publishes GOES and Himawari data under `goes/GOES-*` and `himawari/Himawari-*` and preserves its staging layout.

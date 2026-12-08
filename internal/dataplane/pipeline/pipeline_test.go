@@ -14,6 +14,31 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/transfer"
 )
 
+func TestArchiveRelativeDirGroupsGeostationaryPlatforms(t *testing.T) {
+	runtime := &Runtime{cfg: config.Config{ArchiveGroupGeostationary: true}}
+	for _, test := range []struct{ source, relativeDir, want string }{
+		{"goes", "goes16/GOES-16/ABI", "goes/GOES-16/ABI"},
+		{"goes", "goes17/GOES-17/ABI", "goes/GOES-17/ABI"},
+		{"goes", "goes18/GOES-18/ABI", "goes/GOES-18/ABI"},
+		{"goes", "goes19/GOES-19/ABI", "goes/GOES-19/ABI"},
+		{"himawari8", "himawari8/Himawari-8/AHI", "himawari/Himawari-8/AHI"},
+		{"himawari9", "himawari9/Himawari-9/AHI", "himawari/Himawari-9/AHI"},
+		{"goes", "goes/GOES-18/ABI", "goes/GOES-18/ABI"},
+		{"modis", "modis/Terra/MODIS", "modis/Terra/MODIS"},
+		{"himawari8", "himawari9/Himawari-9/AHI", "himawari9/Himawari-9/AHI"},
+		{"goes", "goes18/../../outside", "goes18/../../outside"},
+	} {
+		if got := runtime.ArchiveRelativeDir(test.source, test.relativeDir); filepath.ToSlash(got) != test.want {
+			t.Errorf("%s %q: got %q, want %q", test.source, test.relativeDir, got, test.want)
+		}
+	}
+	runtime.cfg.ArchiveGroupGeostationary = false
+	const legacy = "goes18/GOES-18/ABI"
+	if got := runtime.ArchiveRelativeDir("goes", legacy); got != legacy {
+		t.Errorf("legacy layout: got %q, want %q", got, legacy)
+	}
+}
+
 func TestAllowedHostAcceptsNativeLAADS(t *testing.T) {
 	for _, source := range []string{"modis", "viirs"} {
 		if !allowedHost(source, "ladsweb.modaps.eosdis.nasa.gov") {
