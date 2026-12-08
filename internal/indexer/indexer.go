@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -607,6 +608,10 @@ func (i *Indexer) walkArchiveRoot(ctx context.Context, root string, shared bool,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// A configured subarchive has its own verification and exclusion rules.
+		if path != root && slices.Contains(i.sharedRoots[:], path) {
+			return filepath.SkipDir
+		}
 		if walkErr != nil {
 			if shared && path != root && errors.Is(walkErr, os.ErrPermission) {
 				if entry == nil {
@@ -636,6 +641,9 @@ func (i *Indexer) walkArchiveRoot(ctx context.Context, root string, shared bool,
 		}
 		if entry.IsDir() {
 			name := entry.Name()
+			if root == i.sharedRoots[0] && path != root && strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
 			if shared && path != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_partial_quarantine") ||
 				name == "transfer_logs" || name == "support" || name == "manifests" || name == "quarantine" || name == "_reorg_audit") {
 				return filepath.SkipDir

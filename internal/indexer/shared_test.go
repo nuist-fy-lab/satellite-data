@@ -34,8 +34,13 @@ func TestSharedFilePermissionFailureIsNotReportedAsCorruptHeader(t *testing.T) {
 
 func TestHimawariHistoricalRootExcludesAuxiliaryFiles(t *testing.T) {
 	base := t.TempDir()
-	local, hima := filepath.Join(base, "satellite"), filepath.Join(base, "Himawari")
-	if err := os.MkdirAll(local, 0o750); err != nil {
+	local := filepath.Join(base, "satellite")
+	ahi := filepath.Join(local, "himawari", "Himawari-9", "AHI")
+	hima := filepath.Join(ahi, "historical")
+	if err := os.MkdirAll(ahi, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ahi, "managed.nc"), []byte("managed data"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
@@ -61,7 +66,7 @@ func TestHimawariHistoricalRootExcludesAuxiliaryFiles(t *testing.T) {
 	idx := New(nil, store, local, "", "", hima)
 	idx.scanLocal(t.Context())
 	status, err := store.ArchiveScanStatus(t.Context())
-	if err != nil || status.Files != 2 || status.Unverified != 2 || status.Verified != 0 || status.Errors != 0 {
+	if err != nil || status.Files != 3 || status.Unverified != 2 || status.Errors != 0 {
 		t.Fatalf("historical Himawari payloads: %+v (%v)", status, err)
 	}
 	files, err := store.KnownLocalFilesBelow(t.Context(), hima)
@@ -75,7 +80,7 @@ func TestHimawariHistoricalRootExcludesAuxiliaryFiles(t *testing.T) {
 	}
 	New(nil, store, local, "", "", filepath.Join(base, "missing")).scanLocal(t.Context())
 	status, err = store.ArchiveScanStatus(t.Context())
-	if err != nil || status.Files != 2 {
+	if err != nil || status.Files != 3 {
 		t.Fatalf("missing Himawari root dropped inventory: %+v (%v)", status, err)
 	}
 }
@@ -317,7 +322,8 @@ func TestMissingSharedArchiveRootDoesNotDropLocalIndex(t *testing.T) {
 
 func TestHistoricalEarthCAREQueuesOnlyMatchingOfficialProductDay(t *testing.T) {
 	base := t.TempDir()
-	local, earth := filepath.Join(base, "satellite"), filepath.Join(base, "EarthCare")
+	local := filepath.Join(base, "satellite")
+	earth := filepath.Join(local, "earthcare")
 	for _, root := range []string{local, earth} {
 		if err := os.MkdirAll(root, 0o750); err != nil {
 			t.Fatal(err)
@@ -352,12 +358,23 @@ func TestHistoricalEarthCAREQueuesOnlyMatchingOfficialProductDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	backup := filepath.Join(earth, "_excluded_versions", "CPR_FMR_2A", "20260710")
+	if err := os.MkdirAll(backup, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backup, "ECA_EXBA_CPR_FMR_2A_20260710T020939Z_20260710T040101Z_12014E.h5"), []byte("\x89HDF\r\n\x1a\ncontent"), 0o640); err != nil {
+		t.Fatal(err)
+	}
 	product := model.Product{ProductKey: "earthcare:official:CPR_FMR_2A", SourceID: "earthcare", DataType: "CPR_FMR_2A"}
 	if err := s.UpsertProducts(t.Context(), "earthcare", []model.Product{product}); err != nil {
 		t.Fatal(err)
 	}
 	i := New(nil, s, local, earth)
 	i.scanLocal(t.Context())
+	status, err := s.ArchiveScanStatus(t.Context())
+	if err != nil || status.Files != 4 {
+		t.Fatalf("nested EarthCARE archive should index each primary file once: %+v (%v)", status, err)
+	}
 	batch, err := s.ClaimBatch(t.Context(), 7)
 	if err != nil || batch.Product != product.ProductKey || len(batch.Days) != 2 || batch.Days[0] != "2026-07-10" || batch.Days[1] != "2026-07-11" {
 		t.Fatalf("expected daily and monthly official EarthCARE lookups: %+v (%v)", batch, err)
