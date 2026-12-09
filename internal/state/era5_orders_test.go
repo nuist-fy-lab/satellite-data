@@ -18,19 +18,20 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 	defer s.Close()
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	ctx := t.Context()
-	tryOrder := func(collection string, inputs map[string]json.RawMessage) DownloadRequest {
-		order, err := s.EnqueueERA5Order(ctx, collection, start, start.AddDate(0, 0, 2), inputs)
+	tryOrder := func(collection string, from time.Time, inputs map[string]json.RawMessage) DownloadRequest {
+		order, err := s.EnqueueERA5Order(ctx, collection, from, from.AddDate(0, 0, 2), inputs)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return order
 	}
 	inputs := map[string]json.RawMessage{"variable": json.RawMessage(` ["boundary_layer_height"] `), era5daily.Mode: json.RawMessage(`true`)}
-	first := tryOrder(era5daily.SingleCollection, inputs)
-	second := tryOrder(era5daily.SingleCollection, inputs)
-	pressure := tryOrder(era5daily.PressureCollection, map[string]json.RawMessage{
+	first := tryOrder(era5daily.SingleCollection, start, inputs)
+	second := tryOrder(era5daily.SingleCollection, start, inputs)
+	pressure := tryOrder(era5daily.PressureCollection, start, map[string]json.RawMessage{
 		"variable": json.RawMessage(`["specific_humidity"]`), "pressure_level": json.RawMessage(`["850"]`), era5daily.Mode: json.RawMessage(`true`),
 	})
+	disjoint := tryOrder(era5daily.SingleCollection, first.End, inputs)
 	claim := func(collection string, want int64) {
 		t.Helper()
 		if order, ok, err := s.ClaimERA5DailyRequest(ctx, collection); err != nil || ok != (want != 0) || order.ID != want {
@@ -41,8 +42,21 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 		t.Fatalf("ordinary ERA5 worker claimed a daily request: %v, %v", ok, err)
 	}
 	claim(first.CollectionID, first.ID)
+	claim(disjoint.CollectionID, disjoint.ID)
 	claim(first.CollectionID, 0)
 	claim(pressure.CollectionID, pressure.ID)
+	if err := s.PrepareOnDemandPart(ctx, first, copernicus.Submission{CollectionID: first.CollectionID, Inputs: inputs}, first.End); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOnDemandPartStage(ctx, first.ID, "upstream_queued", "blh-job"); err != nil {
+		t.Fatal(err)
+	}
+	if available, err := s.ERA5DailyCDSSlot(ctx, disjoint); err != nil || available {
+		t.Fatalf("disjoint period received a second CDS slot for the same collection: %t, %v", available, err)
+	}
+	if available, err := s.ERA5DailyCDSSlot(ctx, pressure); err != nil || !available {
+		t.Fatalf("different collection did not receive a CDS slot: %t, %v", available, err)
+	}
 	submission := copernicus.Submission{CollectionID: pressure.CollectionID, Inputs: map[string]json.RawMessage{
 		"variable": json.RawMessage(`["specific_humidity"]`),
 	}}
@@ -53,7 +67,7 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := s.RecentERA5Orders(ctx, "")
-	if err != nil || len(status) != 3 || status[0].ID != pressure.ID || status[0].Stage != "upstream_queued" {
+	if err != nil || len(status) != 4 || status[1].ID != pressure.ID || status[1].Stage != "upstream_queued" {
 		t.Fatalf("ERA5 queue lost upstream state: %+v, %v", status, err)
 	}
 	if err := s.AdvanceERA5DailyOrder(ctx, first, first.End, 2); err != nil {

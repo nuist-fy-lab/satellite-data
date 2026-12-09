@@ -162,6 +162,18 @@ func (s *Store) ERA5ResultTask(ctx context.Context, requestID int64, jobID strin
 	return id, err
 }
 
+func (s *Store) ERA5DailyCDSSlot(ctx context.Context, request DownloadRequest) (bool, error) {
+	var available bool
+	err := s.db.QueryRowContext(ctx, `SELECT NOT EXISTS(
+		SELECT 1 FROM era5_order_parts p JOIN era5_daily_requests d ON d.request_id=p.request_id
+		JOIN download_requests r ON r.id=p.request_id
+		WHERE r.collection_id=? AND r.id<>? AND p.start_ts=r.cursor_ts
+		AND (p.job_id<>'' OR p.stage='submitting')
+		AND r.state NOT IN ('done','failed','cancelled','canceled'))`,
+		request.CollectionID, request.ID).Scan(&available)
+	return available, err
+}
+
 func (s *Store) CompleteERA5DailyPart(ctx context.Context, request DownloadRequest, job string) error {
 	_, err := s.writer.ExecContext(ctx, `DELETE FROM era5_order_parts WHERE request_id=? AND start_ts=? AND job_id=?`,
 		request.ID, formatTime(request.Cursor), job)

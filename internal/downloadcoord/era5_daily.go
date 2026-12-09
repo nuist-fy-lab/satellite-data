@@ -29,6 +29,15 @@ func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.Downlo
 	}
 	part, err := c.store.OnDemandOrderPart(ctx, request)
 	if err == nil {
+		if part.JobID == "" && part.Stage != "submitting" {
+			ready, err := c.store.ERA5DailyCDSSlot(ctx, request)
+			if err != nil {
+				return err
+			}
+			if !ready {
+				return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
+			}
+		}
 		return c.mergeERA5CDSPart(ctx, request, part)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -84,7 +93,7 @@ func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, 
 		return nil, err
 	}
 	defer os.RemoveAll(staging)
-	fetchCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
+	fetchCtx, cancel := context.WithTimeout(ctx, 14*time.Minute)
 	defer cancel()
 	progress, finish := c.daily.StartGEE(id, batch)
 	defer finish()

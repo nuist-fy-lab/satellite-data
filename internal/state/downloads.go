@@ -179,12 +179,16 @@ func (s *Store) ClaimDownloadRequest(ctx context.Context, providerID string) (Do
 }
 
 func (s *Store) ClaimERA5DailyRequest(ctx context.Context, collection string) (DownloadRequest, bool, error) {
-	// Keep a single order per collection in flight. Later orders plan against
-	// the archive after the preceding order has published its files.
-	return s.claimDownloadRequest(ctx, `id=(SELECT r.id FROM era5_daily_requests d
+	// Preserve FIFO order for overlapping dates so that queued work can reuse
+	// files from earlier requests. Disjoint periods can use GEE while CDS queues.
+	return s.claimDownloadRequest(ctx, `id IN (SELECT r.id FROM era5_daily_requests d
 		JOIN download_requests r ON r.id=d.request_id
-		WHERE r.collection_id=? AND r.state NOT IN ('done','failed','cancelled','canceled')
-		ORDER BY r.id LIMIT 1)`, collection)
+		WHERE r.collection_id=? AND NOT EXISTS (
+			SELECT 1 FROM era5_daily_requests earlier
+			JOIN download_requests p ON p.id=earlier.request_id
+			WHERE p.collection_id=r.collection_id AND p.id<r.id
+			AND p.start_ts<r.end_ts AND p.end_ts>r.start_ts
+			AND p.state NOT IN ('done','failed','cancelled','canceled')))`, collection)
 }
 
 func (s *Store) claimDownloadRequest(ctx context.Context, filter, value string) (DownloadRequest, bool, error) {

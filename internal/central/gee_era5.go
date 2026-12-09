@@ -46,7 +46,7 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	if err != nil {
 		return files, err
 	}
-	client.Timeout = 24 * time.Second
+	client.Timeout = 2 * time.Minute
 	defer client.CloseIdleConnections()
 	token, err := geeAccessToken(ctx, account, client)
 	if err != nil {
@@ -125,8 +125,14 @@ func geeERA5Pixels(ctx context.Context, client *http.Client, project string, tok
 	}
 	const maxBytes = 16 << 20
 	raster, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, maxBytes+1), progress))
-	if err != nil || len(raster) > maxBytes || !bytes.HasPrefix(raster, []byte("\x93NUMPY")) {
-		return errors.New("GEE ERA5 payload is not a complete NPY raster")
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("GEE ERA5 raster timed out after %d bytes", len(raster))
+		}
+		return fmt.Errorf("GEE ERA5 raster transfer interrupted after %d bytes", len(raster))
+	}
+	if len(raster) > maxBytes || !bytes.HasPrefix(raster, []byte("\x93NUMPY")) {
+		return errors.New("GEE ERA5 payload is not a supported NPY raster")
 	}
 	return os.WriteFile(file, raster, 0600)
 }
