@@ -105,6 +105,25 @@ test('monitor control redraws immediately and neither it nor calendar changes af
   assert.equal(h.requests.length, 0);
 });
 
+test('satellite transfer monitoring excludes ERA5 and CAMS from totals, charts and provider rows', () => {
+  const h = harness();
+  h.run(`
+    const live = ['goes', 'era5', 'cams'].map((source_id, i) => ({
+      source_id, enabled:true, bytes_per_second:1024 * (i + 1), active_transfers:i + 1, transfer_concurrency:5,
+    }));
+    state.downloads.history.payload = {generated_at:'now', providers:live.map(item => ({
+      source_id:item.source_id, points:[{...item,sampled_at:'2026-12-01T00:00:00Z'}],
+    }))};
+    drawDownloadChart = (id, points) => { document.querySelector('#' + id).textContent = points[0].bytes_per_second; };
+    renderDownloadProviders(live);
+  `);
+  assert.deepEqual(h.element('#download-monitor-provider').options.map(option => option.value), ['all', 'goes']);
+  assert.equal(h.element('#download-kpi-active').textContent, '1 / 5');
+  assert.equal(h.element('#download-kpi-rate').textContent, '1.0 KiB/s');
+  assert.equal(h.element('#download-chart-rate').textContent, 1024);
+  assert.doesNotMatch(h.element('#download-providers').innerHTML, /ERA5|CAMS/i);
+});
+
 test('timestamps handle offsets and date rollover without using the browser timezone', () => {
   const h = harness();
   assert.equal(h.context.downloadTimestamp('2026-10-06T00:30:00+08:00', 'UTC'), '2026-10-05 16:30 UTC');

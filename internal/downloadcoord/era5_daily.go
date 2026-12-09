@@ -20,19 +20,12 @@ import (
 )
 
 type era5GEESource interface {
-	FetchDailyERA5(context.Context, era5daily.Batch, string) (map[int]string, error)
+	FetchDailyERA5(context.Context, era5daily.Batch, string, *era5daily.GEEProgress) (map[int]string, error)
 }
 
 func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.DownloadRequest, inputs map[string]json.RawMessage) error {
 	if c.daily == nil {
 		return errors.New("the daily ERA5 archive is unavailable")
-	}
-	ready, err := c.store.FirstDailyERA5Order(ctx, request.ID, request.CollectionID)
-	if err != nil {
-		return err
-	}
-	if !ready {
-		return c.store.DeferDownloadOrder(ctx, request.ID, 30*time.Second)
 	}
 	part, err := c.store.OnDemandOrderPart(ctx, request)
 	if err == nil {
@@ -93,11 +86,14 @@ func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, 
 	defer os.RemoveAll(staging)
 	fetchCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
-	result, fetchErr := source.FetchDailyERA5(fetchCtx, batch, staging)
+	progress, finish := c.daily.StartGEE(id, batch)
+	defer finish()
+	result, fetchErr := source.FetchDailyERA5(fetchCtx, batch, staging, progress)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if len(result) > 0 {
+		progress.Archive()
 		if _, err := c.daily.MergeGEE(ctx, batch, result); err != nil {
 			return nil, err
 		}
@@ -175,6 +171,20 @@ func (c *Coordinator) mergeERA5CDSPart(ctx context.Context, request state.Downlo
 	case "failed":
 		return c.store.FailDownloadOrder(ctx, request.ID, fmt.Errorf("CDS download %d failed", id))
 	default:
+		stage := "transfer_queued"
+		switch task.State {
+		case "downloading":
+			stage = "downloading"
+		case "verifying", "verify_wait", "promoting":
+			stage = "verifying"
+		case "waiting_auth":
+			stage = "waiting_auth"
+		}
+		if stage != part.Stage {
+			if err := c.store.SetOnDemandPartStage(ctx, request.ID, stage, part.JobID); err != nil {
+				return err
+			}
+		}
 		return c.store.DeferDownloadOrder(ctx, request.ID, 10*time.Second)
 	}
 	if task.SourceID != request.SourceID || task.GranuleID != request.SourceID+":"+part.JobID || !filepath.IsAbs(task.ArchivePath) {
@@ -186,6 +196,11 @@ func (c *Coordinator) mergeERA5CDSPart(ctx context.Context, request state.Downlo
 	}
 	batch := era5daily.Batch{Start: part.Start.Format(time.DateOnly), End: part.End.Format(time.DateOnly),
 		Variable: selection.Variables[0], Hours: selection.Hours, Levels: selection.Levels}
+	if part.Stage != "archiving" {
+		if err := c.store.SetOnDemandPartStage(ctx, request.ID, "archiving", part.JobID); err != nil {
+			return err
+		}
+	}
 	if _, err := c.daily.MergeCDS(ctx, batch, task.ArchivePath); err != nil {
 		return err
 	}

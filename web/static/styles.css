@@ -617,7 +617,7 @@ button.year-product-heading:hover{color:var(--info-fg)}
 #era5-view{font-size:16px;line-height:1.5}
 #era5-view :where(button,input,select,option,fieldset,legend,label,summary,output,dt,dd,th,td,p,a,small,.form-error){font-size:16px}
 #era5-view [hidden]{display:none!important}
-#era5-view .era5-header{margin-bottom:24px}
+#era5-view .era5-header{margin-bottom:24px;flex-wrap:wrap}
 .era5-header h1{font-size:26px;margin:0}
 #era5-view .era5-tabs button{min-height:44px;padding-inline:16px}
 #era5-view .era5-tabs button.active{background:var(--fg);color:white}
@@ -659,6 +659,21 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .era5-archive-hours{display:grid;gap:8px}
 .era5-archive-hours div{display:grid;gap:2px;padding:7px;text-align:center;border:1px solid var(--line);border-radius:5px;color:var(--muted)}
 .era5-archive-hours div.present{border-color:var(--info-bg);background:var(--info-bg);color:var(--info-fg)}
+#era5-monitor-panel h2{font-size:20px;margin:0 0 10px}
+#era5-monitor-panel h3{font-size:18px;margin:0}
+#era5-monitor-status:empty{display:none}
+#era5-monitor-status{margin:0}
+.era5-transfer-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.era5-transfer-grid p{margin:0}
+.era5-transfer-grid p+p{margin-top:6px}
+.era5-queue{list-style:none;padding:0;margin:0}
+.era5-queue li{display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,1fr) max-content;gap:4px 16px;padding:12px 0;border-block-start:1px solid var(--line)}
+.era5-queue li>span{overflow-wrap:anywhere}
+.era5-queue .era5-queue-empty{display:block}
+.era5-queue-progress{color:var(--muted)}
+.era5-queue-stage{font-weight:650}
+.era5-queue-stage[data-stage="done"]{color:var(--good-fg)}
+.era5-queue-stage:is([data-stage="failed"],[data-stage="waiting_auth"]){color:var(--red)}
 #era5-view :is(.inventory-summary span,.inventory-month span,.inventory-month strong,.inventory-weekday,.inventory-day,.inventory-day strong,.inventory-unresolved,.inventory-variables,.inventory-dataset>header span,.inventory-table-wrap table){font-size:16px}
 #era5-view .inventory-detail h2{font-size:18px}
 #era5-view .inventory-months{grid-template-columns:repeat(auto-fit,minmax(68px,1fr))}
@@ -667,6 +682,11 @@ button.year-product-heading:hover{color:var(--info-fg)}
   .era5-workspace,.era5-archive-grid{grid-template-columns:minmax(0,1fr)}
   .era5-filter-row{grid-template-columns:repeat(2,minmax(0,1fr))}
   .era5-archive-days{max-height:245px}
+}
+@media(max-width:600px){
+  .era5-transfer-grid{grid-template-columns:minmax(0,1fr)}
+  .era5-queue li{grid-template-columns:minmax(0,1fr) max-content}
+  .era5-queue-progress{grid-row:2;grid-column:1/-1}
 }
 @media(max-width:365px){
   .era5-variable-checks,.era5-date-range{grid-template-columns:minmax(0,1fr)}

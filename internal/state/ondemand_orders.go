@@ -156,19 +156,6 @@ func saveOnDemandInputs(ctx context.Context, tx *sql.Tx, id int64, encoded strin
 	return nil
 }
 
-// Only one daily order may own outstanding ERA5 requests. Subsequent orders
-// check the shared files before acquiring anything from an upstream provider.
-func (s *Store) FirstDailyERA5Order(ctx context.Context, id int64, collection string) (bool, error) {
-	var first int64
-	err := s.db.QueryRowContext(ctx, `SELECT r.id FROM era5_daily_requests d
- JOIN download_requests r ON r.id=d.request_id
- WHERE r.collection_id=? AND r.state NOT IN ('done','failed','cancelled','canceled') ORDER BY r.id LIMIT 1`, collection).Scan(&first)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return first == id, err
-}
-
 func (s *Store) ERA5ResultTask(ctx context.Context, requestID int64, jobID string) (int64, error) {
 	var id int64
 	err := s.db.QueryRowContext(ctx, `SELECT downloader_task_id FROM era5_result_manifest WHERE request_id=? AND job_id=?`, requestID, jobID).Scan(&id)
@@ -226,7 +213,9 @@ func (s *Store) PrepareOnDemandPart(ctx context.Context, request DownloadRequest
 }
 
 func (s *Store) SetOnDemandPartStage(ctx context.Context, id int64, stage, jobID string) error {
-	if stage != "pending" && stage != "submitting" && stage != "submitted" {
+	switch stage {
+	case "pending", "submitting", "submitted", "upstream_queued", "upstream_running", "result_ready", "transfer_queued", "downloading", "verifying", "archiving", "waiting_auth":
+	default:
 		return errors.New("invalid on-demand stage")
 	}
 	result, err := s.writer.ExecContext(ctx, `UPDATE era5_order_parts SET stage=?,job_id=? WHERE request_id=?`, stage, jobID, id)

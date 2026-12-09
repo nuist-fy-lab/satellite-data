@@ -31,19 +31,35 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 	pressure := tryOrder(era5daily.PressureCollection, map[string]json.RawMessage{
 		"variable": json.RawMessage(`["specific_humidity"]`), "pressure_level": json.RawMessage(`["850"]`), era5daily.Mode: json.RawMessage(`true`),
 	})
-	ready := func(order DownloadRequest, want bool) {
+	claim := func(collection string, want int64) {
 		t.Helper()
-		if ok, err := s.FirstDailyERA5Order(ctx, order.ID, order.CollectionID); err != nil || ok != want {
-			t.Fatalf("ready for %d: %v, %v", order.ID, ok, err)
+		if order, ok, err := s.ClaimERA5DailyRequest(ctx, collection); err != nil || ok != (want != 0) || order.ID != want {
+			t.Fatalf("claim for %s: %d, %v, %v, want %d", collection, order.ID, ok, err, want)
 		}
 	}
-	ready(first, true)
-	ready(second, false)
-	ready(pressure, true)
+	if _, ok, err := s.ClaimDownloadRequest(ctx, "era5"); err != nil || ok {
+		t.Fatalf("ordinary ERA5 worker claimed a daily request: %v, %v", ok, err)
+	}
+	claim(first.CollectionID, first.ID)
+	claim(first.CollectionID, 0)
+	claim(pressure.CollectionID, pressure.ID)
+	submission := copernicus.Submission{CollectionID: pressure.CollectionID, Inputs: map[string]json.RawMessage{
+		"variable": json.RawMessage(`["specific_humidity"]`),
+	}}
+	if err := s.PrepareOnDemandPart(ctx, pressure, submission, pressure.End); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOnDemandPartStage(ctx, pressure.ID, "upstream_queued", "q-job"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.RecentERA5Orders(ctx, "")
+	if err != nil || len(status) != 3 || status[0].ID != pressure.ID || status[0].Stage != "upstream_queued" {
+		t.Fatalf("ERA5 queue lost upstream state: %+v, %v", status, err)
+	}
 	if err := s.AdvanceERA5DailyOrder(ctx, first, first.End, 2); err != nil {
 		t.Fatal(err)
 	}
-	ready(second, true)
+	claim(second.CollectionID, second.ID)
 	complete, err := s.DownloadRequest(ctx, first.ID)
 	if err != nil || complete.State != "done" || complete.FilesDone != 2 {
 		t.Fatalf("daily order lost archive progress: %+v, %v", complete, err)

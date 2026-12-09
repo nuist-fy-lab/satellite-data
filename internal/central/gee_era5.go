@@ -22,7 +22,7 @@ import (
 
 // FetchDailyERA5 returns the hours read from the Earth Engine catalogue. The
 // caller can archive them before submitting the remaining hours to CDS.
-func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, staging string) (map[int]string, error) {
+func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress) (map[int]string, error) {
 	files := make(map[int]string, len(batch.Hours))
 	credentials, err := s.Store.Pools(ctx)
 	if err != nil {
@@ -64,8 +64,10 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 		limit <- struct{}{}
 		workers.Go(func() {
 			defer func() { <-limit }()
+			progress.StartHour()
 			file := filepath.Join(staging, fmt.Sprintf("%02d.npy", hour))
-			err := geeERA5Pixels(ctx, client, project, token, day.Add(time.Duration(hour)*time.Hour), batch.Variable, batch.Levels, file)
+			err := geeERA5Pixels(ctx, client, project, token, day.Add(time.Duration(hour)*time.Hour), batch.Variable, batch.Levels, file, progress)
+			progress.FinishHour(err == nil)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -79,7 +81,7 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	return files, downloadError
 }
 
-func geeERA5Pixels(ctx context.Context, client *http.Client, project string, token *oauth2.Token, at time.Time, variable era5daily.Variable, levels []int, file string) error {
+func geeERA5Pixels(ctx context.Context, client *http.Client, project string, token *oauth2.Token, at time.Time, variable era5daily.Variable, levels []int, file string, progress io.Writer) error {
 	value := func(v any) any { return map[string]any{"constantValue": v} }
 	call := func(name string, arguments map[string]any) any {
 		return map[string]any{"functionInvocationValue": map[string]any{"functionName": name, "arguments": arguments}}
@@ -122,7 +124,7 @@ func geeERA5Pixels(ctx context.Context, client *http.Client, project string, tok
 		return fmt.Errorf("GEE ERA5 pixel request returned HTTP %d", resp.StatusCode)
 	}
 	const maxBytes = 16 << 20
-	raster, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	raster, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, maxBytes+1), progress))
 	if err != nil || len(raster) > maxBytes || !bytes.HasPrefix(raster, []byte("\x93NUMPY")) {
 		return errors.New("GEE ERA5 payload is not a complete NPY raster")
 	}

@@ -40,7 +40,7 @@ const state = {
   indexConnection: 'connecting',
   dayPoll: 0,
   detailSeq: 0,
-  era5: {catalog: [], selected: null, schema: null, seq: 0, catalogSeq: 0, submitting: false, checking: false, inventory: null, inventorySeq: 0},
+  era5: {catalog: [], selected: null, schema: null, seq: 0, catalogSeq: 0, submitting: false, checking: false, inventory: null, inventorySeq: 0, tab: 'inventory', monitorRequest: null, monitorTimer: null},
   encyclopedia: {catalog: [], loading: 0, module: null},
   monitor: {
     window: localStorage.getItem('satellite-data-monitor-window') || '1h',
@@ -259,6 +259,7 @@ function setView(id) {
     clearTimeout(state.downloads.poll);
     stopDownloadsStreams();
   }
+  if (id !== 'era5-view') stopERA5Monitor();
   document.querySelectorAll('.view').forEach(node => node.classList.toggle('active', node.id === id));
   document.querySelectorAll('.nav-item').forEach(node => node.classList.toggle('active', node.dataset.view === id));
 }
@@ -294,7 +295,7 @@ function loadViewContent(id) {
   if (id === 'access-view') { if (state.access.user?.role === 'admin') loadAccess(); loadCLIKeys().catch(error => { $('#cli-key-error').textContent = error.message; }); }
   if (id === 'monitor-view') loadMonitor(true);
   if (id === 'downloads-view') { initializeDownloadSubmit(); loadDownloads(true); }
-  if (id === 'era5-view') selectERA5Tab($('[data-era5-tab="download"]').classList.contains('active') ? 'download' : 'inventory');
+  if (id === 'era5-view') selectERA5Tab(state.era5.tab);
   if (id === 'catalog-view') { renderSources(); loadEncyclopedia(); }
 }
 
@@ -983,7 +984,8 @@ async function submitERA5(event) {
       $('#era5-job-id').value = result.jobID;
       $('#era5-status').textContent = `CDS ${result.status} · ${result.jobID}`;
     } else {
-      $('#era5-status').textContent = result.created ? `已提交归档订单 #${result.task_id}` : `已有归档订单 #${result.task_id}`;
+      const id = result.download?.id ?? result.task_id;
+      $('#era5-status').textContent = result.created ? `已提交归档订单 #${id}` : `已有归档订单 #${id}`;
       $('#era5-order-link').classList.remove('hidden');
     }
   } catch (error) {
@@ -1193,16 +1195,85 @@ async function loadERA5Inventory() {
 }
 
 function selectERA5Tab(tab) {
+  state.era5.tab = tab;
+  stopERA5Monitor();
   document.querySelectorAll('[data-era5-tab]').forEach(node => {
     const selected = node.dataset.era5Tab === tab;
     node.classList.toggle('active', selected);
     node.setAttribute('aria-selected', String(selected));
     node.tabIndex = selected ? 0 : -1;
+    $('#' + node.getAttribute('aria-controls')).classList.toggle('hidden', !selected);
   });
-  $('#era5-panel').classList.toggle('hidden', tab !== 'download');
-  $('#era5-inventory-panel').classList.toggle('hidden', tab !== 'inventory');
   if (tab === 'inventory') return loadERA5Archive();
   if (tab === 'download') return loadERA5Catalog();
+  return loadERA5Activity();
+}
+
+function stopERA5Monitor() {
+  clearTimeout(state.era5.monitorTimer);
+  state.era5.monitorRequest?.abort();
+  state.era5.monitorRequest = null;
+}
+
+async function loadERA5Activity() {
+  const request = new AbortController();
+  state.era5.monitorRequest = request;
+  try {
+    const payload = await json('/api/v1/era5/activity', {signal: request.signal});
+    if (request.signal.aborted) return;
+    renderERA5Activity(payload);
+    $('#era5-monitor-status').textContent = '';
+  } catch (error) {
+    if (request.signal.aborted) return;
+    $('#era5-monitor-status').textContent = error.message;
+  } finally {
+    if (!request.signal.aborted) state.era5.monitorTimer = setTimeout(loadERA5Activity, 4000);
+  }
+}
+
+const era5Stages = {
+  pending: '等待调度', discovering: '检查归档', retry_wait: '等待重试',
+  submitting: '提交 CDS', submitted: '已提交 CDS', upstream_queued: 'CDS 排队',
+  upstream_running: 'CDS 处理中', result_ready: '准备下载', transfer_queued: '下载排队',
+  waiting_auth: '等待授权', downloading: '下载中', transferring: '等待传输完成',
+  verifying: '校验中', archiving: '写入归档', done: '已完成', failed: '失败',
+  cancelled: '已取消', canceled: '已取消',
+};
+
+function renderERA5Activity({orders = [], gee = [], cds}) {
+  const now = Date.now();
+  const earthEngine = gee.map(batch => {
+    const rate = batch.bytes / Math.max(1, (now - Date.parse(batch.started_at)) / 1000);
+    const activity = batch.stage === 'archiving' ? '写入归档' : `${batch.active} 个请求进行中 · 本批平均 ${downloadRate(rate)}`;
+    const failed = batch.failed ? ` · ${batch.failed} 个待回退` : '';
+    return `<p><strong>${esc(batch.variable)} · ${esc(batch.day)}</strong></p><p>${esc(activity)} · 已取回 ${batch.received} / ${batch.hours} 时次${failed}</p>`;
+  }).join('');
+  const states = cds?.states || {};
+  const transfer = cds?.enabled
+    ? `<p><strong>${downloadRate(cds.bytes_per_second)}</strong> · ${cds.active_transfers} 个文件下载中</p>
+      <p>${(states.queued || 0) + (states.retry_wait || 0)} 个传输排队 · ${(states.verifying || 0) + (states.verify_wait || 0) + (states.promoting || 0)} 个待校验或校验中</p>`
+    : cds ? '下载已停用' : '下载状态暂不可用';
+  const queue = orders.map(order => {
+    const batch = gee.find(item => item.order_id === order.id);
+    const stage = batch?.stage || order.stage;
+    const label = batch && stage === 'downloading' ? 'GEE 取数中' : era5Stages[stage] || '处理中';
+    const variableName = id => state.era5.dailyProfile?.variables.find(item => item.id === id)?.code || id.replaceAll('_', ' ');
+    const variables = batch?.variable || (order.variables || []).slice(0, 3).map(variableName).join('、');
+    const more = !batch && order.variables?.length > 3 ? ` 等 ${order.variables.length} 个` : '';
+    const day = batch?.day || (order.part_start || (stage === 'done' ? order.start : order.cursor)).slice(0, 10);
+    const coverage = order.files_done ? ` · 已完成 ${order.files_done} 个${order.daily ? '日' : ''}文件` : '';
+    return `<li><span><strong>#${order.id}</strong> ${esc(variables + more)}</span>
+      <span class="era5-queue-progress">${esc(day + coverage)}</span>
+      <span class="era5-queue-stage" data-stage="${esc(stage)}">${label}</span></li>`;
+  }).join('');
+  for (const [id, content] of [
+    ['era5-gee-transfer', earthEngine || '暂无活动传输'],
+    ['era5-cds-transfer', transfer],
+    ['era5-queue', queue || '<li class="era5-queue-empty">暂无 ERA5 任务</li>'],
+  ]) {
+    const node = $('#' + id);
+    if (node.innerHTML !== content) node.innerHTML = content;
+  }
 }
 
 async function loadEncyclopedia() {
@@ -4465,8 +4536,10 @@ function downloadTaskDetails(task) {
 
 const downloadWindowSeconds = {realtime: 300, '1h': 3600, '3h': 10800, '6h': 21600, '12h': 43200, '1d': 86400, '2d': 172800, '1w': 604800};
 
-function downloadHistoryPoints(payload, source) {
-  const sources = (payload?.providers || []).filter(item => source === 'all' || item.source_id === source);
+const satelliteDownloadProviders = items => (items || []).filter(item => !onDemandSource(item.source_id));
+
+function downloadHistoryPoints(providers, source) {
+  const sources = providers.filter(item => source === 'all' || item.source_id === source);
   if (source !== 'all') return sources[0]?.points || [];
   const buckets = new Map();
   for (const provider of sources) for (const point of provider.points || []) {
@@ -4549,14 +4622,16 @@ function drawDownloadChart(id, points, metric, bucketSeconds, windowName) {
 
 function renderDownloadMonitor(statuses, liveAvailable) {
   const history = state.downloads.history;
+  const live = satelliteDownloadProviders(statuses);
+  const historical = satelliteDownloadProviders(history.payload?.providers);
   const selector = $('#download-monitor-provider');
-  const available = uniqueSorted([...statuses.map(item => item.source_id), ...(history.payload?.providers || []).map(item => item.source_id)]);
+  const available = uniqueSorted([...live, ...historical].map(item => item.source_id));
   selector.replaceChildren(new Option('全部数据源', 'all'));
   for (const source of available) selector.add(new Option(accessSourceName(source), source));
   if (history.selected !== 'all' && !available.includes(history.selected)) history.selected = 'all';
   selector.value = history.selected;
   document.querySelectorAll('[data-download-window]').forEach(button => button.classList.toggle('active', button.dataset.downloadWindow === history.window));
-  const selected = history.selected === 'all' ? statuses.filter(item => item.enabled) : statuses.filter(item => item.source_id === history.selected);
+  const selected = history.selected === 'all' ? live.filter(item => item.enabled) : live.filter(item => item.source_id === history.selected);
   const total = key => selected.reduce((sum, item) => sum + (Number(item[key]) || 0), 0);
   const active = total('active_transfers');
   const allowed = selected.reduce((sum, item) => sum + (Number(item.adaptive_concurrency ?? item.transfer_concurrency) || 0), 0);
@@ -4568,13 +4643,13 @@ function renderDownloadMonitor(statuses, liveAvailable) {
   $('#download-kpi-queued').textContent = hasLive ? String(queued) : '—';
   $('#download-chart-rate-now').textContent = hasLive ? downloadRate(rate) : '—';
   $('#download-chart-active-now').textContent = hasLive ? `${active} / ${allowed}` : '—';
-  const samples = history.selected === 'all' ? (history.payload?.providers || []) : (history.payload?.providers || []).filter(item => item.source_id === history.selected);
+  const samples = history.selected === 'all' ? historical : historical.filter(item => item.source_id === history.selected);
   const last = Math.max(0, ...samples.map(item => new Date(item.latest?.sampled_at).getTime() || 0));
   const age = Date.now() - last;
   $('#download-kpi-sampled').textContent = !last ? '等待样本' : age > 45_000 ? '采样中断' : downloadMonitorTime(last);
   const chartKey = `${history.window}|${history.selected}|${history.displayZone}|${history.payload?.generated_at || ''}`;
   if (history.chartKey !== chartKey) {
-    const points = downloadHistoryPoints(history.payload, history.selected);
+    const points = downloadHistoryPoints(historical, history.selected);
     drawDownloadChart('download-chart-rate', points, 'rate', Number(history.payload?.bucket_seconds) || 15, history.window);
     drawDownloadChart('download-chart-active', points, 'active', Number(history.payload?.bucket_seconds) || 15, history.window);
     history.chartKey = chartKey;
@@ -4634,7 +4709,7 @@ function mergeLinkHistory(previous, incoming, windowName) {
 
 function renderDownloadProviders(statuses, liveAvailable = true) {
   renderDownloadMonitor(statuses, liveAvailable);
-  $('#download-providers').innerHTML = statuses.map(item => {
+  $('#download-providers').innerHTML = satelliteDownloadProviders(statuses).map(item => {
     const states = item.states || {};
     const waiting = (states.queued || 0) + (states.retry_wait || 0);
     const verifyPending = (states.verifying || 0) + (states.verify_wait || 0);
@@ -5909,15 +5984,23 @@ function bind() {
     const button = event.target.closest('[data-era5-extend]');
     if (button) extendERA5ArchiveDay(button.dataset.era5Extend);
   });
-  document.querySelectorAll('[data-era5-tab]').forEach(node => {
+  $('#era5-order-link').addEventListener('click', () => {
+    if (isCAMS(state.era5.selected)) navigateView('downloads-view', 'push');
+    else {
+      selectERA5Tab('monitor');
+      $('#era5-tab-monitor').focus();
+    }
+  });
+  const era5Tabs = [...document.querySelectorAll('[data-era5-tab]')];
+  era5Tabs.forEach((node, index) => {
     node.addEventListener('click', () => selectERA5Tab(node.dataset.era5Tab));
     node.addEventListener('keydown', event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
-      const alternate = event.key === 'Home' ? 'inventory' : event.key === 'End' ? 'download' :
-        (node.dataset.era5Tab === 'inventory' ? 'download' : 'inventory');
-      selectERA5Tab(alternate);
-      $('#era5-tab-' + alternate).focus();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? era5Tabs.length - 1 :
+        (index + (event.key === 'ArrowLeft' ? -1 : 1) + era5Tabs.length) % era5Tabs.length;
+      selectERA5Tab(era5Tabs[next].dataset.era5Tab);
+      era5Tabs[next].focus();
     });
   });
   document.querySelectorAll('[data-catalog-tab]').forEach(node => node.addEventListener('click', () => {

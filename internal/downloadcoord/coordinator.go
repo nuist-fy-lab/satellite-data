@@ -48,18 +48,22 @@ func New(registry *provider.Registry, store *state.Store, client *downloader.Cli
 
 func (c *Coordinator) Run(ctx context.Context) {
 	for _, providerID := range sourceaccess.IDs() {
-		providerID := providerID
-		c.wg.Add(1)
-		go func() {
-			defer c.wg.Done()
-			c.discoveryLoop(ctx, providerID)
-		}()
+		c.wg.Go(func() {
+			c.discoveryLoop(ctx, providerID, func(ctx context.Context) (state.DownloadRequest, bool, error) {
+				return c.store.ClaimDownloadRequest(ctx, providerID)
+			})
+		})
 	}
-	c.wg.Add(1)
-	go func() {
-		defer c.wg.Done()
-		c.monitorLoop(ctx)
-	}()
+	if c.daily != nil {
+		for _, collection := range []string{era5daily.SingleCollection, era5daily.PressureCollection} {
+			c.wg.Go(func() {
+				c.discoveryLoop(ctx, collection, func(ctx context.Context) (state.DownloadRequest, bool, error) {
+					return c.store.ClaimERA5DailyRequest(ctx, collection)
+				})
+			})
+		}
+	}
+	c.wg.Go(func() { c.monitorLoop(ctx) })
 }
 
 func ProviderForSource(sourceID string) (string, bool) {
@@ -75,7 +79,7 @@ func ProviderForSource(sourceID string) (string, bool) {
 	}
 }
 
-func (c *Coordinator) discoveryLoop(ctx context.Context, providerID string) {
+func (c *Coordinator) discoveryLoop(ctx context.Context, providerID string, claim func(context.Context) (state.DownloadRequest, bool, error)) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -84,7 +88,7 @@ func (c *Coordinator) discoveryLoop(ctx context.Context, providerID string) {
 			return
 		case <-timer.C:
 		}
-		request, ok, err := c.store.ClaimDownloadRequest(ctx, providerID)
+		request, ok, err := claim(ctx)
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
 				slog.Warn("claim download discovery", "provider", providerID, "error", err)

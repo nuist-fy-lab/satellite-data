@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,6 +19,9 @@ type Runtime struct {
 	Root   string
 	Legacy string
 	Python string
+
+	mu  sync.Mutex
+	gee map[int64]*GEEProgress
 }
 
 type Batch struct {

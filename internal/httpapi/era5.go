@@ -9,10 +9,53 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/central"
+	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
+	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
+
+func (s *Server) era5Activity(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	user, ok := s.orderUser(w, r)
+	if !ok {
+		return
+	}
+	if s.store == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 队列"))
+		return
+	}
+	owner := user.ID
+	if user.Role == "admin" {
+		owner = ""
+	}
+	items, err := s.store.RecentERA5Orders(r.Context(), owner)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 队列"))
+		return
+	}
+	gee := make([]era5daily.GEEActivity, 0)
+	if s.central != nil && s.central.DailyArchive != nil {
+		for _, batch := range s.central.DailyArchive.GEEActivity() {
+			if slices.ContainsFunc(items, func(order state.ERA5OrderActivity) bool { return order.ID == batch.OrderID }) {
+				gee = append(gee, batch)
+			}
+		}
+	}
+	var cds *downloader.ProviderStatus
+	if s.downloader != nil {
+		statuses, err := s.downloader.Providers(r.Context())
+		if err == nil {
+			index := slices.IndexFunc(statuses, func(status downloader.ProviderStatus) bool { return status.SourceID == copernicus.ERA5 })
+			if index >= 0 {
+				statuses[index].AuthRef = ""
+				cds = &statuses[index]
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"orders": items, "gee": gee, "cds": cds})
+}
 
 func (s *Server) era5DailyInventory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

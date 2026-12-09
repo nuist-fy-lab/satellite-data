@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=47">
+  <link rel="stylesheet" href="/styles.css?v=48">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -199,6 +199,7 @@
         <div class="coverage-switch era5-tabs" role="tablist" aria-label="再分析数据">
           <button type="button" role="tab" id="era5-tab-inventory" data-era5-tab="inventory" class="active" aria-controls="era5-inventory-panel" aria-selected="true">归档</button>
           <button type="button" role="tab" id="era5-tab-download" data-era5-tab="download" aria-controls="era5-panel" aria-selected="false" tabindex="-1">新建任务</button>
+          <button type="button" role="tab" id="era5-tab-monitor" data-era5-tab="monitor" aria-controls="era5-monitor-panel" aria-selected="false" tabindex="-1">运行监控</button>
         </div>
       </header>
       <section id="era5-panel" class="era5-panel hidden" role="tabpanel" aria-labelledby="era5-tab-download">
@@ -243,7 +244,7 @@
             </div>
             <fieldset id="era5-area"><legend>区域</legend><label class="era5-field">北<input id="era5-north" name="north" type="number" min="-90" max="90" step="any" value="90" required></label><label class="era5-field">西<input id="era5-west" name="west" type="number" min="-180" max="180" step="any" value="-180" required></label><label class="era5-field">南<input id="era5-south" name="south" type="number" min="-90" max="90" step="any" value="-90" required></label><label class="era5-field">东<input id="era5-east" name="east" type="number" min="-180" max="180" step="any" value="180" required></label></fieldset>
           </details>
-          <div class="era5-actions"><button class="era5-primary" id="era5-submit" type="submit" disabled>预览任务</button><a id="era5-order-link" class="hidden" href="/downloads" data-view="downloads-view">下载中心</a></div>
+          <div class="era5-actions"><button class="era5-primary" id="era5-submit" type="submit" disabled>预览任务</button><button id="era5-order-link" class="hidden" type="button">查看进度</button></div>
         </form>
         <div id="era5-status" role="status"></div>
         <details class="era5-advanced" id="era5-job-panel">
@@ -280,6 +281,20 @@
           <div id="era5-inventory-calendars"></div>
           <section id="era5-inventory-detail" class="inventory-detail hidden" aria-label="库存明细"></section>
         </details>
+      </section>
+      <section id="era5-monitor-panel" class="era5-panel hidden" role="tabpanel" aria-labelledby="era5-tab-monitor" tabindex="0">
+        <p id="era5-monitor-status" class="form-error" role="status"></p>
+        <section aria-labelledby="era5-transfer-title">
+          <h2 id="era5-transfer-title">下载</h2>
+          <div class="era5-transfer-grid">
+            <section class="era5-block" aria-labelledby="era5-gee-title"><h3 id="era5-gee-title">Google Earth Engine</h3><div id="era5-gee-transfer">读取中…</div></section>
+            <section class="era5-block" aria-labelledby="era5-cds-title"><h3 id="era5-cds-title">Copernicus CDS</h3><div id="era5-cds-transfer">读取中…</div></section>
+          </div>
+        </section>
+        <section aria-labelledby="era5-queue-title">
+          <h2 id="era5-queue-title">任务队列</h2>
+          <ul id="era5-queue" class="era5-queue"></ul>
+        </section>
       </section>
     </section>
 
@@ -565,6 +580,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=67"></script>
+  <script type="module" src="/app.js?v=68"></script>
 </body>
 </html>

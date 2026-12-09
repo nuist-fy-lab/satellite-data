@@ -171,10 +171,27 @@ func (s *Store) EnqueueSelectedDownloadRequestOwned(ctx context.Context, ownerUs
 }
 
 func (s *Store) ClaimDownloadRequest(ctx context.Context, providerID string) (DownloadRequest, bool, error) {
+	filter := "provider_id=?"
+	if providerID == "era5" {
+		filter += " AND NOT EXISTS (SELECT 1 FROM era5_daily_requests d WHERE d.request_id=download_requests.id)"
+	}
+	return s.claimDownloadRequest(ctx, filter, providerID)
+}
+
+func (s *Store) ClaimERA5DailyRequest(ctx context.Context, collection string) (DownloadRequest, bool, error) {
+	// Keep a single order per collection in flight. Later orders plan against
+	// the archive after the preceding order has published its files.
+	return s.claimDownloadRequest(ctx, `id=(SELECT r.id FROM era5_daily_requests d
+		JOIN download_requests r ON r.id=d.request_id
+		WHERE r.collection_id=? AND r.state NOT IN ('done','failed','cancelled','canceled')
+		ORDER BY r.id LIMIT 1)`, collection)
+}
+
+func (s *Store) claimDownloadRequest(ctx context.Context, filter, value string) (DownloadRequest, bool, error) {
 	now := time.Now().UTC()
+	where := ` WHERE ` + filter + ` AND state IN ('pending','retry_wait') AND next_attempt_ns<=?`
 	var pending bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM download_requests
-		WHERE provider_id=? AND state IN ('pending','retry_wait') AND next_attempt_ns<=?)`, providerID, now.UnixNano()).Scan(&pending); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM download_requests`+where+`)`, value, now.UnixNano()).Scan(&pending); err != nil {
 		return DownloadRequest{}, false, err
 	}
 	if !pending {
@@ -186,10 +203,8 @@ func (s *Store) ClaimDownloadRequest(ctx context.Context, providerID string) (Do
 	}
 	defer tx.Rollback()
 	var id int64
-	err = tx.QueryRowContext(ctx, `
-		SELECT id FROM download_requests
-		WHERE provider_id=? AND state IN ('pending','retry_wait') AND next_attempt_ns<=?
-		ORDER BY next_attempt_ns,id LIMIT 1`, providerID, now.UnixNano()).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM download_requests`+where+
+		` ORDER BY next_attempt_ns,id LIMIT 1`, value, now.UnixNano()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DownloadRequest{}, false, nil
 	}

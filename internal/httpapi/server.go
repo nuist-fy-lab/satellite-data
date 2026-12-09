@@ -85,6 +85,7 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 	mux.HandleFunc("GET /api/v1/era5/requests/{id}/result", s.era5Result)
 	mux.HandleFunc("GET /api/v1/era5/inventory", s.era5Inventory)
 	mux.HandleFunc("GET /api/v1/era5/daily", s.era5DailyInventory)
+	mux.HandleFunc("GET /api/v1/era5/activity", s.era5Activity)
 	mux.HandleFunc("GET /api/v1/reanalysis/schema", s.reanalysisSchema)
 	mux.HandleFunc("GET /api/v1/reanalysis/inventory", s.reanalysisInventory)
 	mux.HandleFunc("POST /api/v1/downloads", s.createDownload)

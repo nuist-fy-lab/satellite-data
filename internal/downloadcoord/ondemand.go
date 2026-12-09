@@ -112,9 +112,26 @@ func (c *Coordinator) onDemandTransfer(ctx context.Context, request state.Downlo
 	}
 	switch job.Status {
 	case "successful":
+		if part.Stage != "result_ready" {
+			if err := c.store.SetOnDemandPartStage(ctx, request.ID, "result_ready", part.JobID); err != nil {
+				return downloader.Task{}, err
+			}
+		}
 	case "failed", "dismissed", "cancelled":
 		return downloader.Task{}, c.store.FailDownloadOrder(ctx, request.ID, fmt.Errorf("%s job %s ended with status %s", source, part.JobID, job.Status))
 	default:
+		stage := "submitted"
+		switch job.Status {
+		case "accepted", "queued":
+			stage = "upstream_queued"
+		case "running":
+			stage = "upstream_running"
+		}
+		if stage != part.Stage {
+			if err := c.store.SetOnDemandPartStage(ctx, request.ID, stage, part.JobID); err != nil {
+				return downloader.Task{}, err
+			}
+		}
 		return downloader.Task{}, c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
 	}
 	asset, err := c.onDemand.Result(ctx, source, part.JobID)

@@ -93,9 +93,11 @@ window.styleFixture = async function(view, mode, wide) {
   if (mode === 'form') openPoolForm('account', state.access.accounts[0]);
   if (view === 'era5-view') {
     const download=mode==='download';
-    document.querySelectorAll('[data-era5-tab]').forEach(node=>{node.classList.toggle('active',node.dataset.era5Tab===(download?'download':'inventory'));node.setAttribute('aria-selected',String(node.classList.contains('active')));});
+    const monitor=mode==='monitor';
+    document.querySelectorAll('[data-era5-tab]').forEach(node=>{node.classList.toggle('active',node.dataset.era5Tab===mode);node.setAttribute('aria-selected',String(node.classList.contains('active')));});
     $('#era5-panel').classList.toggle('hidden',!download);
-    $('#era5-inventory-panel').classList.toggle('hidden',download);
+    $('#era5-inventory-panel').classList.toggle('hidden',mode!=='inventory');
+    $('#era5-monitor-panel').classList.toggle('hidden',!monitor);
     const field = {id:'temperature', code:'T', label:'温度', pressure:true};
     state.era5.dailyProfile = {variables:[field], levels:[500,850]};
     $('#era5-dataset').replaceChildren(new Option('ERA5 等压层','era5:reanalysis-era5-pressure-levels'));
@@ -117,6 +119,14 @@ window.styleFixture = async function(view, mode, wide) {
     state.era5.archiveDays = [{day:'2024-01-01',file:'PressureLayer/T/2024/20240101.T.nc',hours:{0:[500,850],12:[500]}}];
     $('#era5-archive-days').innerHTML='<button type="button" data-era5-day="2024-01-01"><strong>2024-01-01</strong><span>2 / 24 时次</span></button>';
     renderERA5ArchiveDay('2024-01-01');
+    if (monitor) {
+      renderERA5Activity({
+        gee:[{order_id:100,variable:'BLH',day:'2024-01-01',stage:'downloading',hours:24,received:12,active:4,bytes:21600000,started_at:new Date(Date.now()-10000).toISOString()}],
+        cds:{enabled:true,active_transfers:2,bytes_per_second:1048576,states:{queued:1,verifying:1}},
+        orders:[{id:100,stage:'discovering',variables:['boundary_layer_height'],cursor:'2024-01-01T00:00:00Z',daily:true},
+          {id:101,stage:'upstream_queued',variables:['temperature'],cursor:'2024-01-01T00:00:00Z',daily:true}],
+      });
+    }
   }
   if (view === 'catalog-view') {
     const sources=mode==='sources';
@@ -531,7 +541,7 @@ try {
       console.log('Egress scroll OK:',width);
     }
   }
-  const cases = focused ? [['downloads-view','year']] : [['calendar-view','year'],['calendar-view','month'],['calendar-view','day'],['era5-view','inventory'],['era5-view','download'],['catalog-view','products'],['catalog-view','sources'],['downloads-view','year'],['monitor-view','year'],['access-view','year'],['access-view','form']];
+  const cases = focused ? [['downloads-view','year']] : [['calendar-view','year'],['calendar-view','month'],['calendar-view','day'],['era5-view','inventory'],['era5-view','download'],['era5-view','monitor'],['catalog-view','products'],['catalog-view','sources'],['downloads-view','year'],['monitor-view','year'],['access-view','year'],['access-view','form']];
   for (const width of focused ? [320,390,1440] : [320,390,1440,1920,2560]) {
     await openViewport(width,900,base+'/login');
     const loginSize = await driver.executeScript('return document.querySelector(".login-card").getBoundingClientRect().width');
@@ -668,6 +678,11 @@ try {
         assert.match(inventory.pageRequest,/unclassified=era5%3Aunclassified&revision=fixture&offset=0/);
         const fonts=await driver.executeScript('return [...document.querySelectorAll("#era5-view input, #era5-view select, #era5-view button")].filter(n=>n.getClientRects().length && !n.classList.contains("icon-button")).map(n=>parseFloat(getComputedStyle(n).fontSize))');
         assert.ok(fonts.length>0 && fonts.every(size=>size>=16),'reanalysis controls use small text');
+        if (mode==='monitor') {
+          const monitor=await driver.executeScript('return [...document.querySelectorAll("#era5-monitor-panel li span, #era5-monitor-panel p")].filter(n=>n.getClientRects().length).map(n=>({text:n.textContent,size:parseFloat(getComputedStyle(n).fontSize)}))');
+          assert.ok(monitor.some(node=>node.text.includes('CDS 排队')) && monitor.some(node=>node.text.includes('GEE 取数中')));
+          assert.ok(monitor.every(node=>node.size>=16),'ERA5 monitor uses small text');
+        }
       }
       if(view==='catalog-view') {
         const catalog=await driver.executeScript('return window.catalogFixture()');
