@@ -665,13 +665,14 @@ button.year-product-heading:hover{color:var(--info-fg)}
 #era5-monitor-status{margin:0}
 .era5-provider-detail{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;min-width:0;font-size:13px}
 .era5-provider-detail p{margin:0}
-#era5-monitor-panel .download-provider-name{margin:0;font-size:13px}
+#era5-monitor-panel .download-provider-name{margin:0;flex:none;min-inline-size:148px;font-size:13px}
 .era5-queue{list-style:none;padding:0;margin:0}
 .era5-queue li{border-block-start:1px solid var(--line)}
 .era5-queue-empty{padding:9px 0}
 .era5-queue-order{display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,1fr) max-content;align-items:center;gap:4px 12px;width:100%;padding:9px 5px;border:0;border-radius:0;background:transparent;text-align:left;overflow-wrap:anywhere}
 .era5-queue-order:hover{background:var(--soft)}
 .era5-queue-order:focus-visible{outline-offset:-2px}
+.era5-order-chevron{margin-inline-end:6px;color:var(--muted)}
 .era5-queue-progress{color:var(--muted)}
 .era5-queue-stage{font-weight:650}
 .era5-queue-stage[data-stage="done"]{color:var(--good-fg)}

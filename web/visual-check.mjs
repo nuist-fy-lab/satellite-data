@@ -442,7 +442,6 @@ window.era5OrderDetailFixture = async function() {
     return {open:$('#era5-order-dialog').open,title:$('#era5-order-title').textContent,
       details:['2024-01-01','2024-12-31','500、850 hPa','00:00、12:00','fixture-cds-job'].every(value=>text.includes(value))};
   } finally {
-    $('#era5-order-dialog').close();
     window.fetch = originalFetch;
   }
 };
@@ -720,11 +719,15 @@ try {
           const monitor=await driver.executeScript('return [...document.querySelectorAll("#era5-monitor-panel li span, #era5-monitor-panel p")].filter(n=>n.getClientRects().length).map(n=>({text:n.textContent,size:parseFloat(getComputedStyle(n).fontSize)}))');
           assert.ok(monitor.some(node=>node.text.includes('CDS 排队')) && monitor.some(node=>node.text.includes('GEE 取数中')));
           assert.ok(monitor.every(node=>node.size===13),'ERA5 queue typography differs from the portal');
+          assert.equal(await driver.executeScript('const n=document.querySelector("#era5-gee-title");return n.scrollWidth<=n.clientWidth'),true);
           const detail = await driver.executeAsyncScript(`
             const finish=arguments[arguments.length-1];
             return window.era5OrderDetailFixture().then(finish, error=>finish({error:String(error)}));
           `);
           assert.deepEqual(detail,{open:true, title:'订单 #101', details:true});
+          await driver.wait(()=>driver.executeScript('return getComputedStyle(document.querySelector("#era5-order-dialog")).opacity==="1"'),2000);
+          await writeFile('dist/visual/era5-order-detail-'+width+'.png',Buffer.from(await viewportScreenshot(),'base64'));
+          await driver.executeScript('document.querySelector("#era5-order-dialog").close()');
         }
       }
       if(view==='catalog-view') {

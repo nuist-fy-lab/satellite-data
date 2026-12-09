@@ -1361,7 +1361,7 @@ function renderERA5Activity({orders = [], gee = [], cds}) {
     const coverage = order.files_done ? ` · 已归档 ${order.files_done} 个${order.daily ? '日' : ''}文件` : '';
     const position = order.daily && ['discovering', 'upstream_queued', 'upstream_running', 'downloading', 'archiving'].includes(stage) && day !== range ? ` · ${day}` : '';
     return `<li><button type="button" class="era5-queue-order" data-era5-order="${order.id}" aria-haspopup="dialog">
-      <span><strong>#${order.id}</strong> ${esc(variables + more)}</span>
+      <span><span class="era5-order-chevron" aria-hidden="true">›</span><strong>#${order.id}</strong> ${esc(variables + more)}</span>
       <span class="era5-queue-progress">${esc(range + position + coverage)}</span>
       <span class="era5-queue-stage" data-stage="${esc(stage)}">${label}</span></button></li>`;
   }).join('');
@@ -1396,15 +1396,15 @@ async function openERA5Order(id, stage) {
     const times = [].concat(inputs?.time || []);
     const fields = [
       ['数据集', labels[download.collection_id] || download.collection_id],
-      ['归档日期 · UTC', era5OrderRange(download.start, download.end)],
+      ['日期', era5OrderRange(download.start, download.end) + ' UTC'],
       ['变量', inputs?.variable?.map(reanalysisVariableText).join('、')],
-      ['时次 · UTC', times.length === 24 ? '00:00 至 23:00（逐小时）' : times.join('、')],
+      ['时次', times.length ? (times.length === 24 ? '00:00 至 23:00（逐小时）' : times.join('、')) + ' UTC' : ''],
       ['压力层', inputs?.pressure_level?.length ? inputs.pressure_level.join('、') + ' hPa' : ''],
       ['提交时间', downloadTimestamp(download.requested_at, 'UTC')],
       ['状态', stage || era5Stages[download.state] || '处理中'],
-      [inputs?.archive_daily ? '已归档日文件' : '已完成文件', String(download.files_done)],
-      ['CDS 当前批次', part ? [part.variable?.map(reanalysisVariableText).join('、'), era5OrderRange(part.start, part.end)].filter(Boolean).join(' · ') : ''],
-      ['CDS 作业编号', part?.job_id],
+      [inputs?.archive_daily ? '日文件' : '文件', `已完成 ${download.files_done} 个`],
+      ['CDS 批次', part ? [part.variable?.map(reanalysisVariableText).join('、'), era5OrderRange(part.start, part.end)].filter(Boolean).join(' · ') : ''],
+      ['CDS 编号', part?.job_id],
       ['最近错误', download.last_error],
     ];
     panel.innerHTML = fields.filter(([, value]) => value).map(([label, value]) =>
