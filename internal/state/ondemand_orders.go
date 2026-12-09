@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
@@ -20,6 +21,9 @@ CREATE TABLE IF NOT EXISTS era5_order_parts(
  request_id INTEGER PRIMARY KEY REFERENCES download_requests(id) ON DELETE CASCADE,
  start_ts TEXT NOT NULL,end_ts TEXT NOT NULL,inputs_json TEXT NOT NULL,
  stage TEXT NOT NULL DEFAULT 'pending',job_id TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS era5_daily_requests(
+ request_id INTEGER PRIMARY KEY REFERENCES download_requests(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS era5_result_manifest(
  downloader_task_id INTEGER PRIMARY KEY,
@@ -132,13 +136,61 @@ func (s *Store) EnqueueERA5OrderOwned(ctx context.Context, ownerUserID, collecti
 	if err != nil {
 		return DownloadRequest{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO era5_order_inputs(request_id,inputs_json) VALUES(?,?)`, id, string(encoded)); err != nil {
+	if err := saveOnDemandInputs(ctx, tx, id, string(encoded), inputs); err != nil {
 		return DownloadRequest{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return DownloadRequest{}, err
 	}
 	return s.DownloadRequest(ctx, id)
+}
+
+func saveOnDemandInputs(ctx context.Context, tx *sql.Tx, id int64, encoded string, inputs map[string]json.RawMessage) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO era5_order_inputs(request_id,inputs_json) VALUES(?,?)`, id, encoded); err != nil {
+		return err
+	}
+	if era5daily.Enabled(inputs) {
+		_, err := tx.ExecContext(ctx, `INSERT INTO era5_daily_requests(request_id) VALUES(?)`, id)
+		return err
+	}
+	return nil
+}
+
+// Only one daily order may own outstanding ERA5 requests. Subsequent orders
+// check the shared files before acquiring anything from an upstream provider.
+func (s *Store) FirstDailyERA5Order(ctx context.Context, id int64, collection string) (bool, error) {
+	var first int64
+	err := s.db.QueryRowContext(ctx, `SELECT r.id FROM era5_daily_requests d
+ JOIN download_requests r ON r.id=d.request_id
+ WHERE r.collection_id=? AND r.state NOT IN ('done','failed','cancelled','canceled') ORDER BY r.id LIMIT 1`, collection).Scan(&first)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return first == id, err
+}
+
+func (s *Store) ERA5ResultTask(ctx context.Context, requestID int64, jobID string) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT downloader_task_id FROM era5_result_manifest WHERE request_id=? AND job_id=?`, requestID, jobID).Scan(&id)
+	return id, err
+}
+
+func (s *Store) CompleteERA5DailyPart(ctx context.Context, request DownloadRequest, job string) error {
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM era5_order_parts WHERE request_id=? AND start_ts=? AND job_id=?`,
+		request.ID, formatTime(request.Cursor), job)
+	return err
+}
+
+func (s *Store) AdvanceERA5DailyOrder(ctx context.Context, request DownloadRequest, until time.Time, files int) error {
+	now := time.Now().UTC()
+	status, completed := "pending", ""
+	if !until.Before(request.End) {
+		status, completed = "done", formatTime(now)
+	}
+	_, err := s.writer.ExecContext(ctx, `UPDATE download_requests SET cursor_ts=?,state=?,files_done=files_done+?,
+next_attempt_ns=?,updated_at=?,completed_at=?,failure_count=0,last_error='' WHERE id=?`,
+		formatTime(until), status, files, now.UnixNano(), formatTime(now), completed, request.ID)
+	return err
 }
 
 func (s *Store) OnDemandInputs(ctx context.Context, id int64) (map[string]json.RawMessage, error) {

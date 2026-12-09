@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/producttime"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
@@ -28,8 +29,11 @@ type Coordinator struct {
 	store      *state.Store
 	downloader *downloader.Client
 	onDemand   OnDemandOrders
+	daily      *era5daily.Runtime
 	wg         sync.WaitGroup
 }
+
+func (c *Coordinator) ConfigureERA5Daily(runtime *era5daily.Runtime) { c.daily = runtime }
 
 func New(registry *provider.Registry, store *state.Store, client *downloader.Client, onDemand ...OnDemandOrders) (*Coordinator, error) {
 	if registry == nil || store == nil || client == nil {

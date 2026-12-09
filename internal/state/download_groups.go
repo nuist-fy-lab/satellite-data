@@ -198,7 +198,7 @@ func (s *Store) EnqueueDownloadGroup(ctx context.Context, owner string, start, e
 				if err != nil {
 					return DownloadGroup{}, false, err
 				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO era5_order_inputs(request_id,inputs_json) VALUES(?,?)`, id, string(data)); err != nil {
+				if err := saveOnDemandInputs(ctx, tx, id, string(data), spec.Inputs); err != nil {
 					return DownloadGroup{}, false, err
 				}
 			}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
@@ -27,6 +28,13 @@ func (c *Coordinator) advanceOnDemand(ctx context.Context, request state.Downloa
 	if c.onDemand == nil {
 		return errors.New("central Copernicus scheduling is unavailable")
 	}
+	base, err := c.store.OnDemandInputs(ctx, request.ID)
+	if err != nil {
+		return err
+	}
+	if era5daily.Enabled(base) {
+		return c.advanceERA5Daily(ctx, request, base)
+	}
 	part, partErr := c.store.OnDemandOrderPart(ctx, request)
 	if errors.Is(partErr, sql.ErrNoRows) {
 		// Check the deployed transfer worker before creating an upstream job.
@@ -42,10 +50,6 @@ func (c *Coordinator) advanceOnDemand(ctx context.Context, request state.Downloa
 		}
 		if !ready {
 			return fmt.Errorf("%s transfer worker is not enabled", source)
-		}
-		base, err := c.store.OnDemandInputs(ctx, request.ID)
-		if err != nil {
-			return err
 		}
 		process, err := c.onDemand.Process(ctx, request.CollectionID)
 		if err != nil {
@@ -63,54 +67,63 @@ func (c *Coordinator) advanceOnDemand(ctx context.Context, request state.Downloa
 	if partErr != nil {
 		return partErr
 	}
+	task, err := c.onDemandTransfer(ctx, request, part)
+	if err != nil || task.ID == 0 {
+		return err
+	}
+	return c.store.AdvanceDownloadRequest(ctx, request.ID, part.End, 1, []state.DownloaderTaskRef{{ID: task.ID, Key: task.Key, Filename: task.Name}}, !part.End.Before(request.End))
+}
+
+func (c *Coordinator) onDemandTransfer(ctx context.Context, request state.DownloadRequest, part state.OnDemandPart) (downloader.Task, error) {
+	source := request.SourceID
 	if part.Stage == "submitting" && part.JobID == "" {
-		return copernicus.ErrSubmissionUncertain
+		return downloader.Task{}, copernicus.ErrSubmissionUncertain
 	}
 	if part.JobID == "" {
 		// A durable pre-POST checkpoint prevents duplicate upstream submissions after a crash.
 		if err := c.store.SetOnDemandPartStage(ctx, request.ID, "submitting", ""); err != nil {
-			return err
+			return downloader.Task{}, err
 		}
 		job, submitErr := c.onDemand.Submit(ctx, part.Submission)
 		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if job.ID != "" {
 			if err := c.store.SetOnDemandPartStage(persistCtx, request.ID, "submitted", job.ID); err != nil {
-				return fmt.Errorf("%w: job checkpoint failed", copernicus.ErrSubmissionUncertain)
+				return downloader.Task{}, fmt.Errorf("%w: job checkpoint failed", copernicus.ErrSubmissionUncertain)
 			}
 			part.JobID, part.Stage = job.ID, "submitted"
 		}
 		if submitErr != nil {
 			if !errors.Is(submitErr, copernicus.ErrSubmissionUncertain) && job.ID == "" {
 				if err := c.store.SetOnDemandPartStage(persistCtx, request.ID, "pending", ""); err != nil {
-					return err
+					return downloader.Task{}, err
 				}
 			}
-			return submitErr
+			return downloader.Task{}, submitErr
 		}
 		if job.ID == "" {
-			return copernicus.ErrSubmissionUncertain
+			return downloader.Task{}, copernicus.ErrSubmissionUncertain
 		}
-		return c.store.DeferDownloadOrder(persistCtx, request.ID, 15*time.Second)
+		return downloader.Task{}, c.store.DeferDownloadOrder(persistCtx, request.ID, 15*time.Second)
 	}
 	job, err := c.onDemand.Job(ctx, source, part.JobID)
 	if err != nil {
-		return err
+		return downloader.Task{}, err
 	}
 	switch job.Status {
 	case "successful":
 	case "failed", "dismissed", "cancelled":
-		return c.store.FailDownloadOrder(ctx, request.ID, fmt.Errorf("%s job %s ended with status %s", source, part.JobID, job.Status))
+		return downloader.Task{}, c.store.FailDownloadOrder(ctx, request.ID, fmt.Errorf("%s job %s ended with status %s", source, part.JobID, job.Status))
 	default:
-		return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
+		return downloader.Task{}, c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
 	}
 	asset, err := c.onDemand.Result(ctx, source, part.JobID)
 	if err != nil {
-		return err
+		return downloader.Task{}, err
 	}
 	_, product, err := c.store.ProductSource(ctx, request.CollectionID)
 	if err != nil {
-		return err
+		return downloader.Task{}, err
 	}
 	// The downloader receives a stable centre-resolved URL, never an expiring signed URL.
 	access, _ := sourceaccess.ForRoute(source)
@@ -120,10 +133,10 @@ func (c *Coordinator) advanceOnDemand(ctx context.Context, request state.Downloa
 		RelativeDir: path.Join(archiveRelativeDir(source, product, part.Start), safeComponent(part.JobID)), Size: asset.Size, ETag: asset.ETag, MediaType: asset.MediaType,
 	})
 	if err != nil {
-		return err
+		return downloader.Task{}, err
 	}
 	if err := c.store.RecordOnDemandResult(ctx, request.ID, task.ID, part.JobID, request.CollectionID, asset.ID, asset.Name, asset.Size, part); err != nil {
-		return fmt.Errorf("persist official job result: %w", err)
+		return downloader.Task{}, fmt.Errorf("persist official job result: %w", err)
 	}
-	return c.store.AdvanceDownloadRequest(ctx, request.ID, part.End, 1, []state.DownloaderTaskRef{{ID: task.ID, Key: task.Key, Filename: task.Name}}, !part.End.Before(request.End))
+	return task, nil
 }

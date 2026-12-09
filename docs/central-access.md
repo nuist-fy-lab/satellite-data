@@ -198,6 +198,18 @@ downloader database. Do not remove either key until rollback is no longer needed
 
 ## On-demand reanalysis orders
 
+The ERA5 hourly archive groups observations by variable and UTC date in
+`Satellite_DATA/era5/{SingleLayer,PressureLayer}/<code>/<YYYY>/YYYYMMDD.<code>.nc`.
+The archive uses the 0.25° grid between 60°S and 60°N. Orders from the hourly
+ERA5 form extend these files and skip existing combinations of hour and level.
+Eligible fields use Earth Engine first. The CDS receives only outstanding
+selections. A coverage variable in each NetCDF records which slots have data.
+
+On the control-plane host, set `SATELLITE_ERA5_DAILY_PYTHON` to Python 3.11+
+with NumPy and netCDF4. `SATELLITE_ERA5_DAILY_ROOT` can override the default
+`era5` subdirectory of the satellite archive. The control plane retains the
+GEE key and OAuth exchange.
+
 Use the reanalysis page or `POST /api/v1/downloads` for durable ERA5, ERA5-Land
 and CAMS EAC4 archive orders. The API accepts a half-open UTC date range and
 data-only inputs. Monthly means use complete UTC months. CAMS EAC4 accepts

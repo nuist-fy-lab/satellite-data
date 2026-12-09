@@ -18,6 +18,7 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/egress"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
@@ -27,6 +28,7 @@ var ErrChangedCredential = errors.New("Copernicus job credential changed; restor
 
 type Service struct {
 	Store         *Store
+	DailyArchive  *era5daily.Runtime
 	clientFactory func(*url.URL) *http.Client
 	egress        *egress.Pool
 	proxyEgress   *http.Client

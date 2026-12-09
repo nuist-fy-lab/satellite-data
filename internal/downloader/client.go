@@ -34,6 +34,7 @@ type Task struct {
 	Name         string `json:"name"`
 	State        string `json:"state"`
 	LastError    string `json:"last_error,omitempty"`
+	ArchivePath  string `json:"archive_path,omitempty"`
 }
 
 type ProviderStatus = dataplanemodel.ProviderStatus
@@ -145,6 +146,12 @@ func (c *Client) TaskStatuses(ctx context.Context, ids []int64) ([]TaskStatus, e
 		return nil, err
 	}
 	return payload.Tasks, nil
+}
+
+func (c *Client) Task(ctx context.Context, id int64) (Task, error) {
+	var response struct{ Task Task }
+	err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/v1/tasks/%d", id), nil, &response)
+	return response.Task, err
 }
 
 func (c *Client) Providers(ctx context.Context) ([]ProviderStatus, error) {

@@ -23,6 +23,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadmon"
 	"github.com/nuist-fy-lab/satellite-data/internal/egress"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/httpapi"
 	"github.com/nuist-fy-lab/satellite-data/internal/indexer"
 	"github.com/nuist-fy-lab/satellite-data/internal/linkmon"
@@ -176,6 +177,11 @@ func main() {
 	}
 	defer authStore.Close()
 	centralService := central.NewService(centralStore)
+	centralService.DailyArchive = &era5daily.Runtime{
+		Root:   envOr("SATELLITE_ERA5_DAILY_ROOT", filepath.Join(*archiveRoot, "era5")),
+		Legacy: os.Getenv("SATELLITED_ERA5_ARCHIVE"),
+		Python: envOr("SATELLITE_ERA5_DAILY_PYTHON", "python3"),
+	}
 	centralService.ConfigureDownloadEgress(egressConfig)
 	centralService.ConfigureProxyEgressMetrics(os.Getenv("SATELLITE_PROXY_EGRESS_METRICS_SOCKET"))
 	go centralService.RunGoogleServiceMonitor(ctx)
@@ -190,6 +196,7 @@ func main() {
 		slog.Error("initialize download coordinator", "error", err)
 		os.Exit(1)
 	}
+	coordinator.ConfigureERA5Daily(centralService.DailyArchive)
 	coordinator.Run(ctx)
 	go func() {
 		if err := archiveevent.Run(ctx, runtimeConfig.ArchiveEventSocket, archiveIndexer.RecordArchiveEvent); err != nil && ctx.Err() == nil {

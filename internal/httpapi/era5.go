@@ -4,11 +4,49 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
+	"strconv"
+	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/central"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
+
+func (s *Server) era5DailyInventory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	query := r.URL.Query()
+	name := query.Get("variable")
+	if name == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"variables": era5daily.Variables, "levels": era5daily.PressureLevels})
+		return
+	}
+	if s.central == nil || s.central.DailyArchive == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("ERA5 逐日归档不可用"))
+		return
+	}
+	index := slices.IndexFunc(era5daily.Variables, func(v era5daily.Variable) bool { return v.ID == name })
+	if index < 0 {
+		writeError(w, http.StatusBadRequest, errors.New("归档变量无效"))
+		return
+	}
+	var year, month int
+	if yearArg := query.Get("year"); yearArg != "" {
+		year, _ = strconv.Atoi(yearArg)
+		month, _ = strconv.Atoi(query.Get("month"))
+		if year < 1940 || year > time.Now().UTC().Year() || month < 1 || month > 12 {
+			writeError(w, http.StatusBadRequest, errors.New("请选择有效的年份和月份"))
+			return
+		}
+	}
+	result, err := s.central.DailyArchive.Inventory(r.Context(), era5daily.Variables[index], year, month)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 逐日归档"))
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
 
 func (s *Server) era5Inventory(w http.ResponseWriter, r *http.Request) {
 	s.serveReanalysisInventory(w, r, copernicus.ERA5)

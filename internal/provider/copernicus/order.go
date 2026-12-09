@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 )
 
 // Bound estimated uncompressed bytes when combining days, so global grids
@@ -21,6 +23,16 @@ type orderSelection struct {
 }
 
 func ValidateOrder(source, collection string, start, end time.Time, inputs map[string]json.RawMessage) error {
+	if _, daily := inputs[era5daily.Mode]; daily {
+		if !era5daily.Enabled(inputs) || source != ERA5 {
+			return fmt.Errorf("%w: invalid daily archive mode", ErrInvalidRequest)
+		}
+		if _, err := era5daily.Parse(collection, inputs); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		}
+		inputs = maps.Clone(inputs)
+		delete(inputs, era5daily.Mode)
+	}
 	_, _, err := parseOrder(source, collection, start, end, inputs)
 	return err
 }

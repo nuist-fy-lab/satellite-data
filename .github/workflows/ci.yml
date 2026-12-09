@@ -100,6 +100,15 @@ jobs:
           test -z "$(gofmt -l "${packages[@]}")"
           go vet "${packages[@]}"
           go test "${packages[@]}"
+      - uses: actions/setup-python@v6
+        if: matrix.module == 'control'
+        with:
+          python-version: '3.11'
+      - name: Check ERA5 daily NetCDF merges
+        if: matrix.module == 'control'
+        run: |
+          python3 -m pip install numpy==2.3.5 netCDF4==1.7.2
+          python3 -m unittest discover -s internal/era5daily -p '*_test.py' -v
       - name: Run complete race suites on Linux
         if: toJSON(matrix.race_packages) != '[]'
         timeout-minutes: 10

@@ -6,8 +6,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
+
+func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	ctx := t.Context()
+	tryOrder := func(collection string, inputs map[string]json.RawMessage) DownloadRequest {
+		order, err := s.EnqueueERA5Order(ctx, collection, start, start.AddDate(0, 0, 2), inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return order
+	}
+	inputs := map[string]json.RawMessage{"variable": json.RawMessage(` ["boundary_layer_height"] `), era5daily.Mode: json.RawMessage(`true`)}
+	first := tryOrder(era5daily.SingleCollection, inputs)
+	second := tryOrder(era5daily.SingleCollection, inputs)
+	pressure := tryOrder(era5daily.PressureCollection, map[string]json.RawMessage{
+		"variable": json.RawMessage(`["specific_humidity"]`), "pressure_level": json.RawMessage(`["850"]`), era5daily.Mode: json.RawMessage(`true`),
+	})
+	ready := func(order DownloadRequest, want bool) {
+		t.Helper()
+		if ok, err := s.FirstDailyERA5Order(ctx, order.ID, order.CollectionID); err != nil || ok != want {
+			t.Fatalf("ready for %d: %v, %v", order.ID, ok, err)
+		}
+	}
+	ready(first, true)
+	ready(second, false)
+	ready(pressure, true)
+	if err := s.AdvanceERA5DailyOrder(ctx, first, first.End, 2); err != nil {
+		t.Fatal(err)
+	}
+	ready(second, true)
+	complete, err := s.DownloadRequest(ctx, first.ID)
+	if err != nil || complete.State != "done" || complete.FilesDone != 2 {
+		t.Fatalf("daily order lost archive progress: %+v, %v", complete, err)
+	}
+}
 
 func TestERA5OrderPersistsInputsAndPreSubmissionCheckpoint(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")

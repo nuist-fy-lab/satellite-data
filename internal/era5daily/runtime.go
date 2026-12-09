@@ -1,0 +1,95 @@
+package era5daily
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+//go:embed archive.py
+var script string
+
+type Runtime struct {
+	Root   string
+	Legacy string
+	Python string
+}
+
+type Batch struct {
+	Start    string   `json:"start"`
+	End      string   `json:"end"`
+	Variable Variable `json:"variable"`
+	Hours    []int    `json:"hours"`
+	Levels   []int    `json:"levels"`
+}
+
+func (r *Runtime) run(ctx context.Context, action string, input any, result any) error {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return err
+	}
+	payload["action"], _ = json.Marshal(action)
+	payload["root"], _ = json.Marshal(r.Root)
+	payload["archive_levels"], _ = json.Marshal(PressureLevels)
+	data, _ = json.Marshal(payload)
+	command := exec.CommandContext(ctx, r.Python, "-c", script)
+	command.Stdin = bytes.NewReader(data)
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("ERA5 daily %s failed: %.300s (%w)", action, strings.TrimSpace(stderr.String()), err)
+	}
+	return json.Unmarshal(output, result)
+}
+
+func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection) (Batch, error) {
+	var batch Batch
+	err := r.run(ctx, "plan", struct {
+		Start     string    `json:"start"`
+		End       string    `json:"end"`
+		Legacy    string    `json:"legacy"`
+		Selection Selection `json:"selection"`
+	}{start.Format(time.DateOnly), end.Format(time.DateOnly), r.Legacy, selection}, &batch)
+	return batch, err
+}
+
+func (r *Runtime) MergeCDS(ctx context.Context, batch Batch, file string) (int, error) {
+	var results struct{ Written int }
+	err := r.run(ctx, "cds", struct {
+		Batch
+		File string `json:"file"`
+	}{batch, file}, &results)
+	return results.Written, err
+}
+
+func (r *Runtime) MergeGEE(ctx context.Context, batch Batch, files map[int]string) (int, error) {
+	var results struct{ Written int }
+	err := r.run(ctx, "gee", struct {
+		Batch
+		Rasters map[int]string `json:"rasters"`
+	}{batch, files}, &results)
+	return results.Written, err
+}
+
+func (r *Runtime) Inventory(ctx context.Context, variable Variable, year, month int) (json.RawMessage, error) {
+	var result json.RawMessage
+	err := r.run(ctx, "inventory", struct {
+		Variable Variable `json:"variable"`
+		Year     int      `json:"year"`
+		Month    int      `json:"month"`
+	}{variable, year, month}, &result)
+	return result, err
+}

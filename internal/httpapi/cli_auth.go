@@ -73,6 +73,9 @@ func cliRouteAllowed(method, path string) bool {
 	if method != http.MethodGet {
 		return false
 	}
+	if path == "/api/v1/era5/daily" {
+		return true
+	}
 	switch path {
 	case "/api/v1/sources", "/api/v1/catalog", "/api/v1/search", "/api/v1/downloads", "/api/v1/download-tasks", "/api/v1/download-tasks/stream", "/api/v1/downloads/updates", "/api/v1/downloader/providers", "/api/v1/downloader/providers/stream", "/api/v1/index/stream", "/api/v1/archive/index-status", "/api/v1/monitor/downloads", "/api/v1/monitor/downloads/stream", "/api/v1/monitor/links", "/api/v1/monitor/links/stream", "/api/v1/era5/schema", "/api/v1/era5/inventory", "/api/v1/reanalysis/schema", "/api/v1/reanalysis/inventory", "/api/products", "/api/year", "/api/day":
 		return true

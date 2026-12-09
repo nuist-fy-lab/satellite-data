@@ -78,6 +78,25 @@ function selectInputs(h) {
   for (const [key, value] of [['north', '20'], ['west', '100'], ['south', '10'], ['east', '110']]) h.element('#era5-' + key).value = value;
 }
 
+test('hourly ERA5 web orders request the daily archive while retaining the selected UTC hours', async () => {
+  const h = harness(product(), schema(false));
+  vm.runInContext('state.era5.dailyProfile = {variables: [{id:"2m_temperature", code:"T2M", label:"2 米气温", pressure:false}],levels:[500,850]};', h.context);
+  await h.context.prepareERA5(h.context.testProduct, 1);
+  assert.match(h.element('#era5-variable-options').innerHTML, /T2M 2 米气温/);
+  h.element('#era5-variables').options[0].selected = true;
+  for (const option of h.element('#era5-time').options) option.selected = option.value === '01:00';
+  h.element('#era5-date').value = '2024-02-29';
+  h.element('#era5-end').value = '2024-02-29';
+  const submitting = h.context.submitERA5({preventDefault() {}});
+  h.element('#era5-confirm').close('submit');
+  await submitting;
+  const request = JSON.parse(h.requests.find(entry => entry.method === 'POST').body);
+  assert.equal(request.start, '2024-02-29');
+  assert.equal(request.end, '2024-03-01');
+  assert.deepEqual(request.inputs, {archive_daily:true, variable:['2m_temperature'], time:['01:00'],
+    product_type:['reanalysis'], data_format:'netcdf', download_format:'unarchived', area:[60,-180,-60,179.75]});
+});
+
 test('portal login precedes data loading and credentials have no second login form', () => {
   assert.equal(html.includes('access-login-form'), false);
   assert.equal(html.includes('access-password'), false);

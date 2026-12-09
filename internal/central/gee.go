@@ -145,45 +145,39 @@ func (s *Service) geeHTTPClient() (*http.Client, error) {
 	return client, nil
 }
 
-// CheckGEECredential tests project access with a constant expression. The
-// service account and short-lived OAuth token stay inside the centre.
-func (s *Service) CheckGEECredential(ctx context.Context, id int64) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
+func (s *Service) geeAccount(ctx context.Context, id int64) (geeServiceAccount, string, error) {
+	var account geeServiceAccount
 	var metadata, encrypted []byte
 	if err := s.Store.db.QueryRowContext(ctx, "SELECT metadata,encrypted_secret FROM credentials WHERE id=?", id).Scan(&metadata, &encrypted); err != nil {
-		return "", err
+		return account, "", err
 	}
 	var credential downloader.Credential
 	if json.Unmarshal(metadata, &credential) != nil {
-		return "", errors.New("GEE credential metadata could not be read")
+		return account, "", errors.New("GEE credential metadata could not be read")
 	}
 	if credential.Kind != geeCredentialKind || !credential.Enabled {
-		return "", errors.New("select an enabled GEE credential")
+		return account, "", errors.New("select an enabled GEE credential")
 	}
 	encoded, err := s.Store.vault.Open(encrypted)
 	var secret Secret
 	if err != nil || json.Unmarshal(encoded, &secret) != nil {
-		return "", errors.New("GEE credential could not be opened")
+		return account, "", errors.New("GEE credential could not be opened")
 	}
-	account, err := parseGEEServiceAccount(secret.ServiceAccountJSON)
+	account, err = parseGEEServiceAccount(secret.ServiceAccountJSON)
 	if err != nil {
-		return "", err
+		return account, "", err
 	}
 	project := credential.ProjectID
 	if project == "" {
 		project = account.ProjectID
 	}
 	if !geeProjectID.MatchString(project) {
-		return "", errors.New("invalid Google Cloud project ID or number")
+		return account, "", errors.New("invalid Google Cloud project ID or number")
 	}
+	return account, project, nil
+}
 
-	client, err := s.geeHTTPClient()
-	if err != nil {
-		return "", err
-	}
-	defer client.CloseIdleConnections()
+func geeAccessToken(ctx context.Context, account geeServiceAccount, client *http.Client) (*oauth2.Token, error) {
 	config := jwt.Config{
 		Email: account.ClientEmail, PrivateKey: []byte(account.PrivateKey), PrivateKeyID: account.PrivateKeyID,
 		Scopes: []string{geeReadOnlyScope}, TokenURL: googleTokenURL,
@@ -194,13 +188,34 @@ func (s *Service) CheckGEECredential(ctx context.Context, id int64) (string, err
 		if errors.As(err, &response) && response.Response != nil {
 			switch response.Response.StatusCode {
 			case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
-				return "", errors.New("Google rejected the service account key")
+				return nil, errors.New("Google rejected the service account key")
 			}
 		}
-		return "", errors.New("Google OAuth token exchange failed")
+		return nil, errors.New("Google OAuth token exchange failed")
 	}
 	if !token.Valid() {
-		return "", errors.New("Google returned an invalid access token")
+		return nil, errors.New("Google returned an invalid access token")
+	}
+	return token, nil
+}
+
+// CheckGEECredential tests project access with a constant expression. The
+// service account and short-lived OAuth token stay inside the centre.
+func (s *Service) CheckGEECredential(ctx context.Context, id int64) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	account, project, err := s.geeAccount(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	client, err := s.geeHTTPClient()
+	if err != nil {
+		return "", err
+	}
+	defer client.CloseIdleConnections()
+	token, err := geeAccessToken(ctx, account, client)
+	if err != nil {
+		return "", err
 	}
 
 	const expression = `{"expression":{"result":"0","values":{"0":{"constantValue":1}}}}`

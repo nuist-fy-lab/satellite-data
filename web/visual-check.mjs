@@ -96,12 +96,27 @@ window.styleFixture = async function(view, mode, wide) {
     document.querySelectorAll('[data-era5-tab]').forEach(node=>{node.classList.toggle('active',node.dataset.era5Tab===(download?'download':'inventory'));node.setAttribute('aria-selected',String(node.classList.contains('active')));});
     $('#era5-panel').classList.toggle('hidden',!download);
     $('#era5-inventory-panel').classList.toggle('hidden',download);
-    $('#era5-dataset').replaceChildren(new Option('ERA5 hourly pressure levels','era5:pressure'));
-    $('#era5-pressure').replaceChildren(new Option('850','850'),new Option('500','500'));
+    const field = {id:'temperature', code:'T', label:'温度', pressure:true};
+    state.era5.dailyProfile = {variables:[field], levels:[500,850]};
+    $('#era5-dataset').replaceChildren(new Option('ERA5 等压层','era5:reanalysis-era5-pressure-levels'));
+    $('#era5-pressure').replaceChildren(new Option('500','500'),new Option('850','850'));
     $('#era5-pressure-field').classList.remove('hidden');
     $('#era5-status').textContent='';
     $('#era5-date').value='2024-01-01';
-    $('#era5-variables').replaceChildren(new Option('2m_temperature','2m_temperature'),new Option('total_precipitation','total_precipitation'));
+    $('#era5-end').value='2024-12-31';
+    $('#era5-variables').replaceChildren(new Option('温度','temperature'));
+    $('#era5-time').replaceChildren(...Array.from({length:24},(_,hour)=>new Option(hour, String(hour).padStart(2,'0')+':00')));
+    for (const kind of ['variables','pressure','time']) {
+      for (const option of $('#era5-'+kind).options) option.selected = true;
+      updateERA5Choices(kind);
+    }
+    $('#era5-order-year').replaceChildren(new Option('2024','2024'));
+    $('#era5-archive-variable').replaceChildren(new Option('T 温度','temperature'));
+    $('#era5-archive-year').replaceChildren(new Option('2024','2024'));
+    $('#era5-archive-month').replaceChildren(new Option('1 月','1'));
+    state.era5.archiveDays = [{day:'2024-01-01',file:'PressureLayer/T/2024/20240101.T.nc',hours:{0:[500,850],12:[500]}}];
+    $('#era5-archive-days').innerHTML='<button type="button" data-era5-day="2024-01-01"><strong>2024-01-01</strong><span>2 / 24 时次</span></button>';
+    renderERA5ArchiveDay('2024-01-01');
   }
   if (view === 'catalog-view') {
     const sources=mode==='sources';
@@ -651,6 +666,8 @@ try {
         assert.match(inventory.details,/2m_temperature/);assert.match(inventory.status,/待核验/);
         assert.match(inventory.unclassifiedDetails,/historical_unclassified\.nc/);
         assert.match(inventory.pageRequest,/unclassified=era5%3Aunclassified&revision=fixture&offset=0/);
+        const fonts=await driver.executeScript('return [...document.querySelectorAll("#era5-view input, #era5-view select, #era5-view button")].filter(n=>n.getClientRects().length && !n.classList.contains("icon-button")).map(n=>parseFloat(getComputedStyle(n).fontSize))');
+        assert.ok(fonts.length>0 && fonts.every(size=>size>=16),'reanalysis controls use small text');
       }
       if(view==='catalog-view') {
         const catalog=await driver.executeScript('return window.catalogFixture()');
