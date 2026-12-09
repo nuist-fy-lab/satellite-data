@@ -10,6 +10,34 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
+func TestGEERasterClientNegotiatesHTTP1AfterOAuthHTTP2(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Received-Protocol", r.Proto)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	oauth := server.Client()
+	checkProtocol := func(client *http.Client, protocol string) {
+		t.Helper()
+		res, err := client.Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if received := res.Header.Get("X-Received-Protocol"); received != protocol || res.Proto != protocol {
+			t.Fatalf("wanted %s, got client %s and server %s", protocol, res.Proto, received)
+		}
+	}
+	checkProtocol(oauth, "HTTP/2.0")
+	raster := geeRasterClient(oauth)
+	defer raster.CloseIdleConnections()
+	checkProtocol(raster, "HTTP/1.1")
+	checkProtocol(oauth, "HTTP/2.0")
+}
+
 func TestCDSFetchUsesBoundIdentityAndNeverForwardsProviderToken(t *testing.T) {
 	s := testStore(t)
 	_, _ = addAccount(t, s, "era5", "cds", Secret{Token: "fixture-cds-token"})

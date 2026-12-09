@@ -35,7 +35,7 @@ func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.Downlo
 				return err
 			}
 			if !ready {
-				if request.CollectionID == era5daily.SingleCollection && part.Stage == "pending" {
+				if request.CollectionID == era5daily.SingleCollection && (part.Stage == "pending" || part.Stage == "awaiting_cds") {
 					return c.retryERA5GEEWhileWaiting(ctx, request, part)
 				}
 				return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
@@ -130,7 +130,7 @@ func (c *Coordinator) retryERA5GEEWhileWaiting(ctx context.Context, request stat
 	if err := c.store.RecordERA5DailyGEERetry(ctx, request, part.Submission.Inputs); err != nil {
 		return err
 	}
-	return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
+	return c.store.DeferDownloadOrder(ctx, request.ID, time.Minute)
 }
 
 func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, id int64, batch era5daily.Batch) ([]int, error) {

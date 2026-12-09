@@ -180,7 +180,7 @@ func (s *Store) RecordERA5DailyGEERetry(ctx context.Context, request DownloadReq
 		return err
 	}
 	result, err := s.writer.ExecContext(ctx, `UPDATE era5_order_parts SET inputs_json=?,stage='awaiting_cds'
-		WHERE request_id=? AND start_ts=? AND job_id='' AND stage='pending'`,
+		WHERE request_id=? AND start_ts=? AND job_id='' AND stage IN ('pending','awaiting_cds')`,
 		string(encoded), request.ID, formatTime(request.Cursor))
 	if err != nil {
 		return err

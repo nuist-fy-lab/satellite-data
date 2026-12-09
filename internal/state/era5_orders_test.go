@@ -60,7 +60,11 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 	if err := s.PrepareOnDemandPart(ctx, disjoint, copernicus.Submission{CollectionID: disjoint.CollectionID, Inputs: inputs}, disjoint.End); err != nil {
 		t.Fatal(err)
 	}
-	remainder := map[string]json.RawMessage{"variable": inputs["variable"], "time": json.RawMessage(`["12:00"]`)}
+	remainder := map[string]json.RawMessage{"variable": inputs["variable"], "time": json.RawMessage(`["06:00","12:00"]`)}
+	if err := s.RecordERA5DailyGEERetry(ctx, disjoint, remainder); err != nil {
+		t.Fatal(err)
+	}
+	remainder["time"] = json.RawMessage(`["12:00"]`)
 	if err := s.RecordERA5DailyGEERetry(ctx, disjoint, remainder); err != nil {
 		t.Fatal(err)
 	}

@@ -52,15 +52,8 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	if err != nil {
 		return files, err
 	}
-	rasterClient := client
-	if transport, ok := client.Transport.(*http.Transport); ok {
-		// Use independent HTTP/1.1 responses for large rasters through the GEE proxy.
-		rasterTransport := transport.Clone()
-		rasterTransport.Protocols = new(http.Protocols)
-		rasterTransport.Protocols.SetHTTP1(true)
-		isolated := *client
-		isolated.Transport = rasterTransport
-		rasterClient = &isolated
+	rasterClient := geeRasterClient(client)
+	if rasterClient != client {
 		defer rasterClient.CloseIdleConnections()
 	}
 	day, err := time.Parse(time.DateOnly, batch.Start)
@@ -90,6 +83,25 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	}
 	workers.Wait()
 	return files, downloadError
+}
+
+func geeRasterClient(client *http.Client) *http.Client {
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		return client
+	}
+	raster := transport.Clone()
+	raster.Protocols = new(http.Protocols)
+	raster.Protocols.SetHTTP1(true)
+	// The OAuth transport may already advertise h2 in its TLS configuration.
+	// Set the wire protocols as well as the protocols handled by net/http.
+	if raster.TLSClientConfig != nil {
+		raster.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	}
+	raster.TLSNextProto = nil
+	isolated := *client
+	isolated.Transport = raster
+	return &isolated
 }
 
 func geeERA5Pixels(ctx context.Context, client *http.Client, project string, token *oauth2.Token, at time.Time, variable era5daily.Variable, levels []int, file string, progress io.Writer) error {
