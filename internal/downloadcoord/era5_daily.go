@@ -63,7 +63,7 @@ func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.Downlo
 		return errors.New("daily archive returned an invalid cursor")
 	}
 	if start.After(request.Cursor) {
-		files := int(start.Sub(request.Cursor)/(24*time.Hour)) * len(selection.Variables)
+		files := int(start.Sub(request.Start)/(24*time.Hour)) * len(selection.Variables)
 		return c.store.AdvanceERA5DailyOrder(ctx, request, start, files)
 	}
 	end, err := time.Parse(time.DateOnly, batch.End)

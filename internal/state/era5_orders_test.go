@@ -85,6 +85,20 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 	if err != nil || len(status) != 4 || status[1].ID != pressure.ID || status[1].Stage != "upstream_queued" {
 		t.Fatalf("ERA5 queue lost upstream state: %+v, %v", status, err)
 	}
+	if err := s.AdvanceERA5DailyOrder(ctx, first, start.AddDate(0, 0, 1), 1); err != nil {
+		t.Fatal(err)
+	}
+	active, err := s.ActiveDownloadRequests(ctx, 10)
+	if err != nil || len(active) != 0 {
+		t.Fatalf("daily orders enter the generic transfer monitor: %+v, %v", active, err)
+	}
+	if err := s.UpdateDownloadTransferState(ctx, DownloadTransferRequest{ID: first.ID}, DownloadTransferSummary{}); err != nil {
+		t.Fatal(err)
+	}
+	first, err = s.DownloadRequest(ctx, first.ID)
+	if err != nil || first.FilesDone != 1 {
+		t.Fatalf("transfer monitor overwrote daily progress: %+v, %v", first, err)
+	}
 	if err := s.AdvanceERA5DailyOrder(ctx, first, first.End, 2); err != nil {
 		t.Fatal(err)
 	}

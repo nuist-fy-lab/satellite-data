@@ -201,15 +201,16 @@ func (s *Store) CompleteERA5DailyPart(ctx context.Context, request DownloadReque
 	return err
 }
 
+// Replace the count from the verified cursor, including progress made by older releases.
 func (s *Store) AdvanceERA5DailyOrder(ctx context.Context, request DownloadRequest, until time.Time, files int) error {
 	now := time.Now().UTC()
 	status, completed := "pending", ""
 	if !until.Before(request.End) {
 		status, completed = "done", formatTime(now)
 	}
-	_, err := s.writer.ExecContext(ctx, `UPDATE download_requests SET cursor_ts=?,state=?,files_done=files_done+?,
-next_attempt_ns=?,updated_at=?,completed_at=?,failure_count=0,last_error='' WHERE id=?`,
-		formatTime(until), status, files, now.UnixNano(), formatTime(now), completed, request.ID)
+	_, err := s.writer.ExecContext(ctx, `UPDATE download_requests SET cursor_ts=?,state=?,files_done=?,
+next_attempt_ns=?,updated_at=?,completed_at=?,failure_count=0,last_error='' WHERE id=? AND cursor_ts=?`,
+		formatTime(until), status, files, now.UnixNano(), formatTime(now), completed, request.ID, formatTime(request.Cursor))
 	return err
 }
 

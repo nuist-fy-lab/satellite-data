@@ -436,6 +436,7 @@ func (s *Store) ActiveDownloadRequests(ctx context.Context, limit int) ([]Downlo
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,assets_queued FROM download_requests
 		WHERE state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
+		AND NOT EXISTS (SELECT 1 FROM era5_daily_requests d WHERE d.request_id=download_requests.id)
 		ORDER BY CASE WHEN state IN ('transferring','waiting_auth') THEN 0 ELSE 1 END,updated_at,id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -518,7 +519,8 @@ func (s *Store) UpdateDownloadTransferState(ctx context.Context, request Downloa
 		    last_error=CASE WHEN state IN ('pending','discovering','retry_wait') THEN last_error ELSE ? END,
 		    completed_at=CASE WHEN state IN ('pending','discovering','retry_wait') THEN completed_at ELSE ? END,
 		    updated_at=?
-		WHERE id=? AND assets_queued=? AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')`,
+		WHERE id=? AND assets_queued=? AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
+		AND NOT EXISTS (SELECT 1 FROM era5_daily_requests d WHERE d.request_id=download_requests.id)`,
 		state, done, failed, waitingAuth, summary.LastError, completed, now, request.ID, request.AssetsQueued)
 	return err
 }
