@@ -193,6 +193,9 @@ func (s *Server) buildLinkMonitorPayload(ctx context.Context, windowName string,
 		"generated_at":            time.Now().UTC(),
 		"links":                   items,
 	}
+	if s.central != nil {
+		payload["google_services"] = s.central.GoogleServiceSamples()
+	}
 	if !maxAt.IsZero() {
 		payload["cursor"] = maxAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -316,7 +319,7 @@ func (s *Server) linkMonitorStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prevHash := monitorStateHash(items)
+	prevHash := monitorStateHash([]any{items, payload["google_services"]})
 	prevMax := maxAt
 	updates := time.NewTicker(5 * time.Second)
 	heartbeat := time.NewTicker(15 * time.Second)
@@ -334,7 +337,7 @@ func (s *Server) linkMonitorStream(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			nextHash := monitorStateHash(nextItems)
+			nextHash := monitorStateHash([]any{nextItems, nextPayload["google_services"]})
 			if nextHash == prevHash && !nextMax.After(prevMax) {
 				continue
 			}

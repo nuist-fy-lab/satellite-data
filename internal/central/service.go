@@ -33,6 +33,7 @@ type Service struct {
 	mu            sync.Mutex
 	authorizers   map[string]Authorizer
 	dataStores    map[string]*copernicus.Provider
+	googleSamples []GoogleServiceSample
 	// Each pool belongs to one MODIS account, credential revision and network
 	// route. Never share authentication cookies or connections across routes.
 	modisPools map[string]*modisPool

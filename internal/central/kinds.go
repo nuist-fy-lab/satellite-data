@@ -21,7 +21,16 @@ func accessRoute(source string) (sourceaccess.Route, error) {
 }
 
 func ValidateSecret(kind string, secret Secret) error {
+	if kind != geeCredentialKind && secret.ServiceAccountJSON != "" {
+		return errors.New("service account keys require a GEE credential")
+	}
 	switch kind {
+	case geeCredentialKind:
+		if secret != (Secret{ServiceAccountJSON: secret.ServiceAccountJSON}) {
+			return errors.New("GEE credentials require a Google service account JSON key")
+		}
+		_, err := parseGEEServiceAccount(secret.ServiceAccountJSON)
+		return err
 	case "cds", "ads", "laads", "earthdata", "earthcare":
 		token := strings.TrimSpace(secret.Token)
 		if token == "" || len(token) > 65536 {

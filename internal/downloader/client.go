@@ -43,6 +43,7 @@ type Credential struct {
 	ID              int64  `json:"id"`
 	Alias           string `json:"alias"`
 	Kind            string `json:"kind"`
+	ProjectID       string `json:"project_id,omitempty"`
 	ExpiresAt       string `json:"expires_at,omitempty"`
 	ExpiryStatus    string `json:"expiry_status"`
 	ExpirySource    string `json:"expiry_source,omitempty"`

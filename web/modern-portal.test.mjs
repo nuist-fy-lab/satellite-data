@@ -201,6 +201,37 @@ test('modernized HTML keeps unified icons, native overlays, and pre-paint view a
   assert.equal(loginHTML.match(stylesheet)[1], indexHTML.match(stylesheet)[1]);
 });
 
+test('Google service rows update independently from link samples', () => {
+  const h = createHarness({pathname: '/monitor'});
+  try {
+    h.element('#monitor-view').classList.add('active');
+    const rows = ['google-oauth', 'earth-engine'].map(googleService => {
+      const cells = {
+        '[role="status"]': {textContent: '待检查'},
+        '[data-service-latency]': {},
+        time: {removeAttribute() {}},
+      };
+      return {dataset: {googleService}, cells, querySelector: selector => cells[selector]};
+    });
+    const querySelectorAll = h.doc.querySelectorAll;
+    h.doc.querySelectorAll = selector => selector === '#monitor-google-services [data-google-service]' ? rows : querySelectorAll(selector);
+    h.context.ensureMonitorStream();
+    const [stream] = h.streams;
+    const checkedAt = '2026-01-01T01:02:03Z';
+    const oauth = {service_id: 'google-oauth', state: 'ok', checked_at: checkedAt, latency_ms: 300, http_status: 400};
+    const earthEngine = {service_id: 'earth-engine', state: 'unexpected_response', checked_at: checkedAt, latency_ms: 820, http_status: 503};
+    stream.emit('snapshot', {window: '1h', links: [], google_services: [oauth, earthEngine]});
+    assert.equal(rows[0].cells['[role="status"]'].textContent, '连通');
+    assert.equal(rows[0].cells['[data-service-latency]'].textContent, '300 ms');
+    assert.equal(rows[1].cells['[role="status"]'].textContent, '响应异常 · HTTP 503');
+    assert.equal(rows[1].cells.time.dateTime, checkedAt);
+    stream.emit('delta', {window: '1h', links: [], google_services: [oauth, {...earthEngine, state: 'ok', http_status: 401}]});
+    assert.equal(rows[1].cells['[role="status"]'].textContent, '连通');
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('egress stream applies fresh metrics for an active primary proxy', () => {
   const h = createHarness({pathname: '/access'});
   try {

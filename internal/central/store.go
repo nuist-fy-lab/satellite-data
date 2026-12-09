@@ -36,12 +36,13 @@ type Store struct {
 	vault *Vault
 }
 type CredentialSpec struct {
-	ID       int64  `json:"id,omitempty"`
-	Alias    string `json:"alias"`
-	Kind     string `json:"kind"`
-	Secret   Secret `json:"secret"`
-	Enabled  bool   `json:"enabled"`
-	Priority int    `json:"priority"`
+	ID        int64   `json:"id,omitempty"`
+	Alias     string  `json:"alias"`
+	Kind      string  `json:"kind"`
+	Secret    Secret  `json:"secret"`
+	Enabled   bool    `json:"enabled"`
+	Priority  int     `json:"priority"`
+	ProjectID *string `json:"project_id,omitempty"`
 }
 type ProxySpec struct {
 	ID        int64    `json:"id,omitempty"`
@@ -141,6 +142,18 @@ func (s *Store) UpsertCredential(ctx context.Context, spec CredentialSpec) (down
 			return existing, err
 		}
 	}
+	projectID := ""
+	if spec.Kind == geeCredentialKind {
+		projectID = existing.ProjectID
+		if spec.ProjectID != nil {
+			projectID = strings.TrimSpace(*spec.ProjectID)
+		}
+		if projectID != "" && !geeProjectID.MatchString(projectID) {
+			return existing, errors.New("invalid Google Cloud project ID or number")
+		}
+	} else if spec.ProjectID != nil {
+		return existing, errors.New("a Google Cloud project is only supported for GEE credentials")
+	}
 	if spec.ID == 0 || spec.Secret != (Secret{}) {
 		if err := ValidateSecret(spec.Kind, spec.Secret); err != nil {
 			return downloader.Credential{}, err
@@ -156,7 +169,7 @@ func (s *Store) UpsertCredential(ctx context.Context, spec CredentialSpec) (down
 	} else if existing.Kind != spec.Kind {
 		return existing, errors.New("changing credential kind requires a new secret")
 	}
-	item := downloader.Credential{Storage: "central", Alias: strings.TrimSpace(spec.Alias), Kind: spec.Kind, Enabled: spec.Enabled, Priority: spec.Priority, State: "ready", SecretHint: "configured", UpdatedAt: stamp()}
+	item := downloader.Credential{Storage: "central", Alias: strings.TrimSpace(spec.Alias), Kind: spec.Kind, Enabled: spec.Enabled, Priority: spec.Priority, State: "ready", SecretHint: "configured", UpdatedAt: stamp(), ProjectID: projectID}
 	if encrypted != nil {
 		expiry, err := InspectCredentialExpiry(spec.Kind, encrypted, s.vault)
 		if err != nil {

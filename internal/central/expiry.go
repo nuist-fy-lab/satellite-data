@@ -72,6 +72,8 @@ func InspectCredentialExpiry(kind string, encrypted []byte, secretVault *Vault) 
 		info.Source = "EUMETSAT Consumer Key/Secret"
 	case "cloudsat":
 		info.Source = "CloudSat DPC THREDDS credential"
+	case geeCredentialKind:
+		info.Source = "Google Cloud service account key"
 	case "cdse":
 		info.Source = "Copernicus Data Space account"
 	default:

@@ -251,6 +251,36 @@ test('CDS credential saves separately and clears the token input', async () => {
   assert.equal(h.element('#credential-secret-fields').innerHTML, '');
 });
 
+test('GEE credential uploads the key to the vault endpoint and clears the file control', async () => {
+  const h = harness(product(), schema(false));
+  h.element('#credential-kind').value = 'gee';
+  h.context.credentialFields();
+  assert.match(h.element('#credential-secret-fields').innerHTML, /type="file"[^>]+required/);
+  const fixture = '{"type":"service_account","project_id":"fixture-project"}';
+  h.element('#credential-service-account-json').files = [{size: fixture.length, text: async () => fixture}];
+  h.element('#credential-project-id').value = ' runner-project ';
+  h.element('#credential-alias').value = 'GEE';
+  h.element('#credential-enabled').checked = true;
+  await h.context.saveCredential({preventDefault() {}});
+  const request = h.requests.find(item => item.method === 'POST');
+  assert.equal(request.url, '/api/v1/access/credentials');
+  const body = JSON.parse(request.body);
+  assert.equal(body.kind, 'gee');
+  assert.equal(body.project_id, 'runner-project');
+  assert.deepEqual(body.secret, {service_account_json: fixture});
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.element('#credential-secret-fields').innerHTML, '');
+
+  h.element('#credential-id').value = '7';
+  h.element('#credential-service-account-json').files = [];
+  h.context.credentialFields();
+  assert.doesNotMatch(h.element('#credential-secret-fields').innerHTML, /type="file"[^>]+required/);
+  await h.context.saveCredential({preventDefault() {}});
+  const edited = JSON.parse(h.requests.filter(item => item.method === 'POST').at(-1).body);
+  assert.equal(edited.id, 7);
+  assert.deepEqual(edited.secret, {});
+});
+
 test('ERA5 account selector offers only CDS credentials', () => {
   const h = harness(product(), schema(false));
   h.element('#account-source').value = 'era5';

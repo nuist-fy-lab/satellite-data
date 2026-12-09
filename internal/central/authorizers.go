@@ -19,11 +19,12 @@ type Authorizer interface {
 }
 
 type Secret struct {
-	Token          string `json:"token,omitempty"`
-	Username       string `json:"username,omitempty"`
-	Password       string `json:"password,omitempty"`
-	ConsumerKey    string `json:"consumer_key,omitempty"`
-	ConsumerSecret string `json:"consumer_secret,omitempty"`
+	Token              string `json:"token,omitempty"`
+	Username           string `json:"username,omitempty"`
+	Password           string `json:"password,omitempty"`
+	ConsumerKey        string `json:"consumer_key,omitempty"`
+	ConsumerSecret     string `json:"consumer_secret,omitempty"`
+	ServiceAccountJSON string `json:"service_account_json,omitempty"`
 }
 
 func Build(kind string, secret Secret, client *http.Client) (Authorizer, error) {

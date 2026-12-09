@@ -36,6 +36,7 @@ func main() {
 	initializeStateOnly := flag.Bool("init-state-only", false, "initialize the selected state database, then exit without starting services")
 	archiveRoot := flag.String("archive", envOr("SATELLITED_ARCHIVE", defaultArchiveRoot()), "local satellite archive root")
 	migrateAccess := flag.Bool("migrate-access", false, "import legacy downloader access into an empty central vault and exit")
+	importGEE := flag.String("import-gee-credential", "", "import a GEE service account key from stdin under this alias, then check it and exit")
 	ensureRNMODISProxy := flag.Bool("ensure-rn-modis-proxy", false, "create the disabled RN SOCKS5 proxy preset for MODIS if missing, then exit")
 	legacyDB := flag.String("legacy-access-db", "", "stopped downloader database path (migration only)")
 	legacyKey := flag.String("legacy-access-key", "", "legacy private master key path (migration only)")
@@ -43,6 +44,10 @@ func main() {
 	flag.Parse()
 	if flag.NArg() != 0 {
 		slog.Error("unexpected positional arguments")
+		os.Exit(2)
+	}
+	if *importGEE != "" && (*initializeStateOnly || *migrateAccess || *ensureRNMODISProxy) {
+		slog.Error("GEE import must run independently of other maintenance operations")
 		os.Exit(2)
 	}
 	if err := enforceRequiredHost(*requireHost); err != nil {
@@ -73,6 +78,22 @@ func main() {
 		os.Exit(1)
 	}
 	defer centralStore.Close()
+	if *importGEE != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		credential, err := centralStore.ImportGEECredential(ctx, *importGEE, os.Stdin)
+		if err != nil {
+			slog.Error("GEE credential import failed", "error", err)
+			os.Exit(1)
+		}
+		project, err := central.NewService(centralStore).CheckGEECredential(ctx, credential.ID)
+		if err != nil {
+			slog.Error("GEE credential saved but project access check failed", "id", credential.ID, "error", err)
+			os.Exit(1)
+		}
+		slog.Info("GEE credential saved and project access verified", "id", credential.ID, "project", project)
+		return
+	}
 	if *migrateAccess {
 		if *legacyDB == "" || *legacyKey == "" {
 			slog.Error("migration requires legacy-access-db and legacy-access-key paths")
@@ -157,6 +178,7 @@ func main() {
 	centralService := central.NewService(centralStore)
 	centralService.ConfigureDownloadEgress(egressConfig)
 	centralService.ConfigureProxyEgressMetrics(os.Getenv("SATELLITE_PROXY_EGRESS_METRICS_SOCKET"))
+	go centralService.RunGoogleServiceMonitor(ctx)
 	go func() {
 		if err := central.RunGateway(ctx, runtimeConfig.CentralSocket, centralService); err != nil && ctx.Err() == nil {
 			slog.Error("central access gateway stopped", "error", err)

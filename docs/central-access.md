@@ -68,6 +68,25 @@ profiles. The Earthdata Login account must
 [authorize the GES DISC archive application](https://urs.earthdata.nasa.gov/documentation/for_users/how_to_preauth_app)
 before downloading. Saved tokens stay in the central Vault.
 
+## Google Earth Engine service accounts
+
+In **数据访问 → 凭据 → 新增凭据**, choose **Google Earth Engine 服务账号**
+and select the service account JSON key file. The optional run project
+overrides the project in the key. **验证 GEE** verifies access by running
+a constant expression in the registered project. Use a project with the
+Earth Engine API enabled and grant the service account permission to run
+computations. The JSON key is stored in the central Vault.
+
+Operators can use `satellited --import-gee-credential <alias>` with the
+key file on standard input to provision and check a credential through
+the same vault. If GEE requires a dedicated existing SOCKS5 exit, configure
+`SATELLITE_GEE_PROXY` with its loopback URL in the control-plane environment.
+
+**运行监控 → Google 服务连通性** reports the latest status, response time
+and check time for Google OAuth and the Earth Engine API. The checks run once
+per minute over the GEE route and validate the endpoints' unauthenticated
+responses. Use **验证 GEE** to test the saved account's project permissions.
+
 ## Copernicus Sentinel access through CDSE
 
 The Sentinel source uses the public [Copernicus Data Space OData catalogue](https://documentation.dataspace.copernicus.eu/APIs/OData.html)

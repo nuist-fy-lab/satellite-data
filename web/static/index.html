@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=45">
+  <link rel="stylesheet" href="/styles.css?v=46">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -348,6 +348,7 @@
           <div id="monitor-guide" popover="auto" class="guide-popover">
             <h4>链路探测说明</h4>
             <p>从 c2ln1 每 15 秒探测上游对象存储与 API 端点（每次 4 次 TCP 连接），统计中位延迟、连续 RTT 抖动和丢包率。</p>
+            <p>Google 服务通过 GEE 的出口每分钟探测一次。项目权限可在「数据访问 → 凭据」验证。</p>
           </div>
         </div>
         <div class="monitor-head-actions">
@@ -372,6 +373,24 @@
         <article class="monitor-metric"><span>平均抖动</span><strong id="monitor-jitter">—</strong></article>
         <article class="monitor-metric"><span>平均丢包</span><strong id="monitor-loss">—</strong></article>
       </div>
+      <table id="monitor-google-services" class="monitor-service-table">
+        <caption>Google 服务连通性</caption>
+        <thead><tr><th scope="col">服务</th><th scope="col">状态</th><th scope="col">响应时间</th><th scope="col">最近检查</th></tr></thead>
+        <tbody>
+          <tr data-google-service="google-oauth">
+            <th scope="row" lang="en">Google OAuth</th>
+            <td><span class="monitor-state-pill" role="status">待检查</span></td>
+            <td data-service-latency>—</td>
+            <td><time>—</time></td>
+          </tr>
+          <tr data-google-service="earth-engine">
+            <th scope="row" lang="en">Google Earth Engine</th>
+            <td><span class="monitor-state-pill" role="status">待检查</span></td>
+            <td data-service-latency>—</td>
+            <td><time>—</time></td>
+          </tr>
+        </tbody>
+      </table>
       <div id="monitor-links" class="monitor-link-grid"></div>
       <section id="monitor-detail" class="monitor-detail hidden">
         <div class="monitor-detail-head">
@@ -441,7 +460,7 @@
 
           <section class="pool-card hidden" data-access-panel="credential" aria-label="凭据">
             <div class="pool-head"><button type="button" data-pool-new="credential">新增凭据</button></div>
-            <form id="credential-form" class="pool-form hidden">
+            <form id="credential-form" class="pool-form hidden" method="post" action="/api/v1/access/credentials" aria-label="数据访问凭据">
               <input type="hidden" id="credential-id">
               <label>名称<input id="credential-alias" maxlength="64" required></label>
               <div class="pool-field-action">
@@ -505,6 +524,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=65"></script>
+  <script type="module" src="/app.js?v=66"></script>
 </body>
 </html>

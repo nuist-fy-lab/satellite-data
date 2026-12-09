@@ -3116,9 +3116,27 @@ function renderMonitorDetail(link) {
   bindMonitorChartHover(loss, link.points, 'loss_pct', 100);
 }
 
+function renderGoogleServices(samples) {
+  const labels = {ok: '连通', unreachable: '无法连接', timeout: '超时', unexpected_response: '响应异常', configuration_error: '出口配置异常'};
+  for (const row of document.querySelectorAll('#monitor-google-services [data-google-service]')) {
+    const sample = samples.find(item => item.service_id === row.dataset.googleService);
+    const status = row.querySelector('[role="status"]');
+    let label = labels[sample?.state] || '待检查';
+    if (sample?.state === 'unexpected_response' && sample.http_status) label += ' · HTTP ' + sample.http_status;
+    status.className = 'monitor-state-pill' + (sample ? (sample.state === 'ok' ? ' ok' : ' bad') : '');
+    if (status.textContent !== label) status.textContent = label;
+    row.querySelector('[data-service-latency]').textContent = sample?.state === 'configuration_error' ? '—' : monitorValue(monitorNumber(sample, 'latency_ms'), ' ms');
+    const checked = row.querySelector('time');
+    if (sample?.checked_at) checked.dateTime = sample.checked_at;
+    else checked.removeAttribute('datetime');
+    checked.textContent = downloadTimestamp(sample?.checked_at, state.displayZone, false, true);
+  }
+}
+
 function renderMonitor() {
   const payload = state.monitor.payload;
   if (!payload) return;
+  renderGoogleServices(payload.google_services || []);
   $('#monitor-origin-name').textContent = payload.origin || 'c2ln1';
   const grouped = new Map();
   for (const link of payload.links || []) {
@@ -4821,7 +4839,7 @@ async function loadMonitor(schedule = true) {
   clearTimeout(state.monitor.poll);
   syncMonitorWindowButtons();
   ensureMonitorStream(false);
-  const needsFetch = !state.monitor.payload || state.monitor.payload.window !== state.monitor.window;
+  const needsFetch = typeof EventSource === 'undefined' || !state.monitor.payload || state.monitor.payload.window !== state.monitor.window;
   if (needsFetch) {
     try {
       const since = incrementalSeriesSince(state.monitor.payload, 'links');
@@ -4848,6 +4866,7 @@ const credentialTypes = {
   cloudsat: {name: 'CloudSat THREDDS 账号', url: 'https://www.cloudsat.cira.colostate.edu/order/THREDDS-OpeNDAP-access', fields: [['username', '用户名'], ['password', 'THREDDS 密码']]},
   ads: {name: 'ADS Token', url: 'https://ads.atmosphere.copernicus.eu/profile', fields: [['token', '个人访问 Token']]},
   cds: {name: 'CDS Token', url: 'https://cds.climate.copernicus.eu/profile', fields: [['token', '个人访问 Token']]},
+  gee: {name: 'Google Earth Engine 服务账号', url: 'https://developers.google.com/earth-engine/guides/service_account', fields: []},
 };
 
 function credentialTypeName(kind) {
@@ -5254,12 +5273,33 @@ function renderCredentialList() {
     const name = credentialDisplayName(item);
     const usage = sources.join('、') || '未绑定';
     const detail = name === item.alias ? `${credentialTypeName(item.kind)} · ${usage}` : usage;
+    const gee = item.kind === 'gee';
+    const bindOrCheck = gee
+      ? `<button type="button" data-check-gee-credential="${item.id}"${item.enabled === false ? ' disabled' : ''}>验证 GEE</button>`
+      : `<button type="button" data-bind-credential="${item.id}">绑定</button>`;
     return `<div class="pool-row">
       <div class="pool-row-main"><div class="pool-row-title"><strong>${esc(name)}</strong><span>${esc(detail)}</span></div>
-        <div class="pool-actions"><button type="button" data-bind-credential="${item.id}">绑定</button><button type="button" data-edit-credential="${item.id}">编辑</button>
+        <div class="pool-actions">${bindOrCheck}<button type="button" data-edit-credential="${item.id}">编辑</button>
           ${sources.length ? '' : `<button type="button" data-delete-credential="${item.id}">删除</button>`}</div></div>
-      <div class="pool-meta">${poolStatePill(item)}${credentialExpiryPill(item)}</div></div>`;
+      <div class="pool-meta">${poolStatePill(item)}${credentialExpiryPill(item)}
+        ${gee && item.project_id ? `<span>${esc(item.project_id)}</span>` : ''}
+        ${gee ? `<span id="gee-check-result-${item.id}" role="status"></span>` : ''}</div></div>`;
   }).join('') || '<div class="pool-empty">暂无凭据</div>';
+}
+
+async function checkGEECredential(button) {
+  const id = Number(button.dataset.checkGeeCredential);
+  const result = $(`#gee-check-result-${id}`);
+  button.disabled = true;
+  result.textContent = '正在验证 GEE…';
+  try {
+    const info = await json(`/api/v1/access/credentials/${id}/check`, {method:'POST'});
+    result.textContent = `验证通过 · ${info.project_id}`;
+  } catch (error) {
+    result.textContent = `验证失败 · ${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function renderProxyList() {
@@ -5283,11 +5323,23 @@ function renderProxyList() {
 }
 
 function credentialFields() {
-  const type = credentialTypes[$('#credential-kind').value];
+  const kind = $('#credential-kind').value;
+  const type = credentialTypes[kind];
   const link = $('#credential-link');
   link.classList.toggle('hidden', !type);
   if (type) link.href = type.url;
   const editing = Boolean($('#credential-id').value);
+  if (kind === 'gee') {
+    $('#credential-secret-fields').innerHTML = `<div class="secret-grid">
+      <label for="credential-service-account-json">服务账号 JSON 密钥
+        <small id="gee-key-hint">${editing ? '上传新密钥可替换现有密钥' : '选择从 Google Cloud 下载的 JSON 密钥'}</small>
+        <input id="credential-service-account-json" name="service_account_json" type="file" accept=".json,application/json" aria-describedby="gee-key-hint"${editing ? '' : ' required'}></label>
+      <label for="credential-project-id">运行项目 ID（可选）
+        <small id="gee-project-hint">留空使用密钥中的项目</small>
+        <input id="credential-project-id" name="project_id" type="text" maxlength="30" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="gee-project-hint"></label>
+    </div>`;
+    return;
+  }
   const field = (key, name) => `<label>${esc(name)}<input id="credential-${key.replaceAll('_', '-')}" type="${key === 'username' ? 'text' : 'password'}" autocomplete="${key === 'username' ? 'off' : 'new-password'}"${editing ? ' placeholder="留空保留"' : ' required'}></label>`;
   $('#credential-secret-fields').innerHTML = type ? `<div class="secret-grid">${type.fields.map(([key, name]) => field(key, name)).join('')}</div>` : '';
 }
@@ -5344,6 +5396,7 @@ function openPoolForm(kind, item = null, savedCredential = null) {
     select.disabled = Boolean(item);
     $('#credential-enabled').checked = item?.enabled ?? true;
     credentialFields();
+    if (item?.kind === 'gee') $('#credential-project-id').value = item.project_id || '';
   } else {
     rebuildAccessSources();
     const routes = downloadSources();
@@ -5447,6 +5500,8 @@ async function saveCredential(event) {
   const kind = $('#credential-kind').value;
   const type = credentialTypes[kind];
   const error = $('#credential-error');
+  const submit = $('#credential-form button[type="submit"]');
+  if (submit.disabled) return;
   error.textContent = '';
   if (duplicateAlias(state.access.credentials, alias, currentId)) {
     error.textContent = '凭据名称已存在';
@@ -5460,12 +5515,25 @@ async function saveCredential(event) {
   const payload = {alias, kind, secret, enabled: $('#credential-enabled').checked, priority: prior?.priority || 0};
   if (currentId) payload.id = currentId;
   const forAccount = state.access.credentialForAccount;
+  const keyInput = kind === 'gee' ? $('#credential-service-account-json') : null;
+  const keyFile = keyInput?.files?.[0];
+  if (keyInput && ((!currentId && !keyFile) || keyFile?.size === 0 || keyFile?.size > 65536)) {
+    error.textContent = '请选择 Google 服务账号 JSON 密钥，文件大小须在 64 KiB 以内';
+    keyInput.focus();
+    return;
+  }
+  submit.disabled = true;
   try {
+    if (keyInput) {
+      payload.project_id = $('#credential-project-id').value.trim();
+      if (keyFile) secret.service_account_json = await keyFile.text();
+    }
     const saved = await json('/api/v1/access/credentials', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
     closePoolForm('credential');
     await loadAccessPools();
     if (forAccount && saved.credential?.id) $('#account-credential').value = String(saved.credential.id);
   } catch (failure) { error.textContent = failure.message; }
+  finally { submit.disabled = false; }
 }
 
 function duplicateAlias(items, alias, currentId = 0) {
@@ -5864,9 +5932,11 @@ function bind() {
   });
   $('#credential-list').addEventListener('click', event => {
     const bind = event.target.closest('[data-bind-credential]');
+    const check = event.target.closest('[data-check-gee-credential]');
     const edit = event.target.closest('[data-edit-credential]');
     const discard = event.target.closest('[data-delete-credential]');
     if (bind) openPoolForm('account', null, state.access.credentials.find(item => item.id === Number(bind.dataset.bindCredential)));
+    if (check) void checkGEECredential(check);
     if (edit) openPoolForm('credential', state.access.credentials.find(item => item.id === Number(edit.dataset.editCredential)));
     if (discard) deletePoolItem('credential', Number(discard.dataset.deleteCredential));
   });

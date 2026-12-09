@@ -85,6 +85,28 @@ func TestAccessManagementRequiresAdminSession(t *testing.T) {
 	}
 	defer accessStore.Close()
 	handler = NewWithAuth(registry, dataStore, nil, auth, time.Hour, central.NewService(accessStore))
+	for _, check := range []struct {
+		origin     string
+		withCookie bool
+		status     int
+	}{
+		{"", false, http.StatusUnauthorized},
+		{"https://other.example", true, http.StatusForbidden},
+		{"http://example.com", true, http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/access/credentials/123/check", nil)
+		if check.origin != "" {
+			req.Header.Set("Origin", check.origin)
+		}
+		if check.withCookie {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != check.status {
+			t.Fatalf("GEE credential check status=%d want=%d", w.Code, check.status)
+		}
+	}
 	requestBody := `{"alias":"ERA5","source_id":"era5","proxy_mode":"direct","enabled":true,"secret":{"token":"fixture-CDS"}}`
 	profile := func(origin string, withCookie bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/access/profiles", strings.NewReader(requestBody))

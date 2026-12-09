@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -36,6 +37,28 @@ func (s *Server) centralCredential(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"credential": item})
 }
+
+func (s *Server) checkGEECredential(w http.ResponseWriter, r *http.Request) {
+	if !s.centralMutation(w, r) {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, errors.New("invalid central credential ID"))
+		return
+	}
+	project, err := s.central.CheckGEECredential(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, errors.New("credential not found"))
+		return
+	}
+	if err != nil {
+		centralPoolError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"project_id": project})
+}
+
 func (s *Server) centralProxy(w http.ResponseWriter, r *http.Request) {
 	if !s.centralMutation(w, r) {
 		return

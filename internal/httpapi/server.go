@@ -120,6 +120,7 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 	mux.HandleFunc("GET /api/v1/access/download-egress", s.accessDownloadEgress)
 	mux.HandleFunc("GET /api/v1/access/download-egress/stream", s.accessDownloadEgressStream)
 	mux.HandleFunc("POST /api/v1/access/credentials", s.accessCredential)
+	mux.HandleFunc("POST /api/v1/access/credentials/{id}/check", s.checkGEECredential)
 	mux.HandleFunc("DELETE /api/v1/access/credentials/{id}", s.deleteAccessCredential)
 	mux.HandleFunc("POST /api/v1/access/proxies", s.accessProxy)
 	mux.HandleFunc("DELETE /api/v1/access/proxies/{id}", s.deleteAccessProxy)
