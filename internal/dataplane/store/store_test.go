@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +14,67 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 )
+
+func TestEquivalentCollectionsShareAFileTransfer(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "record.h5")
+	content := []byte("test satellite asset")
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	s, err := Open(filepath.Join(dir, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	spec := model.TaskSpec{
+		Key: "existing-calval-key", SourceID: "earthcare", CollectionID: "calval", GranuleID: "record-BC",
+		AssetID: "h5", Name: "record.h5", URL: "https://example.invalid/record.h5",
+		RelativeDir: "AC__TC__2B/20260712", AuthRef: "earthcare", Size: int64(len(content)),
+	}
+	alias := spec
+	alias.Key, alias.CollectionID, alias.AssetID = "commissioning-key", "commissioning", "enclosure"
+	type result struct {
+		task model.Task
+		new  bool
+		err  error
+	}
+	results := make(chan result, 2)
+	for _, request := range []model.TaskSpec{spec, alias} {
+		go func() {
+			task, created, err := s.Enqueue(ctx, request)
+			results <- result{task, created, err}
+		}()
+	}
+	a, b := <-results, <-results
+	if a.err != nil || b.err != nil || a.task.ID != b.task.ID || a.new == b.new {
+		t.Fatalf("simultaneous requests did not share a task: %+v %+v", a, b)
+	}
+	for _, request := range []model.TaskSpec{spec, alias} {
+		task, created, err := s.AdoptVerified(ctx, request, path, hex.EncodeToString(sum[:]), int64(len(content)))
+		if err != nil || created || task.ID != a.task.ID || task.State != "queued" {
+			t.Fatalf("adoption must reuse a pending alias: %+v %t %v", task, created, err)
+		}
+	}
+	for _, different := range []struct {
+		key    string
+		change func(*model.TaskSpec)
+	}{
+		{"another-url", func(s *model.TaskSpec) { s.URL += "?revision=2" }},
+		{"another-path", func(s *model.TaskSpec) { s.RelativeDir = "other/20260712" }},
+		{"another-etag", func(s *model.TaskSpec) { s.ETag = `"another-version"` }},
+	} {
+		variant := alias
+		variant.Key, variant.CollectionID = different.key, "validated"
+		different.change(&variant)
+		distinct, created, err := s.Enqueue(ctx, variant)
+		if err != nil || !created || distinct.ID == a.task.ID {
+			t.Fatalf("different object/publication should have a separate task: %+v %t %v", distinct, created, err)
+		}
+	}
+}
 
 func TestMissing404EvidencePersistsAndResets(t *testing.T) {
 	ctx := context.Background()

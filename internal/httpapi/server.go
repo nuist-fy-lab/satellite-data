@@ -23,6 +23,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/producttime"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/earthcare"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 	webui "github.com/nuist-fy-lab/satellite-data/web"
 )
@@ -486,15 +487,17 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	var payload struct {
-		Source     string                     `json:"source"`
-		Collection string                     `json:"collection"`
-		Product    string                     `json:"product"`
-		Start      string                     `json:"start"`
-		End        string                     `json:"end"`
-		Band       int                        `json:"band"`
-		Times      []string                   `json:"times"`
-		Scenes     map[string][]string        `json:"scenes"`
-		Inputs     map[string]json.RawMessage `json:"inputs"`
+		Source             string                     `json:"source"`
+		Collection         string                     `json:"collection"`
+		Product            string                     `json:"product"`
+		Start              string                     `json:"start"`
+		End                string                     `json:"end"`
+		Band               int                        `json:"band"`
+		Times              []string                   `json:"times"`
+		Scenes             map[string][]string        `json:"scenes"`
+		Inputs             map[string]json.RawMessage `json:"inputs"`
+		RelatedCollections bool                       `json:"related_collections"`
+		ProcessingBaseline string                     `json:"processing_baseline"`
 	}
 	if err := decoder.Decode(&payload); err != nil {
 		writeError(w, http.StatusBadRequest, errors.New("invalid download request JSON"))
@@ -541,7 +544,14 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("source does not have a downloader pipeline"))
 		return
 	}
-	selection, err := (downloadfilter.Selection{Band: payload.Band, Times: payload.Times, Scenes: payload.Scenes}).Normalize(payload.Source, payload.Collection)
+	if payload.RelatedCollections && earthcare.CollectionFamily(payload.Collection) == "" {
+		writeError(w, http.StatusBadRequest, errors.New("related collections unavailable for product"))
+		return
+	}
+	selection, err := (downloadfilter.Selection{
+		Band: payload.Band, Times: payload.Times, Scenes: payload.Scenes,
+		RelatedCollections: payload.RelatedCollections, ProcessingBaseline: payload.ProcessingBaseline,
+	}).Normalize(payload.Source, payload.Collection)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -645,14 +655,22 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 		OrderMode               string                `json:"order_mode"`
 		TimeProfile             producttime.Profile   `json:"time_profile"`
 		VersionAlternatives     []collectionVersion   `json:"version_alternatives,omitempty"`
+		CollectionFamily        string                `json:"collection_family,omitempty"`
 		AvailableGranules       bool                  `json:"available_granules"`
 		AvailableGranulesWindow string                `json:"available_granules_window,omitempty"`
 	}
 	variants := catalogVersionAlternatives(products)
+	families := make(map[string]int)
+	for _, product := range products {
+		families[earthcare.CollectionFamily(product.ProductKey)]++
+	}
 	items := make([]option, 0, len(products))
 	for _, product := range products {
 		product = provider.NormalizeProduct(product)
 		item := option{Product: product, Bands: []downloadfilter.Band{}, OrderMode: "archive", TimeProfile: producttime.Resolve(product), VersionAlternatives: variants[product.ProductKey], AvailableGranules: availableGranuleProduct(product.SourceID, product.ProductKey)}
+		if family := earthcare.CollectionFamily(product.ProductKey); family != "" && families[family] > 1 {
+			item.CollectionFamily = family
+		}
 		if regionalGranuleProduct(product.SourceID, product.ProductKey) {
 			item.AvailableGranulesWindow = "10m"
 		}

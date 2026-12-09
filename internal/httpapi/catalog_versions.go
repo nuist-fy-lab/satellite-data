@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/earthcare"
 )
 
 // A version alternative is an independent official collection, never a
@@ -31,6 +32,12 @@ func catalogVersionAlternatives(products []model.Product) map[string][]collectio
 			continue
 		}
 		family := productFamily{p.SourceID, p.Satellite, p.DataType}
+		if p.SourceID == "earthcare" {
+			family.DataType = earthcare.CollectionFamily(p.ProductKey)
+			if family.DataType == "" {
+				continue
+			}
+		}
 		families[family] = append(families[family], collectionVersion{
 			ProductKey: p.ProductKey, Version: p.Version, OfficialID: p.OfficialID,
 		})

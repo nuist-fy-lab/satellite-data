@@ -94,7 +94,9 @@ type Granule struct {
 }
 
 type Query struct {
-	CollectionID string
-	Start        time.Time
-	End          time.Time
+	CollectionID       string
+	Start              time.Time
+	End                time.Time
+	RelatedCollections bool
+	ProcessingBaseline string
 }

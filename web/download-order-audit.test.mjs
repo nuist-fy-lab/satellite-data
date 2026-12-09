@@ -6,6 +6,35 @@ import vm from 'node:vm';
 const app = (await readFile(new URL('./static/app.js', import.meta.url), 'utf8')).replace(/\nboot\(\);\s*$/, '\n');
 const css = await readFile(new URL('./static/styles.css', import.meta.url), 'utf8');
 
+test('grouped EarthCARE collections keep source and baseline choices in the order', async () => {
+  const h = harness();
+  const calval = 'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B';
+  const commissioning = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  h.run(`state.downloads.catalog=[
+    {product_key:'${commissioning}',source_id:'earthcare',satellite:'EarthCARE',data_type:'AC__TC__2B',version:'2.0',
+     collection_family:'EarthCAREL2:AC__TC__2B',metadata:{access_class:'commissioning'},time_profile:{kind:'observation'}},
+    {product_key:'${calval}',source_id:'earthcare',satellite:'EarthCARE',data_type:'AC__TC__2B',version:'2.0',
+     collection_family:'EarthCAREL2:AC__TC__2B',metadata:{access_class:'calval'},time_profile:{kind:'observation'}},
+    {product_key:'modis:c61',data_type:'MYD03',version:'6.1',version_alternatives:[{product_key:'modis:c7'}]},
+    {product_key:'modis:c7',data_type:'MYD03',version:'7',version_alternatives:[{product_key:'modis:c61'}]},
+  ];renderDownloadSelection();`);
+  assert.equal(h.element('#dl-filtered-count').textContent, '2');
+  assert.match(h.element('#dl-product-results').innerHTML, /Cal\/Val/);
+  assert.match(h.element('#dl-product-results').innerHTML, /Commissioning/);
+  assert.match(h.element('#dl-product-results').innerHTML, /版本 6\.1/);
+  h.context.selectDownloadResults(true);
+  assert.deepEqual([...h.run('state.downloads.selectedProducts')], [calval, 'modis:c61', 'modis:c7']);
+  h.context.selectDownloadProduct('modis:c61', false);
+  h.context.selectDownloadProduct('modis:c7', false);
+  h.context.changeDownloadProductOption(calval, 'related-collections', '', true);
+  h.context.changeDownloadProductOption(calval, 'processing-baseline', 'bc');
+  h.element('#dl-start').value = h.element('#dl-end').value = '2026-07-12';
+  await h.context.submitDownload({preventDefault() {}});
+  const option = h.run(`state.downloads.confirmation.payload.options['${calval}']`);
+  assert.equal(option.related_collections, true);
+  assert.equal(option.processing_baseline, 'BC');
+});
+
 test('actual granule snapshot retains ID and BJT instant across midnight', async () => {
   const h = harness();
   h.run(`state.downloads.catalog=[{product_key:'viirs:C3860041042-LAADS',source_id:'viirs',available_granules:true,time_profile:{kind:'observation'}}];

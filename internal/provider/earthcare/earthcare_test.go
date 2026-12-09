@@ -1,6 +1,65 @@
 package earthcare
 
-import "testing"
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/model"
+)
+
+type catalogueTransport func(*http.Request) (*http.Response, error)
+
+func (roundTrip catalogueTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return roundTrip(req)
+}
+
+func TestRelatedCollectionsPreserveProcessingBaselineAndShareIdenticalAssets(t *testing.T) {
+	const first = "EarthCAREL2InstChecked_MAAP"
+	const second = "EarthCAREL2Products_MAAP"
+	const differentProducer = "JAXAL2Products_MAAP"
+	key := func(series string) string { return "earthcare:" + series + ":AC__TC__2B" }
+	item := func(series, baseline, variant string) stacFeature {
+		name := "ECA_EX" + baseline + "_AC__TC__2B_20260712T170109Z_20260712T202921Z_12055C"
+		return stacFeature{ID: name, Collection: series,
+			Properties: map[string]any{"start_datetime": "2026-07-12T17:01:09Z", "end_datetime": "2026-07-12T17:12:12Z"},
+			Assets: map[string]map[string]any{variant: {
+				"roles": []any{"data"}, "href": "https://example.invalid/" + name + ".h5",
+			}},
+		}
+	}
+	payload, err := json.Marshal(stacPage{NumberReturned: 3, Features: []stacFeature{
+		item(first, "BC", "enclosure_h5"), item(second, "BC", "enclosure_1"), item(second, "BA", "enclosure_h5"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := catalogueTransport(func(req *http.Request) (*http.Response, error) {
+		if got := req.URL.Query().Get("collections"); got != first+","+second {
+			t.Errorf("incorrect collections: %s", got)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(payload)))}, nil
+	})
+	p := New(&http.Client{Transport: transport})
+	for _, series := range []string{first, second, differentProducer} {
+		p.catalog = append(p.catalog, model.Collection{
+			ID: key(series), Metadata: map[string]string{"stac_collection": series},
+		})
+	}
+	p.catalogTime = time.Now()
+	start := time.Date(2026, 7, 12, 17, 0, 0, 0, time.UTC)
+	result, err := p.Search(t.Context(), model.Query{
+		CollectionID: key(second), Start: start, End: start.Add(time.Hour),
+		RelatedCollections: true, ProcessingBaseline: "BC",
+	})
+	if err != nil || len(result) != 1 || len(result[0].Assets) != 1 || result[0].CollectionID != key(first) ||
+		!strings.HasPrefix(result[0].ID, "earthcare:ECA_EXBC_") {
+		t.Fatalf("unexpected search result: %+v %v", result, err)
+	}
+}
 
 func TestScienceAssetsPrefersIndividualDataFiles(t *testing.T) {
 	assets := scienceAssets(map[string]map[string]any{

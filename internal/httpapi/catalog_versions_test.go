@@ -46,6 +46,9 @@ func TestCatalogueVersionAlternativesKeepDistinctUnversionedCollections(t *testi
 }
 
 func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) {
+	const earthcareCalVal = "earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B"
+	const earthcareCommissioning = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
+	const earthcareJAXA = "earthcare:JAXAL2Products_MAAP:AC__TC__2B"
 	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +62,11 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 		{"modis", []model.Product{
 			{ProductKey: "modis:C1379841358-LAADS", SourceID: "modis", DataType: "MYD03", Satellite: "Aqua", Version: "6.1"},
 			{ProductKey: "modis:C3860236666-LAADS", SourceID: "modis", DataType: "MYD03", Satellite: "Aqua", Version: "7"},
+		}},
+		{"earthcare", []model.Product{
+			{ProductKey: earthcareCalVal, SourceID: "earthcare", DataType: "AC__TC__2B", Satellite: "EarthCARE", Version: "2.0"},
+			{ProductKey: earthcareCommissioning, SourceID: "earthcare", DataType: "AC__TC__2B", Satellite: "EarthCARE", Version: "2.0"},
+			{ProductKey: earthcareJAXA, SourceID: "earthcare", DataType: "AC__TC__2B", Satellite: "EarthCARE", Version: "2.0"},
 		}},
 	} {
 		if err := store.UpsertProducts(t.Context(), tc.source, tc.items); err != nil {
@@ -84,13 +92,14 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 				} `json:"observed_scan_modes"`
 			} `json:"time_profile"`
 			VersionAlternatives []collectionVersion `json:"version_alternatives"`
+			CollectionFamily    string              `json:"collection_family"`
 		} `json:"products"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Products) != 3 {
-		t.Fatalf("catalog expected three entries, got %+v", payload.Products)
+	if len(payload.Products) != 6 {
+		t.Fatalf("catalog expected six entries, got %+v", payload.Products)
 	}
 	for _, item := range payload.Products {
 		switch item.ProductKey {
@@ -105,6 +114,15 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 		case "modis:C3860236666-LAADS":
 			if len(item.VersionAlternatives) != 1 || item.VersionAlternatives[0].Version != "6.1" {
 				t.Fatalf("collection7 lost collection6.1 alternative: %+v", item)
+			}
+		case earthcareCalVal, earthcareCommissioning:
+			if item.CollectionFamily != "EarthCAREL2:AC__TC__2B" || len(item.VersionAlternatives) != 1 ||
+				item.VersionAlternatives[0].ProductKey == item.ProductKey || item.VersionAlternatives[0].ProductKey == earthcareJAXA {
+				t.Fatalf("ESA access collection grouped incorrectly: %+v", item)
+			}
+		case earthcareJAXA:
+			if item.CollectionFamily != "" || len(item.VersionAlternatives) != 0 {
+				t.Fatalf("JAXA product was linked to ESA collections: %+v", item)
 			}
 		default:
 			t.Fatalf("unexpected entry: %+v", item)

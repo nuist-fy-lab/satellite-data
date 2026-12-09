@@ -394,6 +394,32 @@ func (s *Store) FindVerifiedArchiveAsset(ctx context.Context, source, collection
 	return found, true, nil
 }
 
+// FindVerifiedArchiveAlias reuses a proof from another collection when the
+// official records link the same granule and filename to the same asset URL.
+func (s *Store) FindVerifiedArchiveAlias(ctx context.Context, source, collection, item, filename, assetURL string) (ArchiveReuseCandidate, bool, error) {
+	if assetURL == "" {
+		return ArchiveReuseCandidate{}, false, nil
+	}
+	var found ArchiveReuseCandidate
+	err := s.db.QueryRowContext(ctx, `
+		SELECT v.path,v.sha256,v.size FROM local_files f
+		JOIN verified_archive_files v ON v.path=f.path AND v.size=f.size AND v.mtime_ns=f.mtime_ns
+		WHERE f.filename=? AND f.state='ok' AND v.source_id=? AND v.official_item=?
+		  AND v.official_collection<>?
+		  AND (v.official_asset=? OR EXISTS (
+		    SELECT 1 FROM official_assets a
+		    WHERE a.product_key=v.official_collection AND a.granule_id=v.official_item
+		      AND a.filename=f.filename AND a.url=? AND (a.size=0 OR a.size=v.size)
+		  ))
+		ORDER BY v.verified_at DESC LIMIT 1`,
+		filename, source, item, collection, assetURL, assetURL).
+		Scan(&found.Path, &found.SHA256, &found.Size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ArchiveReuseCandidate{}, false, nil
+	}
+	return found, err == nil, err
+}
+
 type ArchiveScanStatus struct {
 	State        string   `json:"state"`
 	StartedAt    string   `json:"started_at,omitempty"`

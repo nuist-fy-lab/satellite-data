@@ -14,6 +14,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/producttime"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/earthcare"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
@@ -33,12 +34,14 @@ func (s *Server) estimateDownloadTask(w http.ResponseWriter, r *http.Request) {
 }
 
 type downloadProductOptions struct {
-	Start      string               `json:"start"`
-	End        string               `json:"end"`
-	Band       *int                 `json:"band"`
-	Times      *[]string            `json:"times"`
-	Scenes     *map[string][]string `json:"scenes"`
-	GranuleIDs json.RawMessage      `json:"granule_ids"`
+	Start              string               `json:"start"`
+	End                string               `json:"end"`
+	Band               *int                 `json:"band"`
+	Times              *[]string            `json:"times"`
+	Scenes             *map[string][]string `json:"scenes"`
+	GranuleIDs         json.RawMessage      `json:"granule_ids"`
+	RelatedCollections bool                 `json:"related_collections"`
+	ProcessingBaseline string               `json:"processing_baseline"`
 }
 
 func parseGranuleIDs(raw json.RawMessage) ([]string, error) {
@@ -111,7 +114,8 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 		from, until := start, end
 		band, times, scenes := req.Band, req.Times, req.Scenes
 		granuleRaw := req.GranuleIDs
-		if options, exists := req.Options[key]; exists {
+		options, exists := req.Options[key]
+		if exists {
 			if options.Start != "" {
 				from, err = parseTime(options.Start)
 				if err != nil {
@@ -174,7 +178,14 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 			writeError(w, http.StatusBadRequest, errors.New("unsupported source "+source))
 			return
 		}
-		selection, err := (downloadfilter.Selection{Band: band, Times: times, Scenes: scenes, GranuleIDs: granuleIDs}).Normalize(source, key)
+		if options.RelatedCollections && earthcare.CollectionFamily(key) == "" {
+			writeError(w, http.StatusBadRequest, errors.New("related collections unavailable for product"))
+			return
+		}
+		selection, err := (downloadfilter.Selection{
+			Band: band, Times: times, Scenes: scenes, GranuleIDs: granuleIDs,
+			RelatedCollections: options.RelatedCollections, ProcessingBaseline: options.ProcessingBaseline,
+		}).Normalize(source, key)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return

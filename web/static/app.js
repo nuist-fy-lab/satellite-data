@@ -3312,8 +3312,8 @@ function downloadProductRow(product, selected = false) {
   const fields = [['卫星', product.satellite],
     ['传感器', downloadFieldLabel(downloadFilterValues('instrument', product, p => p.instrument)[0])],
     ['级别', downloadFieldLabel(downloadFilterValues('level', product, p => p.level)[0])],
-    ['产品', code], ['版本', productVersion(product)],
-    ['同系列集合', downloadVersionAlternativesLabel(product)],
+    ['产品', code], [product.source_id === 'earthcare' ? '集合版本' : '版本', productVersion(product)],
+    ['同系列集合', product.source_id === 'earthcare' ? '' : downloadVersionAlternativesLabel(product)],
     ['区域', downloadFieldLabel(downloadFilterValues('area', product, p => p.area_type)[0])],
     ['标称分辨率', downloadResolutionLabel(product, selected ? downloadSettings(product).band : 0)],
     ['时间组织形式', downloadSelectionLabel(product)],
@@ -3325,7 +3325,7 @@ function downloadProductRow(product, selected = false) {
     .filter(([,value]) => value);
   const description = '<span class="download-product-copy"><span class="download-product-line">' +
     fields.map(([label, value]) => '<span class="download-product-tag" title="' + esc(label + '：' + value) + '">' +
-      (label === '版本' ? '版本 ' : '') + esc(value) + '</span>').join('') + '</span>' +
+      (label === '版本' || label === '集合版本' ? label + ' ' : '') + esc(value) + '</span>').join('') + '</span>' +
     '<span class="download-product-name" title="' + esc(product.official_id || name) + '">' + esc(name) + '</span></span>';
   if (selected) return '<div class="download-selected-item"><div class="download-selected-product">' + description +
     '<button type="button" data-download-remove="' + esc(product.product_key) + '" aria-label="移除 ' + esc(heading) + '">×</button></div>' +
@@ -3334,26 +3334,86 @@ function downloadProductRow(product, selected = false) {
     (state.downloads.selectedProducts.has(product.product_key) ? ' checked' : '') + '>' + description + '</label>';
 }
 
+function downloadProductGroups(products) {
+  const groups = new Map();
+  for (const product of products) {
+    const variants = product.version_alternatives || [];
+    const key = product.collection_family || (product.source_id !== 'earthcare' && variants.length ?
+      [product.product_key, ...variants.map(variant => variant.product_key)].sort()[0] : product.product_key);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(product);
+  }
+  return [...groups.entries()];
+}
+
+const earthcareCollectionLabels = {open: '公开集合', calval: 'Cal/Val', commissioning: 'Commissioning'};
+
+function downloadProductGroupRow(key, products, opened) {
+  if (products.length === 1) return downloadProductRow(products[0]);
+  const first = products[0], collectionGroup = !!first.collection_family;
+  const label = collectionGroup ? '集合' : '处理版本';
+  const heading = [first.satellite, first.data_type || first.product_code].filter(Boolean).join(' · ');
+  const selected = products.filter(product => state.downloads.selectedProducts.has(product.product_key)).length;
+  const options = products.map(product => {
+    const version = productVersion(product);
+    const detail = collectionGroup ? earthcareCollectionLabels[product.metadata?.access_class] || downloadProductName(product) :
+      (version ? '版本 ' + version : downloadProductName(product));
+    const metadata = collectionGroup ? product.metadata?.stac_collection : product.official_id || product.product_key;
+    return '<label class="download-product-row"><input type="checkbox" data-download-product="' + esc(product.product_key) +
+      '" aria-label="' + esc(heading + ' ' + detail) + '"' + (state.downloads.selectedProducts.has(product.product_key) ? ' checked' : '') +
+      '><span class="download-product-copy"><span>' + esc(detail) + '</span>' +
+      (metadata ? '<small class="download-product-collection-id">' + esc(metadata) + '</small>' : '') + '</span></label>';
+  }).join('');
+  return '<details class="download-product-family" data-download-family="' + esc(key) + '"' +
+    (opened.has(key) ? ' open' : '') + '><summary><strong>' + esc(heading) +
+    '</strong><span class="download-product-family-note">' + products.length + ' 个' + label +
+    (selected ? ' · 已选 ' + selected : '') + '</span></summary><div class="download-product-family-options">' + options + '</div></details>';
+}
+
+function downloadResultChoices(groups) {
+  const accessOrder = ['open', 'calval', 'commissioning'];
+  return groups.flatMap(([, products]) => {
+    if (products.length === 1 || !products[0].collection_family) return products;
+    const chosen = products.filter(product => state.downloads.selectedProducts.has(product.product_key));
+    if (chosen.length) return chosen;
+    return [accessOrder.map(access => products.find(product => product.metadata?.access_class === access)).find(Boolean) || products[0]];
+  });
+}
+
 let dlRenderSeq = 0;
 function renderDownloadSelection() {
   const seq = ++dlRenderSeq;
   const filtered = filteredDownloadProducts();
+  const groups = downloadProductGroups(filtered);
+  const choices = downloadResultChoices(groups);
   const selected = selectedDownloadProducts();
-  $('#dl-filtered-count').textContent = String(filtered.length);
+  $('#dl-filtered-count').textContent = String(groups.length);
   $('#dl-selected-count').textContent = '已选 ' + selected.length + ' 个';
   $('#dl-basket-count').textContent = String(selected.length);
   const resultsEl = $('#dl-product-results');
+  const openedGroups = new Set([...(resultsEl.querySelectorAll?.('[data-download-family][open]') || [])]
+    .map(node => node.dataset.downloadFamily));
+  const focusedProduct = resultsEl.contains?.(document.activeElement) ? document.activeElement.dataset.downloadProduct : '';
+  const renderGroups = entries => entries.map(([key, products]) => downloadProductGroupRow(key, products, openedGroups)).join('');
+  const restoreProductFocus = () => {
+    if (!focusedProduct || document.activeElement !== document.body) return;
+    const input = [...(resultsEl.querySelectorAll?.('[data-download-product]') || [])]
+      .find(element => element.dataset.downloadProduct === focusedProduct);
+    input?.focus();
+  };
   const chunkSize = 60;
-  if (!filtered.length) {
+  if (!groups.length) {
     resultsEl.innerHTML = '<div class="download-picker-empty">' + (state.downloads.catalogLoading ? '正在读取产品目录…' : '没有匹配的产品') + '</div>';
   } else {
-    resultsEl.innerHTML = filtered.slice(0, chunkSize).map(product => downloadProductRow(product)).join('');
-    if (filtered.length > chunkSize && typeof resultsEl.insertAdjacentHTML === 'function') {
+    resultsEl.innerHTML = renderGroups(groups.slice(0, chunkSize));
+    restoreProductFocus();
+    if (groups.length > chunkSize && typeof resultsEl.insertAdjacentHTML === 'function') {
       (async () => {
-        for (let offset = chunkSize; offset < filtered.length; offset += chunkSize) {
+        for (let offset = chunkSize; offset < groups.length; offset += chunkSize) {
           await yieldToMain();
           if (seq !== dlRenderSeq) return;
-          resultsEl.insertAdjacentHTML('beforeend', filtered.slice(offset, offset + chunkSize).map(product => downloadProductRow(product)).join(''));
+          resultsEl.insertAdjacentHTML('beforeend', renderGroups(groups.slice(offset, offset + chunkSize)));
+          restoreProductFocus();
         }
       })();
     }
@@ -3362,10 +3422,10 @@ function renderDownloadSelection() {
   $('#dl-selected-products').innerHTML = selected.map(product => downloadProductRow(product, true)).join('') ||
     '<div class="download-picker-empty">尚未选择产品</div>';
   for (const editor of $('#dl-selected-products').querySelectorAll?.('details') || []) if (opened.has(editor.dataset.downloadOptions)) editor.open = true;
-  const checked = filtered.filter(product => state.downloads.selectedProducts.has(product.product_key)).length;
-  $('#dl-select-results').checked = filtered.length > 0 && checked === filtered.length;
-  $('#dl-select-results').indeterminate = checked > 0 && checked < filtered.length;
-  $('#dl-select-results').disabled = filtered.length === 0;
+  const checked = choices.filter(product => state.downloads.selectedProducts.has(product.product_key)).length;
+  $('#dl-select-results').checked = choices.length > 0 && checked === choices.length;
+  $('#dl-select-results').indeterminate = checked > 0 && checked < choices.length;
+  $('#dl-select-results').disabled = choices.length === 0;
   $('#dl-clear-selection').disabled = selected.length === 0;
   $('#dl-submit').disabled = state.downloads.submitting || selected.length === 0;
   renderSharedDownloadOptions(selected);
@@ -3550,7 +3610,11 @@ function downloadSettings(product) {
   const exactScan = (value,end) => profile.kind === 'scan' && saved.customTime && /^\d{4}-\d{2}-\d{2}$/.test(value || '') ? (end ? downloadNextDay(value) : value) + 'T00:00' : value;
   return {start: saved.customTime ? exactScan(saved.start,false) : adapt(common.start, false),
     end: saved.customTime ? exactScan(saved.end,true) : adapt(common.end, true),
-    mode: saved.mode || 'all', custom: saved.custom || '', band: saved.band || 0, customTime: !!saved.customTime};
+    mode: saved.mode || 'all', custom: saved.custom || '', band: saved.band || 0, customTime: !!saved.customTime,
+    ...(product.source_id === 'earthcare' ? {
+      relatedCollections: !!product.collection_family && !!saved.relatedCollections,
+      processingBaseline: saved.processingBaseline || '',
+    } : {})};
 }
 
 function downloadBandLabel(product, number) {
@@ -3615,7 +3679,9 @@ function downloadProductOptions(product) {
   const disabled = common ? ' disabled' : '';
   const summary = [settings.start && settings.end ? downloadEntryPeriod({product, settings, zone}) : '待选日期',
     granuleCount ? granuleCount + ' 个实际可用场景' : profile.kind === 'scan' ? (settings.mode === 'custom' ? settings.custom || '指定时次' : ({all: downloadAllTimesLabel(profile), hourly: '每小时整点', synoptic: '00 / 06 / 12 / 18'})[settings.mode]) : '',
-    product.bands?.length ? downloadBandLabel(product, settings.band) : ''].filter(Boolean).join(' · ');
+    product.bands?.length ? downloadBandLabel(product, settings.band) : '',
+    settings.processingBaseline ? '基线 ' + settings.processingBaseline : '',
+    settings.relatedCollections ? '查询同产品各集合' : ''].filter(Boolean).join(' · ');
   const type = ['observation', 'orbit'].includes(profile.kind) || (profile.kind === 'scan' && settings.customTime) ? 'datetime-local' : profile.kind === 'monthly' ? 'month' : profile.kind === 'annual' ? 'number' : 'date';
   const coverage = profile.kind === 'composite';
   const rangeLabel = downloadRangeLabel(product);
@@ -3633,12 +3699,16 @@ function downloadProductOptions(product) {
       (type === 'number' ? ' min="1900" max="9998" step="1"' : type === 'datetime-local' ? ' step="1"' : '') + disabled + '></label>';
   };
   return '<details class="download-product-options" data-download-options="' + esc(product.product_key) + '">' +
-    '<summary><span class="download-options-heading">' + (product.bands?.length ? '时间与波段' : '时间设置') + '</span><span class="download-options-summary">' + esc(summary) + '</span>' +
+    '<summary><span class="download-options-heading">' + (product.bands?.length ? '时间与波段' : product.source_id === 'earthcare' ? '时间与处理基线' : '时间设置') + '</span><span class="download-options-summary">' + esc(summary) + '</span>' +
     '<span class="download-options-toggle"><span class="download-options-expand">展开设置⌄</span><span class="download-options-collapse">收起设置⌃</span></span></summary><div class="download-option-fields">' +
     '<label class="download-option-inherit"><input type="checkbox" data-option-field="inherit"' + (common ? ' checked' : '') + '>使用统一日期</label>' +
     (!common ? dateField('start', startLabel) + dateField('end', endLabel) : '') +
     (profile.kind === 'scan' ? '<label>时次（' + zone + '）<select data-option-field="mode">' + downloadTimeModes(settings.mode, product) + '</select></label>' +
       (settings.mode === 'custom' ? '<div class="download-custom-times"><span>指定时次（' + zone + '）</span>' + downloadTimePicker(product, settings) + '</div>' : '') : '') +
+    (product.source_id === 'earthcare' ? '<label>处理基线（如 BA，留空选全部）<input type="text" data-option-field="processing-baseline" pattern="[A-Za-z]{2}" maxlength="2" autocapitalize="characters" spellcheck="false" value="' +
+      esc(settings.processingBaseline) + '"></label>' : '') +
+    (product.collection_family ? '<label class="download-option-inherit"><input type="checkbox" data-option-field="related-collections"' +
+      (settings.relatedCollections ? ' checked' : '') + '>同时查找同产品的其他集合</label>' : '') +
     (product.available_granules ? downloadGranulePicker(product) : '') +
     (product.bands?.length ? '<label>波段<select data-option-field="band"><option value="0"' + (!settings.band ? ' selected' : '') + '>全部波段</option>' +
       product.bands.map(band => '<option value="' + band.number + '"' + (band.number === settings.band ? ' selected' : '') + '>' +
@@ -3714,6 +3784,8 @@ function changeDownloadProductOption(key, field, value, checked) {
     values[unit === 'year' ? 0 : 1] = value;
     settings = {...settings, ...current, customTime: true, [part]: values.join('-')};
   } else if (['start', 'end'].includes(field)) settings = {...settings, ...current, customTime: true, [field]: value};
+  else if (field === 'processing-baseline' && product.source_id === 'earthcare') settings.processingBaseline = value.toUpperCase();
+  else if (field === 'related-collections' && product.collection_family) settings.relatedCollections = checked;
   else if (['mode', 'custom'].includes(field)) {
     settings = {...settings, ...current, [field]: value};
     if (settings.granules) settings.granules = {...settings.granules, selected:[]};
@@ -3735,7 +3807,8 @@ function selectDownloadProduct(key, selected) {
 }
 
 function selectDownloadResults(selected) {
-  const products = filteredDownloadProducts();
+  const filtered = filteredDownloadProducts();
+  const products = selected ? downloadResultChoices(downloadProductGroups(filtered)) : filtered;
   const keys = new Set(state.downloads.selectedProducts);
   for (const product of products) {
     if (selected) keys.add(product.product_key); else keys.delete(product.product_key);
@@ -3950,6 +4023,7 @@ async function submitDownload(event) {
       const settings = downloadSettings(product);
       try {
         if (settings.band && !product.bands?.some(band => band.number === settings.band)) throw new Error('波段不可用');
+        if (settings.processingBaseline && !/^[A-Z]{2}$/.test(settings.processingBaseline)) throw new Error('处理基线须为两个字母，例如 BA');
         const granules = [...(state.downloads.productOptions[product.product_key]?.granules?.selected || [])];
         const interval = downloadProductInterval(product, granules.length ? {...settings, mode:'all'} : settings, zone);
         if (granules.some(item => Date.parse(item.start) >= Date.parse(interval.end) || (item.end ? Date.parse(item.end) <= Date.parse(interval.start) : Date.parse(item.start) < Date.parse(interval.start)))) throw new Error('所选场景不在时间范围内');
@@ -3958,7 +4032,12 @@ async function submitDownload(event) {
     });
     const payload = {products: entries.map(entry => entry.product.product_key),
       start: entries.map(entry => entry.start).sort()[0], end: entries.map(entry => entry.end).sort().at(-1),
-      options: Object.fromEntries(entries.map(({product, start, end, band, times, granules}) => [product.product_key, {start, end, band, times:granules.length ? [] : times, ...(granules.length ? {granule_ids:granules.map(item => item.id)} : {})}]))};
+      options: Object.fromEntries(entries.map(({product, settings, start, end, band, times, granules}) => [product.product_key, {
+        start, end, band, times: granules.length ? [] : times,
+        ...(granules.length ? {granule_ids: granules.map(item => item.id)} : {}),
+        ...(settings.processingBaseline ? {processing_baseline: settings.processingBaseline} : {}),
+        ...(settings.relatedCollections ? {related_collections: true} : {}),
+      }]))};
     const snapshot = JSON.parse(JSON.stringify({payload, products, entries, zone}));
     state.downloads.confirmation = snapshot;
     $('#dl-confirm-summary').innerHTML = downloadSubmissionSummary(snapshot);
@@ -4037,10 +4116,12 @@ function downloadSubmissionSummary(snapshot) {
   return '<dl class="download-task-summary"><div><dt>卫星</dt><dd>' + esc(satellites) + '</dd></div>' +
     '<div><dt>时间基准</dt><dd>' + esc([...new Set(entries.map(entry => entry.zone))].join(' / ')) + '</dd></div></dl>' +
     '<h3>产品清单 · ' + products.length + ' 个</h3><ul class="download-confirm-products">' +
-    entries.map(entry => { const {product, band, times} = entry; const version=productVersion(product); return '<li><strong>' + esc([product.satellite, product.data_type, version ? '版本 ' + version : ''].filter(Boolean).join(' · ')) +
+    entries.map(entry => { const {product, band, times, settings} = entry; const version=productVersion(product); return '<li><strong>' + esc([product.satellite, product.data_type, version ? (product.source_id === 'earthcare' ? '集合版本 ' : '版本 ') + version : ''].filter(Boolean).join(' · ')) +
       '</strong><span>' + esc(downloadProductName(product)) + '</span><span>' + esc(downloadEntryPeriod(entry)) + '</span>' +
       '<span>' + esc(entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone)) +
-      (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') + '</span><span class="download-confirm-product-capacity">正在估算容量…</span>' +
+      (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') +
+      (settings?.processingBaseline ? ' · 基线 ' + esc(settings.processingBaseline) : '') +
+      (settings?.relatedCollections ? ' · 查询同产品各集合' : '') + '</span><span class="download-confirm-product-capacity">正在估算容量…</span>' +
       (entry.granules?.length ? '<details><summary>场景明细</summary><div class="download-confirm-granules">' + entry.granules.map(item => '<div>' + esc(downloadGranuleTime(item.start, entry.zone)) + '</div>').join('') + '</div></details>' : '') + '</li>'; }).join('') + '</ul>';
 }
 

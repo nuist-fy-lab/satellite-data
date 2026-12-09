@@ -211,18 +211,22 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 		return nil, err
 	}
 	catalogKey, ok := strings.CutPrefix(q.CollectionID, "earthcare:")
-	if !ok || !p.knownCollection(ctx, q.CollectionID) {
+	if !ok {
 		return nil, provider.ErrUnsupportedCollection
 	}
-	parts := strings.SplitN(catalogKey, ":", 2)
-	collectionID := parts[0]
-	productType := ""
-	if len(parts) == 2 {
-		productType = parts[1]
+	series, productType, _ := strings.Cut(catalogKey, ":")
+	collections, err := p.searchCollections(ctx, q.CollectionID, series, q.RelatedCollections)
+	if err != nil {
+		return nil, err
 	}
+	seriesIDs := make([]string, 0, len(collections))
+	for id := range collections {
+		seriesIDs = append(seriesIDs, id)
+	}
+	sort.Strings(seriesIDs)
 
 	values := url.Values{
-		"collections": {collectionID},
+		"collections": {strings.Join(seriesIDs, ",")},
 		"datetime":    {q.Start.UTC().Format(time.RFC3339) + "/" + q.End.UTC().Format(time.RFC3339)},
 		"limit":       {"1000"},
 	}
@@ -231,6 +235,11 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 	}
 	nextURL := catalogBase + "/search?" + values.Encode()
 	out := make([]model.Granule, 0, 1024)
+	type assetIdentity struct {
+		item, name, url, etag, mediaType string
+		size                             int64
+	}
+	seen := make(map[assetIdentity]bool)
 	for pageNumber := 0; nextURL != "" && pageNumber < 1000; pageNumber++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
 		if err != nil {
@@ -251,8 +260,31 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 			return nil, fmt.Errorf("decode ESA MAAP STAC search: %w", decodeErr)
 		}
 		for _, feature := range page.Features {
-			granule, ok := featureGranule(feature, q.CollectionID)
-			if ok && granule.End.After(q.Start) && granule.Start.Before(q.End) {
+			key := q.CollectionID
+			if len(collections) > 1 {
+				var known bool
+				key, known = collections[feature.Collection]
+				if !known {
+					return nil, fmt.Errorf("ESA MAAP search returned an unrequested collection %q", feature.Collection)
+				}
+			}
+			granule, ok := featureGranule(feature, key)
+			if !ok || !granule.End.After(q.Start) || !granule.Start.Before(q.End) ||
+				(q.ProcessingBaseline != "" && processingBaseline(granule) != q.ProcessingBaseline) {
+				continue
+			}
+			if len(collections) > 1 {
+				assets := granule.Assets[:0]
+				for _, asset := range granule.Assets {
+					id := assetIdentity{granule.ID, asset.Name, asset.URL, asset.ETag, asset.MediaType, asset.Size}
+					if !seen[id] {
+						assets = append(assets, asset)
+						seen[id] = true
+					}
+				}
+				granule.Assets = assets
+			}
+			if len(granule.Assets) > 0 {
 				out = append(out, granule)
 			}
 		}
@@ -263,6 +295,37 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
 	return out, nil
+}
+
+func (p *Provider) searchCollections(ctx context.Context, requested, series string, related bool) (map[string]string, error) {
+	catalogue, err := p.Collections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	family := CollectionFamily(requested)
+	if related && family == "" {
+		return nil, provider.ErrUnsupportedCollection
+	}
+	result := make(map[string]string)
+	for _, collection := range catalogue {
+		if collection.ID == requested || (related && CollectionFamily(collection.ID) == family) {
+			result[collection.Metadata["stac_collection"]] = collection.ID
+		}
+	}
+	if result[series] != requested {
+		return nil, provider.ErrUnsupportedCollection
+	}
+	return result, nil
+}
+
+func processingBaseline(granule model.Granule) string {
+	// In the MAAP item ID, the two characters after the agency/latency
+	// code identify the processing baseline (e.g. ECA_EXBC or ECA_JXBB).
+	name, ok := strings.CutPrefix(granule.ID, "earthcare:ECA_")
+	if ok && len(name) >= 5 && name[4] == '_' && (name[0] == 'E' || name[0] == 'J') {
+		return name[2:4]
+	}
+	return granule.Metadata["version"]
 }
 
 func featureGranule(feature stacFeature, collectionID string) (model.Granule, bool) {
@@ -329,19 +392,6 @@ func scienceAssets(raw map[string]map[string]any) []model.Asset {
 	}
 	sort.Slice(assets, func(i, j int) bool { return assets[i].Name < assets[j].Name })
 	return assets
-}
-
-func (p *Provider) knownCollection(ctx context.Context, id string) bool {
-	collections, err := p.Collections(ctx)
-	if err != nil {
-		return false
-	}
-	for _, item := range collections {
-		if item.ID == id {
-			return true
-		}
-	}
-	return false
 }
 
 func earthcareProductTypes(properties map[string]any) []string {

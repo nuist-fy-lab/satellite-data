@@ -366,7 +366,7 @@ func (s *Store) EstimateOrderCapacity(specs []GroupProduct, start, end time.Time
 		if spec.End != nil {
 			until = *spec.End
 		}
-		if lookup != nil {
+		if lookup != nil && !spec.Selection.RelatedCollections && spec.Selection.ProcessingBaseline == "" {
 			profile := lookup.lookup[spec.Collection]
 			rate := profile.bands[spec.Selection.Band]
 			if rate.meanBytes > 0 {

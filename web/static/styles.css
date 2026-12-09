@@ -497,6 +497,12 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .download-submit-form .download-product-row{cursor:pointer}
 .download-product-row:last-child,.download-selected-product:last-child{margin-bottom:0}
 .download-product-row:hover{background:var(--soft)}
+.download-product-family{margin-bottom:4px;border:1px solid var(--line);border-radius:6px;font-size:11px;color:var(--fg)}
+.download-product-family>summary{padding:8px;cursor:pointer;overflow-wrap:anywhere}
+.download-product-family>summary:hover{background:var(--soft)}
+.download-product-family-note{margin-inline-start:8px;color:var(--muted)}
+.download-product-family-options{padding:0 8px 8px}
+.download-product-collection-id{color:var(--muted);overflow-wrap:anywhere}
 .download-submit-form .download-product-row>input{width:14px;height:14px;flex:0 0 auto;margin:3px 0 0}
 .download-product-copy{display:grid;flex:1;gap:4px;min-width:0;font-size:11px;line-height:1.4}
 .download-product-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}

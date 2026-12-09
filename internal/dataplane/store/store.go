@@ -57,6 +57,8 @@ CREATE INDEX IF NOT EXISTS tasks_provider_ready_idx
 ON tasks(source_id,state,next_attempt_ns,id);
 CREATE INDEX IF NOT EXISTS tasks_state_idx
 ON tasks(state,updated_at,id);
+CREATE INDEX IF NOT EXISTS tasks_source_filename_idx
+ON tasks(source_id,filename);
 
 CREATE INDEX IF NOT EXISTS tasks_reserved_collection_idx
 ON tasks(collection_id)
@@ -204,8 +206,18 @@ func (s *Store) Recover(ctx context.Context) error {
 }
 
 func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Task{}, false, err
+	}
+	defer tx.Rollback()
+	if existing, err := equivalentCollectionTask(ctx, tx, spec); err == nil {
+		return existing, false, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return model.Task{}, false, err
+	}
 	now := time.Now().UTC()
-	result, err := s.db.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO tasks(
 		 task_key,source_id,collection_id,granule_id,asset_id,filename,url,auth_ref,relative_dir,
 		 expected_size,etag,media_type,state,requested_at,updated_at)
@@ -226,10 +238,13 @@ func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, b
 		if err != nil {
 			return model.Task{}, false, err
 		}
-		task, err = s.Task(ctx, id)
-		return task, true, err
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+` WHERE id=?`, id))
+		if err != nil {
+			return model.Task{}, false, err
+		}
+		return task, true, tx.Commit()
 	}
-	task, err = s.TaskByKey(ctx, spec.Key)
+	task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+` WHERE task_key=?`, spec.Key))
 	if err != nil {
 		return model.Task{}, false, err
 	}
@@ -241,7 +256,7 @@ func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, b
 			state = "queued"
 			lastError = ""
 		}
-		_, updateErr := s.db.ExecContext(ctx, `
+		_, updateErr := tx.ExecContext(ctx, `
 			UPDATE tasks
 			SET url=?,auth_ref=?,relative_dir=?,expected_size=?,etag=?,media_type=?,state=?,next_attempt_ns=?,last_error=?,updated_at=?
 			WHERE id=?`,
@@ -250,9 +265,31 @@ func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, b
 		if updateErr != nil {
 			return model.Task{}, false, updateErr
 		}
-		task, err = s.Task(ctx, task.ID)
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+` WHERE id=?`, task.ID))
+		if err != nil {
+			return model.Task{}, false, err
+		}
 	}
-	return task, false, err
+	return task, false, tx.Commit()
+}
+
+// Collection records can reference the same immutable asset. Keep its original
+// task ID and collection for existing orders, and match the object before
+// claiming bandwidth for a second collection. The write connection serializes
+// this lookup with task creation.
+func equivalentCollectionTask(ctx context.Context, tx *sql.Tx, spec model.TaskSpec) (model.Task, error) {
+	if spec.CollectionID == "" || spec.GranuleID == "" || spec.Name == "" || spec.URL == "" {
+		return model.Task{}, sql.ErrNoRows
+	}
+	return scanTask(tx.QueryRowContext(ctx, taskSelect+`
+		WHERE source_id=? AND filename=? AND relative_dir=? AND url=?
+		  AND granule_id=? AND auth_ref=? AND expected_size=? AND etag=? AND media_type=?
+		  AND collection_id<>? AND state<>'failed'
+		  AND (state<>'done' OR (archive_path<>'' AND sha256<>''))
+		  AND NOT EXISTS (SELECT 1 FROM tasks WHERE task_key=?)
+		ORDER BY CASE state WHEN 'done' THEN 0 ELSE 1 END, id LIMIT 1`,
+		spec.SourceID, spec.Name, spec.RelativeDir, spec.URL, spec.GranuleID,
+		spec.AuthRef, spec.Size, spec.ETag, spec.MediaType, spec.CollectionID, spec.Key))
 }
 
 // AdoptVerified creates a DONE task only for a *new* task key. When an order
@@ -260,8 +297,18 @@ func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, b
 // shared and cannot be silently replaced by a separate local archive.
 // The caller must hash-verify the indexed local file before invoking this.
 func (s *Store) AdoptVerified(ctx context.Context, spec model.TaskSpec, path, digest string, size int64) (model.Task, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Task{}, false, err
+	}
+	defer tx.Rollback()
+	if existing, err := equivalentCollectionTask(ctx, tx, spec); err == nil {
+		return existing, false, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return model.Task{}, false, err
+	}
 	now := stamp(time.Now())
-	result, err := s.db.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO tasks(
 		 task_key,source_id,collection_id,granule_id,asset_id,filename,url,auth_ref,relative_dir,
 		 expected_size,etag,media_type,state,attempts,observed_size,sha256,archive_path,
@@ -278,8 +325,11 @@ func (s *Store) AdoptVerified(ctx context.Context, spec model.TaskSpec, path, di
 	if err != nil {
 		return model.Task{}, false, err
 	}
-	item, err := s.TaskByKey(ctx, spec.Key)
-	return item, changed == 1, err
+	item, err := scanTask(tx.QueryRowContext(ctx, taskSelect+` WHERE task_key=?`, spec.Key))
+	if err != nil {
+		return model.Task{}, false, err
+	}
+	return item, changed == 1, tx.Commit()
 }
 
 func (s *Store) ClaimTransfer(ctx context.Context, sourceID string) (model.Task, bool, error) {

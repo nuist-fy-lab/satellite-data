@@ -95,6 +95,51 @@ func TestCLIRepeatedProductsSubmitOneParentAndQueryStatus(t *testing.T) {
 	}
 }
 
+func TestEarthCAREOrderOptionsReachSingleAndBatchEndpoints(t *testing.T) {
+	const product = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
+	const second = "earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("unexpected method: %s", r.Method)
+		}
+		type options struct {
+			Related  bool   `json:"related_collections"`
+			Baseline string `json:"processing_baseline"`
+		}
+		var payload struct {
+			options
+			Options map[string]options `json:"options"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		want := options{Related: true, Baseline: "BC"}
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			if payload.options != want {
+				t.Errorf("wrong single-product options: %+v", payload.options)
+			}
+			_, _ = io.WriteString(w, `{"download":{"id":1}}`)
+		case "/api/v1/downloads/batch":
+			if len(payload.Options) != 2 || payload.Options[product] != want || payload.Options[second] != want {
+				t.Errorf("wrong per-product options: %+v", payload.Options)
+			}
+			_, _ = io.WriteString(w, `{"group":{"id":1,"downloads":[{"id":2},{"id":3}]}}`)
+		default:
+			t.Errorf("unexpected endpoint: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: &http.Client{Timeout: time.Second}}
+	args := []string{"--product", product, "--day", "2026-07-12", "--processing-baseline", "bc", "--related-collections"}
+	if err := c.downloadSubmit(args); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.downloadSubmit(append(args, "--product", second)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQueryUsesOneCentreRequestAndOmitsTransferSecrets(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

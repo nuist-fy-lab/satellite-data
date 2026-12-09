@@ -165,9 +165,11 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	granules, err := p.Search(queryCtx, model.Query{
-		CollectionID: request.CollectionID,
-		Start:        searchStart,
-		End:          searchEnd,
+		CollectionID:       request.CollectionID,
+		Start:              searchStart,
+		End:                searchEnd,
+		RelatedCollections: request.Selection.RelatedCollections,
+		ProcessingBaseline: request.Selection.ProcessingBaseline,
 	})
 	cancel()
 	if err != nil {
@@ -227,6 +229,10 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 		if !match {
 			continue
 		}
+		collection := request.CollectionID
+		if request.Selection.RelatedCollections && granule.CollectionID != "" {
+			collection = granule.CollectionID
+		}
 		matched := false
 		for _, asset := range granule.Assets {
 			if !request.Selection.MatchesAsset(request.SourceID, request.CollectionID, asset.Name) {
@@ -235,7 +241,7 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 			matched = true
 			spec := downloader.TaskSpec{
 				SourceID:     request.ProviderID,
-				CollectionID: request.CollectionID,
+				CollectionID: collection,
 				GranuleID:    granule.ID,
 				AssetID:      asset.ID,
 				Name:         asset.Name,
@@ -249,6 +255,10 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 			var task downloader.Task
 			candidate, available, lookupErr := c.store.FindVerifiedArchiveAsset(ctx,
 				spec.SourceID, spec.CollectionID, spec.GranuleID, spec.AssetID, spec.Name)
+			if lookupErr == nil && !available && spec.SourceID == "earthcare" {
+				candidate, available, lookupErr = c.store.FindVerifiedArchiveAlias(ctx,
+					spec.SourceID, spec.CollectionID, spec.GranuleID, spec.Name, spec.URL)
+			}
 			if lookupErr != nil {
 				return lookupErr
 			}

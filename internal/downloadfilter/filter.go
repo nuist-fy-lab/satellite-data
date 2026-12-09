@@ -100,13 +100,23 @@ func ForProduct(source, collection string) *Profile {
 // Selection is optional; an empty selection retains the original full-range behavior.
 // Times are UTC scan-start minutes, not the time at which a download begins.
 type Selection struct {
-	Band       int                 `json:"band,omitempty"`
-	Times      []string            `json:"times,omitempty"`
-	Scenes     map[string][]string `json:"scenes,omitempty"`
-	GranuleIDs []string            `json:"granule_ids,omitempty"`
+	Band               int                 `json:"band,omitempty"`
+	Times              []string            `json:"times,omitempty"`
+	Scenes             map[string][]string `json:"scenes,omitempty"`
+	GranuleIDs         []string            `json:"granule_ids,omitempty"`
+	RelatedCollections bool                `json:"related_collections,omitempty"`
+	ProcessingBaseline string              `json:"processing_baseline,omitempty"`
 }
 
 func (s Selection) Normalize(source, collection string) (Selection, error) {
+	s.ProcessingBaseline = strings.ToUpper(strings.TrimSpace(s.ProcessingBaseline))
+	if source != "earthcare" && (s.RelatedCollections || s.ProcessingBaseline != "") {
+		return Selection{}, errors.New("related collections and processing baselines are supported for EarthCARE")
+	}
+	if baseline := s.ProcessingBaseline; baseline != "" &&
+		(len(baseline) != 2 || baseline[0] < 'A' || baseline[0] > 'Z' || baseline[1] < 'A' || baseline[1] > 'Z') {
+		return Selection{}, errors.New("EarthCARE processing baseline must contain two letters, such as BA")
+	}
 	if s.GranuleIDs != nil && len(s.GranuleIDs) == 0 {
 		return Selection{}, errors.New("granule IDs must not be empty")
 	}

@@ -2,6 +2,9 @@ package state
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -99,19 +102,10 @@ func TestVerifiedReuseCandidateNeedsIdentityAndUnchangedLocalMetadata(t *testing
 		t.Fatal(err)
 	}
 	defer s.Close()
-	ctx := context.Background()
-	path := "/archive/MYD06_L2/sample.hdf"
-	if err := s.RecordVerifiedArchiveFile(ctx, path, 120, 57,
-		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"modis", "modis:C1", "modis:G1", "asset-1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.writer.ExecContext(ctx, `INSERT INTO local_files(path,filename,size,mtime_ns,state,updated_at)
-		VALUES(?,?,?,?,?,?)`, path, "sample.hdf", 120, 57, "ok", "2026-10-08"); err != nil {
-		t.Fatal(err)
-	}
+	ctx := t.Context()
+	want := recordVerifiedArchiveFixture(t, s, "sample.hdf", "modis", "modis:C1", "modis:G1", "asset-1")
 	entry, found, err := s.FindVerifiedArchiveAsset(ctx, "modis", "modis:C1", "modis:G1", "asset-1", "sample.hdf")
-	if err != nil || !found || entry.Size != 120 || entry.Path != path {
+	if err != nil || !found || entry != want {
 		t.Fatalf("valid reuse index missed: %+v %t %v", entry, found, err)
 	}
 	for _, tc := range []struct{ source, collection, granule, asset, name string }{
@@ -125,10 +119,58 @@ func TestVerifiedReuseCandidateNeedsIdentityAndUnchangedLocalMetadata(t *testing
 			t.Fatalf("false cross-product reuse for %+v: yes=%v err=%v", tc, yes, err)
 		}
 	}
-	if _, err := s.writer.ExecContext(ctx, "UPDATE local_files SET mtime_ns=58 WHERE path=?", path); err != nil {
+	if _, err := s.writer.ExecContext(ctx, "UPDATE local_files SET mtime_ns=mtime_ns+1 WHERE path=?", want.Path); err != nil {
 		t.Fatal(err)
 	}
 	if _, yes, err := s.FindVerifiedArchiveAsset(ctx, "modis", "modis:C1", "modis:G1", "asset-1", "sample.hdf"); err != nil || yes {
 		t.Fatalf("stale local file index was reused: %t %v", yes, err)
 	}
+}
+
+func TestVerifiedArchiveAliasNeedsIdentityOfTheOfficialObject(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "archive.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	const first = "earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B"
+	const second = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
+	const locator = "https://example.invalid/record.h5"
+	want := recordVerifiedArchiveFixture(t, s, "record.h5", "earthcare", first, "earthcare:item", "enclosure_h5")
+	if _, err := s.writer.ExecContext(ctx, `INSERT INTO official_assets(product_key,slot_ts,granule_id,filename,url,size)
+		VALUES(?,?,?,?,?,?)`, first, "2026-07-12T17:01:09Z", "earthcare:item", "record.h5", locator, want.Size); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := s.FindVerifiedArchiveAlias(ctx, "earthcare", second, "earthcare:item", "record.h5", locator)
+	if err != nil || !found || got != want {
+		t.Fatalf("expected original verification: %+v %t %v", got, found, err)
+	}
+	if _, found, err := s.FindVerifiedArchiveAlias(ctx, "earthcare", second, "earthcare:item", "record.h5", locator+"?another"); err != nil || found {
+		t.Fatalf("same filename alone must not reuse a proof: %t %v", found, err)
+	}
+}
+
+func recordVerifiedArchiveFixture(t *testing.T, s *Store, filename, source, collection, item, asset string) ArchiveReuseCandidate {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), filename)
+	contents := []byte("archive reuse test data for " + filename)
+	if err := os.WriteFile(path, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(contents)
+	digest := hex.EncodeToString(sum[:])
+	mtime := info.ModTime().UnixNano()
+	if err := s.RecordVerifiedArchiveFile(t.Context(), path, info.Size(), mtime, digest, source, collection, item, asset); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(t.Context(), `INSERT INTO local_files(path,filename,size,mtime_ns,state,updated_at)
+		VALUES(?,?,?,?,?,?)`, path, filename, info.Size(), mtime, "ok", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	return ArchiveReuseCandidate{Path: path, Size: info.Size(), SHA256: digest}
 }

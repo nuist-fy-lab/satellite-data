@@ -43,6 +43,8 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 	end := set.String("end", "", "last UTC date (inclusive for submit; exclusive for create)")
 	day := set.String("day", "", "one UTC date")
 	band := set.Int("band", 0, "band for products with a band profile")
+	baseline := set.String("processing-baseline", "", "EarthCARE processing baseline, such as BA or BC")
+	related := set.Bool("related-collections", false, "include other access collections for the selected EarthCARE product")
 	hourly := set.Bool("hourly", false, "select every UTC hour")
 	jsonOutput := set.Bool("json", false, "print JSON")
 	file := set.String("inputs-file", "", "on-demand selection inputs JSON; dates remain centre-owned")
@@ -136,7 +138,11 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 			times = append(times, fmt.Sprintf("%02d:00", hour))
 		}
 	}
-	selection, err := (downloadfilter.Selection{Band: *band, Times: times, Scenes: scenes}).Normalize(sourceID, key)
+	requested := downloadfilter.Selection{
+		Band: *band, Times: times, Scenes: scenes,
+		RelatedCollections: *related, ProcessingBaseline: *baseline,
+	}
+	selection, err := requested.Normalize(sourceID, key)
 	if err != nil {
 		return err
 	}
@@ -188,6 +194,17 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 	if inclusive {
 		startValue, endValue = first.Format(time.DateOnly), last.Format(time.DateOnly)
 	}
+	collectionOptions := make(map[string]any)
+	if selection.RelatedCollections {
+		collectionOptions["related_collections"] = true
+	}
+	if selection.ProcessingBaseline != "" {
+		collectionOptions["processing_baseline"] = selection.ProcessingBaseline
+	}
+	body := map[string]any{
+		"start": startValue, "end": endValue,
+		"band": selection.Band, "times": selection.Times, "scenes": selection.Scenes, "inputs": inputs,
+	}
 	if len(products) > 1 {
 		keys := make([]string, 0, len(products))
 		for _, product := range products {
@@ -198,7 +215,7 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 			if !copernicus.SupportsSource(itemSource) && len(inputs) != 0 {
 				return errors.New("on-demand input flags are not supported for this product")
 			}
-			itemSelection, err := (downloadfilter.Selection{Band: *band, Times: times, Scenes: scenes}).Normalize(itemSource, resolved)
+			itemSelection, err := requested.Normalize(itemSource, resolved)
 			if err != nil {
 				return err
 			}
@@ -206,6 +223,14 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 				return errors.New("multi-product orders require compatible band selection across all products")
 			}
 			keys = append(keys, resolved)
+		}
+		body["products"] = keys
+		if len(collectionOptions) > 0 {
+			options := make(map[string]map[string]any, len(keys))
+			for _, key := range keys {
+				options[key] = collectionOptions
+			}
+			body["options"] = options
 		}
 		var response struct {
 			Group struct {
@@ -216,10 +241,7 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 			} `json:"group"`
 			Created bool `json:"created"`
 		}
-		if err := c.post("/api/v1/downloads/batch", map[string]any{
-			"products": keys, "start": startValue, "end": endValue,
-			"band": selection.Band, "times": selection.Times, "scenes": selection.Scenes, "inputs": inputs,
-		}, &response); err != nil {
+		if err := c.post("/api/v1/downloads/batch", body, &response); err != nil {
 			return err
 		}
 		if response.Group.ID <= 0 || len(response.Group.Downloads) != len(keys) {
@@ -238,10 +260,11 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 	var payload struct {
 		Download downloadRequest `json:"download"`
 	}
-	if err := c.post("/api/v1/downloads", map[string]any{
-		"source": sourceID, "collection": key, "start": startValue, "end": endValue,
-		"band": selection.Band, "times": selection.Times, "scenes": selection.Scenes, "inputs": inputs,
-	}, &payload); err != nil {
+	body["source"], body["collection"] = sourceID, key
+	for option, value := range collectionOptions {
+		body[option] = value
+	}
+	if err := c.post("/api/v1/downloads", body, &payload); err != nil {
 		return err
 	}
 	if payload.Download.ID <= 0 {
