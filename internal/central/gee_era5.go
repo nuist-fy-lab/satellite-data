@@ -52,6 +52,17 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	if err != nil {
 		return files, err
 	}
+	rasterClient := client
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		// Use independent HTTP/1.1 responses for large rasters through the GEE proxy.
+		rasterTransport := transport.Clone()
+		rasterTransport.Protocols = new(http.Protocols)
+		rasterTransport.Protocols.SetHTTP1(true)
+		isolated := *client
+		isolated.Transport = rasterTransport
+		rasterClient = &isolated
+		defer rasterClient.CloseIdleConnections()
+	}
 	day, err := time.Parse(time.DateOnly, batch.Start)
 	if err != nil {
 		return files, err
@@ -66,7 +77,7 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 			defer func() { <-limit }()
 			progress.StartHour()
 			file := filepath.Join(staging, fmt.Sprintf("%02d.npy", hour))
-			err := geeERA5Pixels(ctx, client, project, token, day.Add(time.Duration(hour)*time.Hour), batch.Variable, batch.Levels, file, progress)
+			err := geeERA5Pixels(ctx, rasterClient, project, token, day.Add(time.Duration(hour)*time.Hour), batch.Variable, batch.Levels, file, progress)
 			progress.FinishHour(err == nil)
 			mu.Lock()
 			defer mu.Unlock()

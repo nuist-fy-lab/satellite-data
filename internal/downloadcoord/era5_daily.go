@@ -35,6 +35,9 @@ func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.Downlo
 				return err
 			}
 			if !ready {
+				if request.CollectionID == era5daily.SingleCollection && part.Stage == "pending" {
+					return c.retryERA5GEEWhileWaiting(ctx, request, part)
+				}
 				return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
 			}
 		}
@@ -87,6 +90,49 @@ func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.Downlo
 	return c.prepareERA5CDSPart(ctx, request, batch, end)
 }
 
+func (c *Coordinator) retryERA5GEEWhileWaiting(ctx context.Context, request state.DownloadRequest, part state.OnDemandPart) error {
+	gee, ok := c.onDemand.(era5GEESource)
+	if !ok {
+		return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
+	}
+	selection, err := era5daily.Parse(request.CollectionID, part.Submission.Inputs)
+	if err != nil {
+		return err
+	}
+	if len(selection.Variables) != 1 || selection.Variables[0].Band == "" || !part.Start.AddDate(0, 0, 1).Equal(part.End) {
+		return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
+	}
+	batch, err := c.daily.Plan(ctx, part.Start, part.End, selection)
+	if err != nil {
+		return err
+	}
+	var missing []int
+	switch batch.Start {
+	case part.End.Format(time.DateOnly):
+	case part.Start.Format(time.DateOnly):
+		if batch.End != part.End.Format(time.DateOnly) || len(batch.Hours) == 0 || len(batch.Levels) != 1 {
+			return errors.New("invalid ERA5 GEE retry batch")
+		}
+		missing, err = c.archiveERA5GEE(ctx, gee, request.ID, batch)
+		if err != nil {
+			return err
+		}
+	default:
+		return errors.New("invalid ERA5 GEE retry date")
+	}
+	if len(missing) == 0 {
+		if err := c.store.CompleteERA5DailyPart(ctx, request, ""); err != nil {
+			return err
+		}
+		return c.store.DeferDownloadOrder(ctx, request.ID, 0)
+	}
+	part.Submission.Inputs["time"] = era5CDSHours(missing)
+	if err := c.store.RecordERA5DailyGEERetry(ctx, request, part.Submission.Inputs); err != nil {
+		return err
+	}
+	return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
+}
+
 func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, id int64, batch era5daily.Batch) ([]int, error) {
 	staging, err := os.MkdirTemp(c.daily.Root, ".gee-era5-")
 	if err != nil {
@@ -134,11 +180,7 @@ func (c *Coordinator) prepareERA5CDSPart(ctx context.Context, request state.Down
 	}
 	inputs["variable"], _ = json.Marshal([]string{batch.Variable.ID})
 	inputs["area"], _ = json.Marshal(era5daily.Area)
-	hours := make([]string, len(batch.Hours))
-	for i, hour := range batch.Hours {
-		hours[i] = fmt.Sprintf("%02d:00", hour)
-	}
-	inputs["time"], _ = json.Marshal(hours)
+	inputs["time"] = era5CDSHours(batch.Hours)
 	if batch.Variable.Pressure {
 		levels := make([]string, len(batch.Levels))
 		for i, level := range batch.Levels {
@@ -158,6 +200,15 @@ func (c *Coordinator) prepareERA5CDSPart(ctx context.Context, request state.Down
 		return err
 	}
 	return c.store.DeferDownloadOrder(ctx, request.ID, 0)
+}
+
+func era5CDSHours(hours []int) json.RawMessage {
+	values := make([]string, len(hours))
+	for i, hour := range hours {
+		values[i] = fmt.Sprintf("%02d:00", hour)
+	}
+	raw, _ := json.Marshal(values)
+	return raw
 }
 
 func (c *Coordinator) mergeERA5CDSPart(ctx context.Context, request state.DownloadRequest, part state.OnDemandPart) error {

@@ -174,6 +174,27 @@ func (s *Store) ERA5DailyCDSSlot(ctx context.Context, request DownloadRequest) (
 	return available, err
 }
 
+func (s *Store) RecordERA5DailyGEERetry(ctx context.Context, request DownloadRequest, inputs map[string]json.RawMessage) error {
+	encoded, err := json.Marshal(inputs)
+	if err != nil {
+		return err
+	}
+	result, err := s.writer.ExecContext(ctx, `UPDATE era5_order_parts SET inputs_json=?,stage='awaiting_cds'
+		WHERE request_id=? AND start_ts=? AND job_id='' AND stage='pending'`,
+		string(encoded), request.ID, formatTime(request.Cursor))
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return errors.New("pending ERA5 CDS batch changed during GEE retry")
+	}
+	return nil
+}
+
 func (s *Store) CompleteERA5DailyPart(ctx context.Context, request DownloadRequest, job string) error {
 	_, err := s.writer.ExecContext(ctx, `DELETE FROM era5_order_parts WHERE request_id=? AND start_ts=? AND job_id=?`,
 		request.ID, formatTime(request.Cursor), job)

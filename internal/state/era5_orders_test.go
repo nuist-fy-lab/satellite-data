@@ -57,6 +57,17 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 	if available, err := s.ERA5DailyCDSSlot(ctx, pressure); err != nil || !available {
 		t.Fatalf("different collection did not receive a CDS slot: %t, %v", available, err)
 	}
+	if err := s.PrepareOnDemandPart(ctx, disjoint, copernicus.Submission{CollectionID: disjoint.CollectionID, Inputs: inputs}, disjoint.End); err != nil {
+		t.Fatal(err)
+	}
+	remainder := map[string]json.RawMessage{"variable": inputs["variable"], "time": json.RawMessage(`["12:00"]`)}
+	if err := s.RecordERA5DailyGEERetry(ctx, disjoint, remainder); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := s.OnDemandOrderPart(ctx, disjoint)
+	if err != nil || retained.Stage != "awaiting_cds" || string(retained.Submission.Inputs["time"]) != `["12:00"]` {
+		t.Fatalf("fallback did not retain only the missing hour: %+v, %v", retained, err)
+	}
 	submission := copernicus.Submission{CollectionID: pressure.CollectionID, Inputs: map[string]json.RawMessage{
 		"variable": json.RawMessage(`["specific_humidity"]`),
 	}}

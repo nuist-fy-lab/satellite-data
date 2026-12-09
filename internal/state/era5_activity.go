@@ -22,7 +22,7 @@ type ERA5OrderActivity struct {
 func (s *Store) RecentERA5Orders(ctx context.Context, owner string) ([]ERA5OrderActivity, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.collection_id,
 		CASE WHEN r.state IN ('done','failed','cancelled','canceled','retry_wait','transferring','waiting_auth')
-		 THEN r.state ELSE COALESCE(p.stage,r.state) END,
+		 THEN r.state WHEN p.stage='awaiting_cds' THEN 'pending' ELSE COALESCE(p.stage,r.state) END,
 		r.start_ts,r.end_ts,r.cursor_ts,COALESCE(p.start_ts,''),COALESCE(p.end_ts,''),
 		COALESCE(p.inputs_json,i.inputs_json),r.files_done,d.request_id IS NOT NULL
 		FROM download_requests r JOIN era5_order_inputs i ON i.request_id=r.id
