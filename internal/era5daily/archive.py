@@ -295,8 +295,9 @@ def inventory(request, root):
         group = daily_path(root, var, date(2024, 1, 1)).parent.parent
         return {"years": sorted(int(p.name) for p in group.glob("[0-9][0-9][0-9][0-9]")
                                 if p.is_dir() and any(p.glob("*.nc")))}
-    start = date(year, request["month"], 1)
-    finish = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    month = request["month"]
+    start = date(year, month or 1, 1)
+    finish = (start.replace(day=28) + timedelta(days=4)).replace(day=1) if month else date(year + 1, 1, 1)
     rows = []
     for n in range((finish - start).days):
         day = start + timedelta(days=n)

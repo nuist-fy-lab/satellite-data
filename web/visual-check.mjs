@@ -115,10 +115,10 @@ window.styleFixture = async function(view, mode, wide) {
     $('#era5-order-year').replaceChildren(new Option('2024','2024'));
     $('#era5-archive-variable').replaceChildren(new Option('T 温度','temperature'));
     $('#era5-archive-year').replaceChildren(new Option('2024','2024'));
-    $('#era5-archive-month').replaceChildren(new Option('1 月','1'));
-    state.era5.archiveDays = [{day:'2024-01-01',file:'PressureLayer/T/2024/20240101.T.nc',hours:{0:[500,850],12:[500]}}];
-    $('#era5-archive-days').innerHTML='<button type="button" data-era5-day="2024-01-01"><strong>2024-01-01</strong><span>2 / 24 时次</span></button>';
-    renderERA5ArchiveDay('2024-01-01');
+    renderERA5ArchiveYear(2024, [
+      {day:'2024-01-01',file:'PressureLayer/T/2024/20240101.T.nc',hours:{0:[500,850],12:[500]}},
+      {day:'2024-02-29',file:'PressureLayer/T/2024/20240229.T.nc',hours:Object.fromEntries(Array.from({length:24},(_,h)=>[h,[500,850]]))},
+    ]);
     if (monitor) {
       renderERA5Activity({
         gee:[{order_id:100,variable:'BLH',day:'2024-01-01',stage:'downloading',hours:24,received:12,active:4,bytes:21600000,started_at:new Date(Date.now()-10000).toISOString()}],
@@ -425,6 +425,27 @@ window.egressScrollFixture = async function() {
       protocol:$('[data-egress-detail="proxy"] table[aria-label="协议"]').textContent};
   } finally { stopAccessEgressStream(); }
 };
+window.era5OrderDetailFixture = async function() {
+  const originalFetch = window.fetch;
+  window.fetch = async url => {
+    if (url !== '/api/v1/downloads/101?details=1') throw new Error('Unexpected order lookup');
+    return {ok:true,json:async()=>({
+      download:{collection_id:'era5:reanalysis-era5-pressure-levels', start:'2024-01-01T00:00:00Z', end:'2025-01-01T00:00:00Z',
+        requested_at:'2026-12-09T00:00:00Z',state:'pending',files_done:2},
+      inputs:{variable:['temperature'],time:['00:00','12:00'],pressure_level:['500','850'],archive_daily:true},
+      part:{stage:'upstream_queued',start:'2024-01-03T00:00:00Z',end:'2024-01-04T00:00:00Z',variable:['temperature'],job_id:'fixture-cds-job'},
+    })};
+  };
+  try {
+    await openERA5Order('101', 'CDS 排队');
+    const text = $('#era5-order-detail').textContent;
+    return {open:$('#era5-order-dialog').open,title:$('#era5-order-title').textContent,
+      details:['2024-01-01','2024-12-31','500、850 hPa','00:00、12:00','fixture-cds-job'].every(value=>text.includes(value))};
+  } finally {
+    $('#era5-order-dialog').close();
+    window.fetch = originalFetch;
+  }
+};
 window.styleFixtureReady = true;
 window.granuleFixtureSetup = function() {
  const p=state.downloads.catalog.find(p=>p.product_key==='goes18:ABI-L1b-RadF');p.available_granules=true;
@@ -676,12 +697,34 @@ try {
         assert.match(inventory.details,/2m_temperature/);assert.match(inventory.status,/待核验/);
         assert.match(inventory.unclassifiedDetails,/historical_unclassified\.nc/);
         assert.match(inventory.pageRequest,/unclassified=era5%3Aunclassified&revision=fixture&offset=0/);
-        const fonts=await driver.executeScript('return [...document.querySelectorAll("#era5-view input, #era5-view select, #era5-view button")].filter(n=>n.getClientRects().length && !n.classList.contains("icon-button")).map(n=>parseFloat(getComputedStyle(n).fontSize))');
-        assert.ok(fonts.length>0 && fonts.every(size=>size>=16),'reanalysis controls use small text');
+        const fonts=await driver.executeScript(`
+          const font = selector => getComputedStyle(document.querySelector(selector)).fontSize;
+          return {title:font('#era5-view .brand'),siteTitle:font('#downloads-view .brand'),
+            input:font('#era5-archive-search'),siteInput:font('#dl-start')};
+        `);
+        assert.equal(fonts.title,fonts.siteTitle,'ERA5 title differs from the portal title');
+        assert.equal(fonts.input,fonts.siteInput,'ERA5 control differs from portal controls');
+        if (mode==='inventory') {
+          const calendar=await driver.executeScript(`
+            const grid=document.querySelector('#era5-archive-days'), day=key=>grid.querySelector('[data-era5-day="'+key+'"]');
+            const first=day('2024-01-01').getBoundingClientRect(), next=day('2024-01-08').getBoundingClientRect();
+            return {days:grid.querySelectorAll('[data-era5-day]').length, size:[first.width,first.height], gap:next.left-first.right,
+              partial:day('2024-01-01').classList.contains('partial'),full:day('2024-02-29').classList.contains('complete'),
+              empty:day('2024-01-02').classList.contains('missing'),
+              hours:document.querySelectorAll('.era5-archive-hour').length,
+              tabbable:grid.querySelectorAll('[data-era5-day][tabindex="0"]').length};
+          `);
+          assert.deepEqual(calendar,{days:366,size:[12,12],gap:3,partial:true,full:true,empty:true,hours:24,tabbable:1});
+        }
         if (mode==='monitor') {
           const monitor=await driver.executeScript('return [...document.querySelectorAll("#era5-monitor-panel li span, #era5-monitor-panel p")].filter(n=>n.getClientRects().length).map(n=>({text:n.textContent,size:parseFloat(getComputedStyle(n).fontSize)}))');
           assert.ok(monitor.some(node=>node.text.includes('CDS 排队')) && monitor.some(node=>node.text.includes('GEE 取数中')));
-          assert.ok(monitor.every(node=>node.size>=16),'ERA5 monitor uses small text');
+          assert.ok(monitor.every(node=>node.size===13),'ERA5 queue typography differs from the portal');
+          const detail = await driver.executeAsyncScript(`
+            const finish=arguments[arguments.length-1];
+            return window.era5OrderDetailFixture().then(finish, error=>finish({error:String(error)}));
+          `);
+          assert.deepEqual(detail,{open:true, title:'订单 #101', details:true});
         }
       }
       if(view==='catalog-view') {
@@ -908,7 +951,7 @@ try {
           await driver.executeScript('document.querySelector("#download-confirm").close();window.fetch=window.__oldFetch');
         }
       }
-      if (['month','era5','form'].includes(mode)||view==='monitor-view'||view==='downloads-view'||(view==='calendar-view'&&mode==='year')) {
+      if (['month','era5','form'].includes(mode)||view==='monitor-view'||view==='downloads-view'||view==='era5-view'||(view==='calendar-view'&&mode==='year')) {
         await writeFile('dist/visual/'+view+'-'+mode+'-'+width+'.png',Buffer.from(await viewportScreenshot(),'base64'));
       }
       console.log('Layout OK:',width,view,mode);

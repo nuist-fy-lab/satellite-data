@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=48">
+  <link rel="stylesheet" href="/styles.css?v=49">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -202,7 +202,7 @@
           <button type="button" role="tab" id="era5-tab-monitor" data-era5-tab="monitor" aria-controls="era5-monitor-panel" aria-selected="false" tabindex="-1">运行监控</button>
         </div>
       </header>
-      <section id="era5-panel" class="era5-panel hidden" role="tabpanel" aria-labelledby="era5-tab-download">
+      <section id="era5-panel" class="calendar-card era5-panel hidden" role="tabpanel" aria-labelledby="era5-tab-download">
         <form id="era5-form" class="era5-form" method="post" action="/api/v1/downloads" aria-label="再分析数据订单">
           <label class="era5-field">数据集<select id="era5-dataset" name="collection"></select></label>
           <div class="era5-workspace">
@@ -249,7 +249,7 @@
         <div id="era5-status" role="status"></div>
         <details class="era5-advanced" id="era5-job-panel">
           <summary>CDS 原始作业</summary>
-          <div class="era5-job"><label class="era5-field">作业编号<input id="era5-job-id" type="text" maxlength="128" autocomplete="off"></label><button id="era5-refresh" type="button">查询</button><a id="era5-result" class="hidden" target="_blank" rel="noopener noreferrer">下载结果</a><button type="submit" form="era5-form" id="era5-raw-submit" value="raw" disabled>提交起始日期</button></div>
+          <button type="submit" form="era5-form" id="era5-raw-submit" value="raw" disabled>提交起始日期</button>
         </details>
         <dialog id="era5-confirm" class="download-confirm-dialog" aria-labelledby="era5-confirm-title">
           <header><h2 id="era5-confirm-title">确认归档订单</h2></header>
@@ -261,17 +261,28 @@
         </dialog>
       </section>
       <section id="era5-inventory-panel" role="tabpanel" aria-labelledby="era5-tab-inventory">
-        <div class="era5-filter-row">
-          <label class="era5-field">查找变量<input id="era5-archive-search" type="search" placeholder="名称或缩写" autocomplete="off" spellcheck="false"></label>
-          <label class="era5-field">变量<select id="era5-archive-variable"></select></label>
-          <label class="era5-field">年份<select id="era5-archive-year"></select></label>
-          <label class="era5-field">月份<select id="era5-archive-month"></select></label>
-        </div>
-        <div id="era5-archive-status" role="status"></div>
-        <div class="era5-archive-grid">
-          <div id="era5-archive-days" class="era5-archive-days" aria-label="归档日期"></div>
+        <section class="calendar-card" aria-label="ERA5 归档年历">
+          <div class="era5-filter-row">
+            <label class="era5-field">查找变量<input id="era5-archive-search" type="search" placeholder="名称或缩写" autocomplete="off" spellcheck="false"></label>
+            <label class="era5-field">变量<select id="era5-archive-variable"></select></label>
+            <label class="era5-field">年份<select id="era5-archive-year"></select></label>
+          </div>
+          <div class="era5-calendar-head">
+            <div id="era5-archive-status" role="status">读取归档…</div>
+            <div class="legend" aria-label="归档状态">
+              <span class="legend-item"><i class="c complete" aria-hidden="true"></i>完整</span>
+              <span class="legend-item"><i class="c partial" aria-hidden="true"></i>部分归档</span>
+              <span class="legend-item"><i class="c missing" aria-hidden="true"></i>未归档</span>
+            </div>
+          </div>
+          <div id="era5-archive-frame" class="year-calendar year-calendar-compact">
+            <div class="calendar-wrap">
+              <div id="era5-archive-months" class="calendar-months" aria-hidden="true"></div>
+              <div id="era5-archive-days" class="year-grid placeholder-grid" role="grid" aria-label="ERA5 年度归档" aria-busy="true"></div>
+            </div>
+          </div>
           <div id="era5-archive-detail" class="era5-archive-detail"></div>
-        </div>
+        </section>
         <details class="era5-advanced" id="era5-archive-legacy">
           <summary>其他再分析库存</summary>
           <div class="inventory-summary" id="era5-inventory-summary"></div>
@@ -284,17 +295,30 @@
       </section>
       <section id="era5-monitor-panel" class="era5-panel hidden" role="tabpanel" aria-labelledby="era5-tab-monitor" tabindex="0">
         <p id="era5-monitor-status" class="form-error" role="status"></p>
-        <section aria-labelledby="era5-transfer-title">
+        <section class="download-section calendar-card" aria-labelledby="era5-transfer-title">
           <h2 id="era5-transfer-title">下载</h2>
-          <div class="era5-transfer-grid">
-            <section class="era5-block" aria-labelledby="era5-gee-title"><h3 id="era5-gee-title">Google Earth Engine</h3><div id="era5-gee-transfer">读取中…</div></section>
-            <section class="era5-block" aria-labelledby="era5-cds-title"><h3 id="era5-cds-title">Copernicus CDS</h3><div id="era5-cds-transfer">读取中…</div></section>
-          </div>
+          <section class="download-provider" aria-labelledby="era5-gee-title"><h3 class="download-provider-name" id="era5-gee-title">Google Earth Engine</h3><div class="era5-provider-detail" id="era5-gee-transfer">读取中…</div></section>
+          <section class="download-provider" aria-labelledby="era5-cds-title"><h3 class="download-provider-name" id="era5-cds-title">Copernicus CDS</h3><div class="era5-provider-detail" id="era5-cds-transfer">读取中…</div></section>
         </section>
-        <section aria-labelledby="era5-queue-title">
+        <section class="download-section calendar-card" aria-labelledby="era5-queue-title">
           <h2 id="era5-queue-title">任务队列</h2>
           <ul id="era5-queue" class="era5-queue"></ul>
         </section>
+        <dialog id="era5-order-dialog" class="download-confirm-dialog" aria-labelledby="era5-order-title">
+          <header><h1 id="era5-order-title">订单详情</h1></header>
+          <p id="era5-order-detail-status" role="status"></p>
+          <dl id="era5-order-detail" class="download-task-summary"></dl>
+          <form method="dialog" class="download-confirm-actions"><button autofocus>关闭</button></form>
+        </dialog>
+        <details class="era5-advanced" id="era5-job-lookup">
+          <summary>查询 CDS 原始作业</summary>
+          <form class="era5-job" id="era5-job-form">
+            <label class="era5-field">作业编号<input id="era5-job-id" type="text" maxlength="128" autocomplete="off" required></label>
+            <button id="era5-refresh" type="submit">查询</button>
+            <a id="era5-result" class="hidden" target="_blank" rel="noopener noreferrer">下载结果</a>
+          </form>
+          <div id="era5-job-status" role="status"></div>
+        </details>
       </section>
     </section>
 
@@ -580,6 +604,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=68"></script>
+  <script type="module" src="/app.js?v=69"></script>
 </body>
 </html>

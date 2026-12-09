@@ -77,10 +77,16 @@ func (s *Server) era5DailyInventory(w http.ResponseWriter, r *http.Request) {
 	var year, month int
 	if yearArg := query.Get("year"); yearArg != "" {
 		year, _ = strconv.Atoi(yearArg)
-		month, _ = strconv.Atoi(query.Get("month"))
-		if year < 1940 || year > time.Now().UTC().Year() || month < 1 || month > 12 {
-			writeError(w, http.StatusBadRequest, errors.New("请选择有效的年份和月份"))
+		if year < 1940 || year > time.Now().UTC().Year() {
+			writeError(w, http.StatusBadRequest, errors.New("请选择有效的年份"))
 			return
+		}
+		if monthArg := query.Get("month"); monthArg != "" {
+			month, _ = strconv.Atoi(monthArg)
+			if month < 1 || month > 12 {
+				writeError(w, http.StatusBadRequest, errors.New("请选择有效的月份"))
+				return
+			}
 		}
 	}
 	result, err := s.central.DailyArchive.Inventory(r.Context(), era5daily.Variables[index], year, month)

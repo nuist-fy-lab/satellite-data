@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -712,7 +713,27 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, errors.New("download request not found"))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"download": item})
+	payload := map[string]any{"download": item}
+	if item.SourceID == copernicus.ERA5 && r.URL.Query().Get("details") == "1" {
+		inputs, err := s.store.OnDemandInputs(r.Context(), item.ID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 订单参数"))
+			return
+		}
+		payload["inputs"] = inputs
+		part, err := s.store.OnDemandOrderPart(r.Context(), item)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 当前批次"))
+			return
+		}
+		if err == nil {
+			payload["part"] = map[string]any{
+				"start": part.Start, "end": part.End, "stage": part.Stage, "job_id": part.JobID,
+				"variable": part.Submission.Inputs["variable"],
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) downloaderProviders(w http.ResponseWriter, r *http.Request) {

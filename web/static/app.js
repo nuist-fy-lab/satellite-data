@@ -259,7 +259,10 @@ function setView(id) {
     clearTimeout(state.downloads.poll);
     stopDownloadsStreams();
   }
-  if (id !== 'era5-view') stopERA5Monitor();
+  if (id !== 'era5-view') {
+    state.era5.archiveRequest?.abort();
+    stopERA5Monitor();
+  }
   document.querySelectorAll('.view').forEach(node => node.classList.toggle('active', node.id === id));
   document.querySelectorAll('.nav-item').forEach(node => node.classList.toggle('active', node.dataset.view === id));
 }
@@ -295,7 +298,10 @@ function loadViewContent(id) {
   if (id === 'access-view') { if (state.access.user?.role === 'admin') loadAccess(); loadCLIKeys().catch(error => { $('#cli-key-error').textContent = error.message; }); }
   if (id === 'monitor-view') loadMonitor(true);
   if (id === 'downloads-view') { initializeDownloadSubmit(); loadDownloads(true); }
-  if (id === 'era5-view') selectERA5Tab(state.era5.tab);
+  if (id === 'era5-view') {
+    const tab = new URLSearchParams(location.search).get('tab');
+    selectERA5Tab(['inventory', 'download', 'monitor'].includes(tab) ? tab : state.era5.tab);
+  }
   if (id === 'catalog-view') { renderSources(); loadEncyclopedia(); }
 }
 
@@ -986,8 +992,8 @@ async function submitERA5(event) {
     } else {
       const id = result.download?.id ?? result.task_id;
       $('#era5-status').textContent = result.created ? `已提交归档订单 #${id}` : `已有归档订单 #${id}`;
-      $('#era5-order-link').classList.remove('hidden');
     }
+    $('#era5-order-link').classList.remove('hidden');
   } catch (error) {
     if (seq !== state.era5.seq) return;
     $('#era5-status').textContent = raw && error.status === 401 ? '需要管理员登录' : error.message;
@@ -1034,25 +1040,28 @@ function confirmERA5Order(product, inputs, dates, count, raw) {
 async function refreshERA5() {
   const id = $('#era5-job-id').value.trim();
   if (!id || state.era5.checking) return;
-  const seq = state.era5.seq;
+  const status = $('#era5-job-status');
+  const current = () => $('#era5-job-id').value.trim() === id;
   state.era5.checking = true;
   $('#era5-refresh').disabled = true;
   $('#era5-result').classList.add('hidden');
+  status.textContent = '读取作业…';
   try {
     const job = await json('/api/v1/era5/requests/' + encodeURIComponent(id));
-    if (seq !== state.era5.seq) return;
-    $('#era5-status').textContent = `CDS ${job.status} · ${job.jobID}`;
+    if (!current()) return;
+    const stage = {accepted: '排队', queued: '排队', running: '处理中', successful: '已生成', failed: '失败'}[job.status] || job.status;
+    status.textContent = `CDS ${stage} · ${job.jobID}`;
     localStorage.setItem('satellite-data-era5-job', job.jobID);
     if (job.status === 'successful') {
       const asset = await json('/api/v1/era5/requests/' + encodeURIComponent(id) + '/result');
-      if (seq !== state.era5.seq) return;
+      if (!current()) return;
       const node = $('#era5-result');
       node.href = asset.url;
       node.textContent = `下载结果 · ${(asset.size / 1048576).toFixed(1)} MiB`;
       node.classList.remove('hidden');
     }
   } catch (error) {
-    if (seq === state.era5.seq) $('#era5-status').textContent = error.status === 401 ? '需要管理员登录' : error.message;
+    if (current()) status.textContent = [401, 403].includes(error.status) ? '需要管理员登录' : error.message;
   } finally {
     state.era5.checking = false;
     $('#era5-refresh').disabled = false;
@@ -1114,57 +1123,116 @@ function renderERA5ArchiveVariables() {
 async function loadERA5Archive(resetYear = false) {
   const ticket = state.era5.archiveSeq = (state.era5.archiveSeq || 0) + 1;
   const status = $('#era5-archive-status');
+  const frame = $('#era5-archive-frame');
+  state.era5.archiveRequest?.abort();
+  const request = new AbortController();
+  state.era5.archiveRequest = request;
+  const options = {signal: request.signal};
   try {
     await loadERA5Profile();
-    if (!$('#era5-archive-month').options.length) {
-      renderERA5ArchiveVariables();
-      $('#era5-archive-month').replaceChildren(...Array.from({length: 12}, (_, i) => new Option(`${i + 1} 月`, String(i + 1))));
-    }
+    if (ticket !== state.era5.archiveSeq) return;
+    if (!$('#era5-archive-variable').options.length) renderERA5ArchiveVariables();
     const year = $('#era5-archive-year');
     const variable = $('#era5-archive-variable').value;
-    const month = $('#era5-archive-month').value;
     const base = '/api/v1/era5/daily?variable=' + encodeURIComponent(variable);
     if (!variable) {
-      $('#era5-archive-days').replaceChildren();
+      frame.hidden = true;
       $('#era5-archive-detail').replaceChildren();
       status.textContent = '没有匹配的变量';
       return;
     }
     if (resetYear || !year.value) {
-      const {years} = await json(base);
+      const {years = []} = await json(base, options);
       if (ticket !== state.era5.archiveSeq) return;
       const previous = year.value;
-      year.replaceChildren(...[...(years || [])].reverse().map(value => new Option(String(value), String(value))));
-      if (years?.includes(Number(previous))) year.value = previous;
+      const current = new Date().getUTCFullYear();
+      const choices = [...new Set([...years, current - 1, current - 2])].sort((a, b) => b - a);
+      year.replaceChildren(...choices.map(value => new Option(String(value), String(value))));
+      if (choices.includes(Number(previous))) year.value = previous;
+      else if (years.length) year.value = String(Math.max(...years));
     }
-    const result = year.value ? await json(base + '&year=' + year.value + '&month=' + month) : {days: []};
+    const value = Number(year.value);
+    frame.style.setProperty('--year-columns', String(yearGridColumns(value)));
+    configureYearFrame(frame, $('#era5-archive-months'), value, false);
+    showYearSkeleton($('#era5-archive-days'));
+    $('#era5-archive-detail').replaceChildren();
+    status.textContent = '读取归档…';
+    const result = await json(base + '&year=' + value, options);
     if (ticket !== state.era5.archiveSeq) return;
-    state.era5.archiveDays = result.days || [];
-    $('#era5-archive-days').innerHTML = state.era5.archiveDays.map(row =>
-      `<button type="button" data-era5-day="${esc(row.day)}" aria-pressed="false"><strong>${esc(row.day)}</strong><span>${Object.keys(row.hours).length} / 24 时次</span></button>`).join('');
-    status.textContent = state.era5.archiveDays.length ? '' : '这个月份暂无归档';
-    renderERA5ArchiveDay(state.era5.archiveDays[0]?.day);
+    renderERA5ArchiveYear(value, result.days || []);
   } catch (error) {
-    if (ticket === state.era5.archiveSeq) status.textContent = error.message;
+    if (ticket === state.era5.archiveSeq && !request.signal.aborted) {
+      frame.hidden = true;
+      status.textContent = error.message;
+    }
   }
 }
 
+function renderERA5ArchiveYear(year, days) {
+  const grid = $('#era5-archive-days');
+  const frame = $('#era5-archive-frame');
+  const field = state.era5.dailyProfile.variables.find(item => item.id === $('#era5-archive-variable').value);
+  const levelCount = field?.pressure ? state.era5.dailyProfile.levels.length : 1;
+  const archive = new Map(days.map(item => [item.day, item]));
+  state.era5.archiveDays = archive;
+  frame.style.setProperty('--year-columns', String(yearGridColumns(year)));
+  configureYearFrame(frame, $('#era5-archive-months'), year, false);
+  const rows = Array.from({length: 7}, () => {
+    const row = document.createElement('div');
+    row.className = 'era5-archive-row';
+    row.setAttribute('role', 'row');
+    return row;
+  });
+  const start = Date.UTC(year, 0, 1);
+  const firstWeekday = new Date(start).getUTCDay();
+  const dayCount = (Date.UTC(year + 1, 0, 1) - start) / 86400000;
+  const focusDay = days[0]?.day || `${year}-01-01`;
+  for (let offset = 0; offset < dayCount; offset++) {
+    const day = new Date(start + offset * 86400000).toISOString().slice(0, 10);
+    const hours = Object.values(archive.get(day)?.hours || {});
+    const complete = hours.length === 24 && hours.every(levels => levels.length === levelCount);
+    const status = complete ? 'complete' : hours.length ? 'partial' : 'missing';
+    const cell = document.createElement('div');
+    cell.setAttribute('role', 'gridcell');
+    cell.style.gridColumn = String(Math.floor((offset + firstWeekday) / 7) + 1);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'c ' + status;
+    button.dataset.era5Day = day;
+    button.tabIndex = day === focusDay ? 0 : -1;
+    button.title = `${day} · ${hours.length} / 24 时次${complete ? ' · 完整' : ''}`;
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('aria-pressed', 'false');
+    cell.append(button);
+    rows[(offset + firstWeekday) % 7].append(cell);
+  }
+  grid.replaceChildren(...rows);
+  grid.setAttribute('aria-label', `${year} 年 ERA5 归档`);
+  finishYearFrame(grid);
+  $('#era5-archive-status').textContent = days.length ? `${days.length} / ${dayCount} 天有归档 · UTC` : `${year} 年暂无归档`;
+  renderERA5ArchiveDay(days[0]?.day);
+}
+
 function renderERA5ArchiveDay(day) {
-  const row = state.era5.archiveDays?.find(item => item.day === day);
+  const row = state.era5.archiveDays?.get(day);
   const detail = $('#era5-archive-detail');
   for (const button of $('#era5-archive-days').querySelectorAll('[data-era5-day]')) {
     button.setAttribute('aria-pressed', String(button.dataset.era5Day === day));
+    if (day) button.tabIndex = button.dataset.era5Day === day ? 0 : -1;
   }
-  if (!row) { detail.replaceChildren(); return; }
+  if (!day) { detail.replaceChildren(); return; }
   const field = state.era5.dailyProfile.variables.find(item => item.id === $('#era5-archive-variable').value);
-  const levels = state.era5.dailyProfile.levels;
-  detail.innerHTML = `<header><h2>${esc(row.day)} · UTC</h2><button type="button" data-era5-extend="${esc(row.day)}">补齐本日</button></header>` +
-    '<div class="era5-archive-hours">' + Array.from({length:24}, (_, hour) => {
-      const available = row.hours[String(hour)] || [];
-      const text = available.length ? (field?.pressure ? `${available.length} / ${levels.length} 层` : '已归档') : '待补齐';
-      const title = field?.pressure && available.length ? available.join('、') + ' hPa' : text;
-      return `<div class="${available.length ? 'present' : ''}" title="${esc(title)}"><strong>${String(hour).padStart(2,'0')}:00</strong>${esc(text)}</div>`;
-    }).join('') + `</div><p class="era5-file-path">${esc(row.file)}</p>`;
+  const levelCount = field?.pressure ? state.era5.dailyProfile.levels.length : 1;
+  const hours = Array.from({length: 24}, (_, hour) => row?.hours[String(hour)] || []);
+  const complete = hours.every(levels => levels.length === levelCount);
+  detail.innerHTML = `<header><h2>${esc(day)} · UTC</h2>${complete ? '' : `<button type="button" data-era5-extend="${esc(day)}">补齐本日</button>`}</header>` +
+    '<div class="era5-archive-hours" role="list" aria-label="逐小时归档时次">' + hours.map((available, hour) => {
+      const time = `${String(hour).padStart(2, '0')}:00`;
+      const status = available.length === levelCount ? 'complete' : available.length ? 'partial' : 'missing';
+      const title = field?.pressure && available.length ? available.join('、') + ' hPa' : available.length ? '已归档' : '未归档';
+      const levelLabel = field?.pressure ? `<span>${available.length}/${levelCount}</span>` : '';
+      return `<div class="era5-archive-hour" role="listitem" aria-label="${time} · ${esc(title)}" title="${esc(title)}"><i class="day-hour-slot ${status}" aria-hidden="true"></i><span>${time}</span>${levelLabel}</div>`;
+    }).join('') + '</div>' + (row ? `<code class="era5-file-path">${esc(row.file)}</code>` : '');
 }
 
 async function extendERA5ArchiveDay(day) {
@@ -1197,6 +1265,14 @@ async function loadERA5Inventory() {
 function selectERA5Tab(tab) {
   state.era5.tab = tab;
   stopERA5Monitor();
+  if (tab !== 'inventory') state.era5.archiveRequest?.abort();
+  const params = new URLSearchParams(location.search);
+  if (location.pathname === '/era5') {
+    if (tab === 'inventory') params.delete('tab');
+    else params.set('tab', tab);
+    const search = params.size ? '?' + params.toString() : '';
+    if (search !== (location.search || '')) history.replaceState(history.state, '', location.pathname + search + (location.hash || ''));
+  }
   document.querySelectorAll('[data-era5-tab]').forEach(node => {
     const selected = node.dataset.era5Tab === tab;
     node.classList.toggle('active', selected);
@@ -1206,6 +1282,18 @@ function selectERA5Tab(tab) {
   });
   if (tab === 'inventory') return loadERA5Archive();
   if (tab === 'download') return loadERA5Catalog();
+  const input = $('#era5-job-id');
+  const job = params.get('job');
+  if (job && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(job)) {
+    const lookup = $('#era5-job-lookup');
+    if (input.value !== job || !lookup.open) {
+      input.value = job;
+      lookup.open = true;
+      refreshERA5();
+    }
+  } else if (!input.value) {
+    input.value = localStorage.getItem('satellite-data-era5-job') || '';
+  }
   return loadERA5Activity();
 }
 
@@ -1240,6 +1328,14 @@ const era5Stages = {
   cancelled: '已取消', canceled: '已取消',
 };
 
+function era5OrderRange(startAt, endAt, shortYear = false) {
+  const start = (startAt || '').slice(0, 10);
+  const endTime = Date.parse(endAt);
+  const end = Number.isFinite(endTime) ? new Date(endTime - 86400000).toISOString().slice(0, 10) : start;
+  if (shortYear && start.endsWith('-01-01') && end === start.slice(0, 4) + '-12-31') return start.slice(0, 4) + ' 年';
+  return start === end ? start : start + ' 至 ' + end;
+}
+
 function renderERA5Activity({orders = [], gee = [], cds}) {
   const now = Date.now();
   const earthEngine = gee.map(batch => {
@@ -1260,11 +1356,14 @@ function renderERA5Activity({orders = [], gee = [], cds}) {
     const variableName = id => state.era5.dailyProfile?.variables.find(item => item.id === id)?.code || id.replaceAll('_', ' ');
     const variables = batch?.variable || (order.variables || []).slice(0, 3).map(variableName).join('、');
     const more = !batch && order.variables?.length > 3 ? ` 等 ${order.variables.length} 个` : '';
-    const day = batch?.day || (order.part_start || (stage === 'done' ? order.start : order.cursor)).slice(0, 10);
-    const coverage = order.files_done ? ` · 已完成 ${order.files_done} 个${order.daily ? '日' : ''}文件` : '';
-    return `<li><span><strong>#${order.id}</strong> ${esc(variables + more)}</span>
-      <span class="era5-queue-progress">${esc(day + coverage)}</span>
-      <span class="era5-queue-stage" data-stage="${esc(stage)}">${label}</span></li>`;
+    const day = batch?.day || (order.part_start || order.cursor || '').slice(0, 10);
+    const range = era5OrderRange(order.start || day, order.end, true);
+    const coverage = order.files_done ? ` · 已归档 ${order.files_done} 个${order.daily ? '日' : ''}文件` : '';
+    const position = order.daily && ['discovering', 'upstream_queued', 'upstream_running', 'downloading', 'archiving'].includes(stage) && day !== range ? ` · ${day}` : '';
+    return `<li><button type="button" class="era5-queue-order" data-era5-order="${order.id}" aria-haspopup="dialog">
+      <span><strong>#${order.id}</strong> ${esc(variables + more)}</span>
+      <span class="era5-queue-progress">${esc(range + position + coverage)}</span>
+      <span class="era5-queue-stage" data-stage="${esc(stage)}">${label}</span></button></li>`;
   }).join('');
   for (const [id, content] of [
     ['era5-gee-transfer', earthEngine || '暂无活动传输'],
@@ -1272,7 +1371,47 @@ function renderERA5Activity({orders = [], gee = [], cds}) {
     ['era5-queue', queue || '<li class="era5-queue-empty">暂无 ERA5 任务</li>'],
   ]) {
     const node = $('#' + id);
+    if (id === 'era5-queue' && $('#era5-order-dialog').open) continue;
     if (node.innerHTML !== content) node.innerHTML = content;
+  }
+}
+
+async function openERA5Order(id, stage) {
+  const dialog = $('#era5-order-dialog');
+  const status = $('#era5-order-detail-status');
+  const panel = $('#era5-order-detail');
+  $('#era5-order-title').textContent = `订单 #${id}`;
+  panel.replaceChildren();
+  status.textContent = '读取订单…';
+  dialog.showModal();
+  const request = new AbortController();
+  dialog.addEventListener('close', () => request.abort(), {once: true});
+  try {
+    const {download, inputs, part} = await json('/api/v1/downloads/' + encodeURIComponent(id) + '?details=1', {signal: request.signal});
+    if (request.signal.aborted) return;
+    const labels = {
+      'era5:reanalysis-era5-single-levels': 'ERA5 单层',
+      'era5:reanalysis-era5-pressure-levels': 'ERA5 气压层',
+    };
+    const times = [].concat(inputs?.time || []);
+    const fields = [
+      ['数据集', labels[download.collection_id] || download.collection_id],
+      ['归档日期 · UTC', era5OrderRange(download.start, download.end)],
+      ['变量', inputs?.variable?.map(reanalysisVariableText).join('、')],
+      ['时次 · UTC', times.length === 24 ? '00:00 至 23:00（逐小时）' : times.join('、')],
+      ['压力层', inputs?.pressure_level?.length ? inputs.pressure_level.join('、') + ' hPa' : ''],
+      ['提交时间', downloadTimestamp(download.requested_at, 'UTC')],
+      ['状态', stage || era5Stages[download.state] || '处理中'],
+      [inputs?.archive_daily ? '已归档日文件' : '已完成文件', String(download.files_done)],
+      ['CDS 当前批次', part ? [part.variable?.map(reanalysisVariableText).join('、'), era5OrderRange(part.start, part.end)].filter(Boolean).join(' · ') : ''],
+      ['CDS 作业编号', part?.job_id],
+      ['最近错误', download.last_error],
+    ];
+    panel.innerHTML = fields.filter(([, value]) => value).map(([label, value]) =>
+      '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('');
+    status.textContent = '';
+  } catch (error) {
+    if (!request.signal.aborted) status.textContent = error.message;
   }
 }
 
@@ -5935,7 +6074,10 @@ function bind() {
   $('#close-detail').addEventListener('click', closeDetail);
   $('#refresh-sources').addEventListener('click', () => loadSources());
   $('#era5-form').addEventListener('submit', submitERA5);
-  $('#era5-refresh').addEventListener('click', refreshERA5);
+  $('#era5-job-form').addEventListener('submit', event => {
+    event.preventDefault();
+    refreshERA5();
+  });
   $('#era5-vertical').addEventListener('change', setReanalysisLevel);
   $('#era5-levels-all').addEventListener('click', () => {
     for (const option of $('#era5-pressure').options) option.selected = true;
@@ -5975,14 +6117,32 @@ function bind() {
     if ($('#era5-archive-variable').value !== previous) loadERA5Archive(true);
   });
   $('#era5-archive-variable').addEventListener('change', () => loadERA5Archive(true));
-  for (const id of ['year', 'month']) $('#era5-archive-' + id).addEventListener('change', () => loadERA5Archive());
+  $('#era5-archive-year').addEventListener('change', () => loadERA5Archive());
   $('#era5-archive-days').addEventListener('click', event => {
     const button = event.target.closest('[data-era5-day]');
     if (button) renderERA5ArchiveDay(button.dataset.era5Day);
   });
+  $('#era5-archive-days').addEventListener('keydown', event => {
+    const day = event.target.dataset.era5Day;
+    const delta = {ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1}[event.key];
+    if (!day || !delta || event.altKey || event.ctrlKey || event.metaKey) return;
+    const date = new Date(day + 'T00:00:00Z');
+    if ((delta === -1 && date.getUTCDay() === 0) || (delta === 1 && date.getUTCDay() === 6)) return;
+    date.setUTCDate(date.getUTCDate() + delta);
+    const next = $('#era5-archive-days').querySelector(`[data-era5-day="${date.toISOString().slice(0,10)}"]`);
+    if (!next) return;
+    event.preventDefault();
+    event.target.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  });
   $('#era5-archive-detail').addEventListener('click', event => {
     const button = event.target.closest('[data-era5-extend]');
     if (button) extendERA5ArchiveDay(button.dataset.era5Extend);
+  });
+  $('#era5-queue').addEventListener('click', event => {
+    const button = event.target.closest('[data-era5-order]');
+    if (button) openERA5Order(button.dataset.era5Order, button.querySelector('.era5-queue-stage')?.textContent);
   });
   $('#era5-order-link').addEventListener('click', () => {
     if (isCAMS(state.era5.selected)) navigateView('downloads-view', 'push');

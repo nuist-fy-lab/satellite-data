@@ -47,6 +47,11 @@ class DailyERA5Test(unittest.TestCase):
             self.assertTrue(data["BLH"][0, 0, 0] is np.ma.masked)
             self.assertEqual(list(data[archive.PROVENANCE][[0, 12]]), [archive.CDS, archive.GEE])
         self.assertEqual(self.plan(BLH, [0, 12], [0]), {"start": "2024-03-01"})
+        annual = archive.inventory({"variable": BLH, "year": 2024, "month": 0}, self.root)
+        february = archive.inventory({"variable": BLH, "year": 2024, "month": 2}, self.root)
+        self.assertEqual(annual, february)
+        self.assertEqual(annual["days"][0]["day"], "2024-02-29")
+        self.assertEqual(annual["days"][0]["hours"], {0: [0], 12: [0]})
 
     def test_pressure_gaps_are_not_downloaded_as_a_cartesian_product(self):
         self.put(Q, 0, 500, self.field, archive.CDS)
