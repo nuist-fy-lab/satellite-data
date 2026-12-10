@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,8 +39,6 @@ func Build(kind string, secret Secret, client *http.Client) (Authorizer, error) 
 		return &copernicusAuthorizer{token: strings.TrimSpace(secret.Token), host: sourceaccess.ADSHost}, nil
 	case "earthdata":
 		return bearer(secret.Token, "NASA Earthdata bearer token"), nil
-	case "earthcare":
-		return &earthcareToken{client: client, offline: strings.TrimSpace(secret.Token)}, nil
 	case "cloudsat":
 		return &basic{username: strings.TrimSpace(secret.Username), password: secret.Password}, nil
 	case "eumetsat":
@@ -68,12 +68,24 @@ const (
 )
 
 type earthcareToken struct {
-	client  *http.Client
-	offline string
+	client            *http.Client
+	store             *Store
+	credentialID      int64
+	credentialVersion string
 
 	mu        sync.Mutex
 	access    string
 	expiresAt time.Time
+}
+
+func earthCAREIdentityClient(client *http.Client) *http.Client {
+	identity := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	if client != nil {
+		identity.Transport = client.Transport
+	}
+	return identity
 }
 
 func (e *earthcareToken) Authorize(ctx context.Context, req *http.Request) error {
@@ -85,14 +97,42 @@ func (e *earthcareToken) Authorize(ctx context.Context, req *http.Request) error
 	return nil
 }
 
+func (e *earthcareToken) invalidateAccess(authorization string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if authorization == "Bearer "+e.access {
+		e.access = ""
+	}
+}
+
 func (e *earthcareToken) token(ctx context.Context) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.offline == "" {
-		return "", &CredentialError{Detail: "ESA MAAP offline token is not configured"}
-	}
 	if e.access != "" && time.Until(e.expiresAt) > time.Minute {
 		return e.access, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	response, err := e.store.refreshEarthCAREToken(ctx, e.credentialID, e.credentialVersion, e.client)
+	if err != nil {
+		return "", err
+	}
+	e.access = response.AccessToken
+	e.expiresAt = time.Now().Add(time.Duration(response.ExpiresIn) * time.Second)
+	return e.access, nil
+}
+
+type earthCARETokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int64  `json:"expires_in"`
+}
+
+func exchangeEarthCAREToken(ctx context.Context, client *http.Client, offline string) (earthCARETokenResponse, error) {
+	var payload earthCARETokenResponse
+	if offline == "" {
+		return payload, &CredentialError{Detail: "ESA MAAP offline token is not configured"}
 	}
 	secret := strings.TrimSpace(os.Getenv("SATELLITE_EARTHCARE_CLIENT_SECRET"))
 	if secret == "" {
@@ -102,43 +142,37 @@ func (e *earthcareToken) token(ctx context.Context) (string, error) {
 		"client_id":     {earthcareClientID},
 		"client_secret": {secret},
 		"grant_type":    {"refresh_token"},
-		"refresh_token": {e.offline},
+		"refresh_token": {offline},
 		"scope":         {"offline_access openid"},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, earthcareTokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return payload, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	client := e.client
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return payload, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusBadRequest {
-			return "", &CredentialError{Detail: "ESA MAAP offline token was rejected"}
+		var failure struct {
+			Error string `json:"error"`
 		}
-		return "", errors.New("ESA MAAP token exchange failed: " + resp.Status)
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&failure)
+		if failure.Error == "invalid_grant" && resp.StatusCode < 500 {
+			return payload, &CredentialError{Detail: "ESA MAAP offline token was rejected (invalid_grant)"}
+		}
+		return payload, fmt.Errorf("ESA MAAP token exchange returned HTTP %d", resp.StatusCode)
 	}
-	var payload struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return "", err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&payload); err != nil {
+		return earthCARETokenResponse{}, errors.New("invalid ESA MAAP token response")
 	}
 	if payload.AccessToken == "" || payload.ExpiresIn <= 0 {
-		return "", errors.New("ESA MAAP token exchange response is incomplete")
+		return earthCARETokenResponse{}, errors.New("ESA MAAP token exchange response is incomplete")
 	}
-	e.access = payload.AccessToken
-	e.expiresAt = time.Now().Add(time.Duration(payload.ExpiresIn) * time.Second)
-	return e.access, nil
+	return payload, nil
 }
 
 type bearerAuth struct {

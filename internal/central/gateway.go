@@ -252,8 +252,16 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Copernicus Data Space authentication is temporarily unavailable", http.StatusBadGateway)
 				return
 			}
+			if request.SourceID == "earthcare" && !IsCredentialError(err) {
+				http.Error(w, "ESA MAAP authentication is temporarily unavailable", http.StatusBadGateway)
+				return
+			}
 			if recordAuthFailure {
 				s.Store.markResult(context.WithoutCancel(r.Context()), route, false)
+			}
+			if request.SourceID == "earthcare" {
+				http.Error(w, "ESA MAAP rejected the offline token", http.StatusUnauthorized)
+				return
 			}
 			http.Error(w, "centre provider credential was rejected", http.StatusUnauthorized)
 			return
@@ -312,6 +320,17 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		if request.SourceID == "earthcare" {
+			if response.StatusCode == http.StatusUnauthorized {
+				if token, ok := route.authorizer.(*earthcareToken); ok {
+					token.invalidateAccess(upstream.Header.Get("Authorization"))
+				}
+				http.Error(w, "ESA MAAP rejected the access token, retry will refresh it", http.StatusBadGateway)
+			} else {
+				http.Error(w, "ESA MAAP denied access to this asset", http.StatusForbidden)
+			}
+			return
+		}
 		if recordAuthFailure {
 			s.Store.markResult(context.WithoutCancel(r.Context()), route, false)
 		}

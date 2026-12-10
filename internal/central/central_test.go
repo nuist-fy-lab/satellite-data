@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -695,6 +696,8 @@ func TestCDSJobPinsCredentialAcrossRestartAndRejectsMutation(t *testing.T) {
 }
 
 func TestEarthCAREOfflineTokenExchangeMovedToCentre(t *testing.T) {
+	store := testStore(t)
+	addAccount(t, store, "earthcare", "earthcare", Secret{Token: "fixture-offline"})
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != earthcareTokenEndpoint {
 			t.Fatal("wrong token endpoint")
@@ -706,9 +709,164 @@ func TestEarthCAREOfflineTokenExchangeMovedToCentre(t *testing.T) {
 		}
 		return reply(200, `{"access_token":"fixture-short-access","expires_in":300}`), nil
 	})}
-	a := &earthcareToken{client: client, offline: "fixture-offline"}
+	route, err := NewService(store, client).resolve(t.Context(), "earthcare", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r, _ := http.NewRequest(http.MethodGet, "https://catalog.maap.eo.esa.int/fixture.h5", nil)
-	if err := a.Authorize(context.Background(), r); err != nil || r.Header.Get("Authorization") != "Bearer fixture-short-access" {
+	if err := route.authorizer.Authorize(t.Context(), r); err != nil || r.Header.Get("Authorization") != "Bearer fixture-short-access" {
 		t.Fatal("central OAuth exchange failed", err)
+	}
+}
+
+func TestEarthCAREOfflineTokenRotationSurvivesNewServiceAndMultipleRoutes(t *testing.T) {
+	store := testStore(t)
+	credentialID, _ := addAccount(t, store, "earthcare", "earthcare", Secret{Token: "initial-offline"})
+	var mu sync.Mutex
+	latest := "initial-offline"
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if req.URL.String() != earthcareTokenEndpoint {
+			t.Fatal("unexpected authentication host")
+		}
+		if err := req.ParseForm(); err != nil || req.PostForm.Get("refresh_token") != latest {
+			return reply(http.StatusBadRequest, `{"error":"invalid_grant"}`), nil
+		}
+		latest += "-rotated"
+		body, _ := json.Marshal(map[string]any{"access_token": "short-lived-access", "refresh_token": latest, "expires_in": 300})
+		return reply(http.StatusOK, string(body)), nil
+	})}
+	ctx := t.Context()
+	authorize := func(service *Service, uri string) error {
+		proxy, _ := url.Parse(uri)
+		route, err := service.resolveFetch(ctx, "earthcare", nil, proxy, "catalog.maap.eo.esa.int")
+		if err != nil {
+			return err
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://catalog.maap.eo.esa.int/fixture.h5", nil)
+		return route.authorizer.Authorize(ctx, req)
+	}
+	service := NewService(store, client)
+	var remaining sync.WaitGroup
+	for _, route := range []string{"socks5://127.0.0.1:1", "socks5://127.0.0.1:2"} {
+		remaining.Go(func() {
+			if err := authorize(service, route); err != nil {
+				t.Errorf("refresh on a concurrent route: %v", err)
+			}
+		})
+	}
+	remaining.Wait()
+	if err := authorize(NewService(store, client), "socks5://127.0.0.1:3"); err != nil {
+		t.Fatalf("refresh after restart: %v", err)
+	}
+	plain, err := store.readSecret(ctx, "credentials", credentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var credential Secret
+	if err := json.Unmarshal(plain, &credential); err != nil || credential.Token != "initial-offline-rotated-rotated-rotated" {
+		t.Fatal("encrypted vault did not retain the latest refresh token")
+	}
+}
+
+func TestEarthCARECredentialUpdateReleasesBoundProfile(t *testing.T) {
+	store := testStore(t)
+	credentialID, accountID := addAccount(t, store, "earthcare", "earthcare", Secret{Token: "initial-offline"})
+	ctx := t.Context()
+	service := NewService(store)
+	route, err := service.resolve(ctx, "earthcare", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.markResult(ctx, route, false)
+	if _, err := service.resolve(ctx, "earthcare", nil); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("expected previous rejection to block the profile: %v", err)
+	}
+	updated, err := store.UpsertCredential(ctx, CredentialSpec{
+		ID: credentialID, Alias: "earthcare", Kind: "earthcare", Secret: Secret{Token: "new-offline"}, Enabled: true,
+	})
+	if err != nil || updated.ID != credentialID {
+		t.Fatalf("update EarthCARE credential: %v", err)
+	}
+	// In-flight requests from before the update cannot disable the profile again.
+	store.markResult(ctx, route, false)
+	active, err := service.resolve(ctx, "earthcare", nil)
+	if err != nil || active.accountID != accountID {
+		t.Fatalf("updated credential did not restore the original profile: %v", err)
+	}
+	if _, err := store.UpsertCredential(ctx, CredentialSpec{
+		ID: credentialID, Alias: "earthcare", Kind: "earthcare", Secret: Secret{Token: "third-offline"}, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.markResult(ctx, active, false)
+	if _, err := service.resolve(ctx, "earthcare", nil); err != nil {
+		t.Fatalf("in-flight failure disabled a profile whose credential was edited: %v", err)
+	}
+}
+
+func TestEarthCAREPersistsRotatedTokenAfterTransferCancellation(t *testing.T) {
+	store := testStore(t)
+	credentialID, _ := addAccount(t, store, "earthcare", "earthcare", Secret{Token: "initial-offline"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cancel()
+		if req.Context().Err() != nil {
+			t.Fatal("transfer cancellation interrupted the token exchange")
+		}
+		return reply(200, `{"access_token":"fixture-access","refresh_token":"rotated-offline","expires_in":300}`), nil
+	})}
+	route, err := NewService(store, client).resolve(ctx, "earthcare", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://catalog.maap.eo.esa.int/fixture.h5", nil)
+	if err := route.authorizer.Authorize(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := store.readSecret(t.Context(), "credentials", credentialID)
+	var secret Secret
+	if err != nil || json.Unmarshal(plain, &secret) != nil || secret.Token != "rotated-offline" {
+		t.Fatal("rotation was lost when the transfer was cancelled")
+	}
+}
+
+func TestEarthCAREOnlyConfirmedOfflineRejectionBlocksCredential(t *testing.T) {
+	for _, test := range []struct {
+		name, detail      string
+		oauth, file, want int
+		blocked           bool
+	}{
+		{name: "revoked offline token", oauth: 400, detail: `{"error":"invalid_grant"}`, want: 401, blocked: true},
+		{name: "temporary token service failure", oauth: 503, want: 502},
+		{name: "asset permission", oauth: 200, file: 403, want: 403},
+		{name: "expired access token", oauth: 200, file: 401, want: 502},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := testStore(t)
+			addAccount(t, store, "earthcare", "earthcare", Secret{Token: "initial-offline"})
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == earthcareTokenEndpoint {
+					if test.oauth == 200 {
+						return reply(200, `{"access_token":"fixture-access","expires_in":300}`), nil
+					}
+					return reply(test.oauth, test.detail), nil
+				}
+				return reply(test.file, ""), nil
+			})}
+			service := NewService(store, client)
+			response := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/fetch", strings.NewReader(`{"source_id":"earthcare","url":"https://catalog.maap.eo.esa.int/fixture.h5"}`))
+			service.Gateway().ServeHTTP(response, req)
+			if response.Code != test.want {
+				t.Fatalf("gateway status=%d want %d", response.Code, test.want)
+			}
+			_, err := service.probeRoute(t.Context(), "earthcare")
+			if (err != nil) != test.blocked {
+				t.Fatalf("profile availability disagrees with authorization result: %v", err)
+			}
+		})
 	}
 }

@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
@@ -32,8 +35,9 @@ const (
 )
 
 type Store struct {
-	db    *sql.DB
-	vault *Vault
+	db               *sql.DB
+	vault            *Vault
+	earthcareRefresh sync.Map
 }
 type CredentialSpec struct {
 	ID        int64   `json:"id,omitempty"`
@@ -107,6 +111,83 @@ func (s *Store) readSecret(ctx context.Context, table string, id int64) ([]byte,
 		return nil, err
 	}
 	return s.vault.Open(encrypted)
+}
+
+// ESA replaces the offline token on refresh. Different egress routes can
+// share a credential, so each exchange reads the latest encrypted token
+// while holding the store's refresh lock. A user edit wins over the result
+// of an outstanding refresh and invalidates the old authorizer cache entry.
+func (s *Store) refreshEarthCAREToken(ctx context.Context, id int64, version string, client *http.Client) (earthCARETokenResponse, error) {
+	gate, _ := s.earthcareRefresh.LoadOrStore(id, make(chan struct{}, 1))
+	lock := gate.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return earthCARETokenResponse{}, ctx.Err()
+	}
+	var encrypted []byte
+	err := s.db.QueryRowContext(ctx, `SELECT encrypted_secret FROM credentials WHERE id=?
+		AND json_extract(metadata,'$.updated_at')=? AND json_extract(metadata,'$.enabled')=1
+		AND COALESCE(json_extract(metadata,'$.state'),'')<>'auth_required'
+		AND json_extract(metadata,'$.kind')='earthcare'`, id, version).Scan(&encrypted)
+	if err != nil {
+		return earthCARETokenResponse{}, errors.New("ESA MAAP credential changed or is unavailable")
+	}
+	plain, err := s.vault.Open(encrypted)
+	if err != nil {
+		return earthCARETokenResponse{}, errors.New("ESA MAAP credential could not be opened")
+	}
+	var secret Secret
+	if err := json.Unmarshal(plain, &secret); err != nil {
+		return earthCARETokenResponse{}, errors.New("invalid stored ESA MAAP credential")
+	}
+	if err := ctx.Err(); err != nil {
+		return earthCARETokenResponse{}, err
+	}
+	// A transfer can be cancelled after ESA has rotated the token. Finish
+	// the bounded exchange and write its replacement independently.
+	exchangeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+	defer stop()
+	response, err := exchangeEarthCAREToken(exchangeCtx, client, strings.TrimSpace(secret.Token))
+	if err != nil {
+		if IsCredentialError(err) {
+			slog.Warn("ESA MAAP offline token rejected", "credential_id", id)
+		}
+		return response, err
+	}
+	if response.RefreshToken == "" || response.RefreshToken == strings.TrimSpace(secret.Token) {
+		return response, nil
+	}
+	// Never overwrite a user's newer secret or another refresh result.
+	secret.Token = response.RefreshToken
+	plain, err = json.Marshal(secret)
+	if err != nil {
+		return earthCARETokenResponse{}, err
+	}
+	replacement, err := s.vault.Seal(plain)
+	if err != nil {
+		return earthCARETokenResponse{}, errors.New("could not seal refreshed ESA MAAP credential")
+	}
+	expiry, err := InspectCredentialExpiry("earthcare", replacement, s.vault)
+	if err != nil {
+		return earthCARETokenResponse{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	result, err := s.db.ExecContext(ctx, `UPDATE credentials SET encrypted_secret=?, metadata=json_set(metadata,
+		'$.expiry_status',?,'$.expiry_source',?,'$.expires_at',?,'$.expiry_checked_at',?)
+		WHERE id=? AND json_extract(metadata,'$.updated_at')=? AND encrypted_secret=?`,
+		replacement, expiry.Status, expiry.Source, expiry.ExpiresAt, expiry.CheckedAt, id, version, encrypted)
+	if err != nil {
+		slog.Error("could not save rotated ESA MAAP offline token", "credential_id", id, "error", err)
+		return earthCARETokenResponse{}, errors.New("could not save refreshed ESA MAAP credential")
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		return earthCARETokenResponse{}, errors.New("ESA MAAP credential changed during refresh")
+	}
+	slog.Info("saved rotated ESA MAAP offline token", "credential_id", id)
+	return response, nil
 }
 func (s *Store) save(ctx context.Context, table string, id int64, alias string, metadata any, encrypted []byte) (int64, error) {
 	data, err := json.Marshal(metadata)
@@ -182,9 +263,39 @@ func (s *Store) UpsertCredential(ctx context.Context, spec CredentialSpec) (down
 	if !spec.Enabled {
 		item.State = "disabled"
 	}
+	if spec.ID > 0 && spec.Kind == "earthcare" && spec.Enabled && encrypted != nil {
+		id, err := s.saveEarthCARECredential(ctx, spec.ID, item, encrypted)
+		item.ID = id
+		return item, err
+	}
 	id, err := s.save(ctx, "credentials", spec.ID, item.Alias, item, encrypted)
 	item.ID = id
 	return item, err
+}
+
+func (s *Store) saveEarthCARECredential(ctx context.Context, id int64, item downloader.Credential, encrypted []byte) (int64, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE credentials SET alias=?,metadata=?,encrypted_secret=? WHERE id=?`, item.Alias, data, encrypted, id)
+	if err != nil {
+		return 0, err
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return 0, sql.ErrNoRows
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET metadata=json_set(metadata,
+		'$.state','ready','$.last_error','','$.updated_at',?) WHERE credential_id=?
+		AND json_extract(metadata,'$.source_id')='earthcare' AND json_extract(metadata,'$.enabled')=1`, item.UpdatedAt, id); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 func (s *Store) UpsertProxy(ctx context.Context, spec ProxySpec) (downloader.Proxy, error) {

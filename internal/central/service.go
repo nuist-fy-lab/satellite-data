@@ -323,7 +323,12 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 			s.mu.Lock()
 			authorizer = s.authorizers[cacheKey]
 			if authorizer == nil {
-				authorizer, err = Build(credential.Kind, secret, client)
+				if credential.Kind == "earthcare" {
+					authorizer = &earthcareToken{client: earthCAREIdentityClient(client), store: s.Store,
+						credentialID: credential.ID, credentialVersion: credential.UpdatedAt}
+				} else {
+					authorizer, err = Build(credential.Kind, secret, client)
+				}
 				if err == nil {
 					if len(s.authorizers) >= 256 {
 						clear(s.authorizers)
