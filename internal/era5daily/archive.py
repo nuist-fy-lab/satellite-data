@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 
@@ -289,30 +290,48 @@ def merge_gee(request, root):
     return {"written": merge_day(daily_path(root, var, day), var, day, fields)}
 
 
-def inventory(request, root):
-    var, year = request["variable"], request["year"]
-    if not year:
-        group = daily_path(root, var, date(2024, 1, 1)).parent.parent
-        return {"years": sorted(int(p.name) for p in group.glob("[0-9][0-9][0-9][0-9]")
-                                if p.is_dir() and any(p.glob("*.nc")))}
-    month = request["month"]
-    start = date(year, month or 1, 1)
-    finish = (start.replace(day=28) + timedelta(days=4)).replace(day=1) if month else date(year + 1, 1, 1)
-    rows = []
-    for n in range((finish - start).days):
-        day = start + timedelta(days=n)
-        path = daily_path(root, var, day)
-        if not path.is_file():
-            continue
-        with Dataset(path) as ds:
-            data = DataFile(ds, var)
-            if any(d != day for d, _ in data.times):
-                raise ValueError(f"wrong observation date in {path.name}")
-            hours = {}
-            for (d, hour, level), _ in sorted(data.frames.items()):
-                hours.setdefault(hour, []).append(level)
-            rows.append({"day": day.isoformat(), "hours": hours, "file": str(path.relative_to(root))})
-    return {"days": rows}
+def calendar_stamp(path):
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("not a regular ERA5 archive file")
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
+def calendar_index(request, root):
+    previous = request.get("previous") or {}
+    files, skipped = {}, 0
+    latest = datetime.now(UTC).year
+    for var in request["variables"]:
+        identifier = var["id"]
+        old_days = previous.get(identifier, {})
+        directory = daily_path(root, var, date(2024, 1, 1)).parent.parent
+        suffix = f'.{var["code"]}.nc'
+        for year_dir in directory.glob("[0-9][0-9][0-9][0-9]"):
+            for path in year_dir.glob(f"{year_dir.name}[0-9][0-9][0-9][0-9]{suffix}"):
+                try:
+                    day = date.fromisoformat(path.name.removesuffix(suffix))
+                    if not 1940 <= day.year <= latest:
+                        continue
+                    path = daily_path(root, var, day)
+                    key = day.isoformat()
+                    stamp = calendar_stamp(path)
+                    old = old_days.get(key)
+                    if old and old["stamp"] == stamp:
+                        entry = old
+                    else:
+                        masks = {}
+                        for hour, level in read_coverage(path, var, day):
+                            masks[level] = masks.get(level, 0) | (1 << hour)
+                        if calendar_stamp(path) != stamp:
+                            skipped += 1
+                            if old is not None:
+                                files.setdefault(identifier, {})[key] = old
+                            continue
+                        entry = {"file": str(path.relative_to(root)), "stamp": stamp, "masks": masks}
+                    files.setdefault(identifier, {})[key] = entry
+                except (OSError, ValueError, KeyError, AttributeError, IndexError, RuntimeError):
+                    skipped += 1
+    return {"files": files, "skipped": skipped}
 
 
 def main():
@@ -322,7 +341,7 @@ def main():
     root = Path(request["root"])
     if not root.is_dir():
         raise ValueError("ERA5 daily archive directory is unavailable")
-    handlers = {"plan": plan, "cds": merge_cds, "gee": merge_gee, "inventory": inventory}
+    handlers = {"plan": plan, "cds": merge_cds, "gee": merge_gee, "calendar": calendar_index}
     print(json.dumps(handlers[request["action"]](request, root)))
 
 

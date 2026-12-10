@@ -639,7 +639,9 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .era5-field{display:grid;gap:5px;min-width:0;color:var(--muted)}
 .era5-field select,.era5-field input{width:100%;min-width:0;height:34px;color:var(--fg)}
 .era5-form>.era5-field{max-width:360px}
-.era5-filter-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(100px,.45fr);gap:10px;max-width:700px}
+.era5-archive-filters{display:grid;justify-items:start;gap:10px}
+.era5-filter-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(100px,.45fr);gap:10px;width:100%;max-width:700px}
+.era5-filter-row:has(#era5-archive-level-field:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(100px,.45fr) minmax(126px,.65fr);max-width:840px}
 .era5-block{display:grid;gap:10px;min-inline-size:0;margin:0;padding:10px 12px 12px;border:1px solid var(--line);border-radius:6px}
 .era5-block legend{font-weight:650;padding-inline:5px}
 .era5-date-range,#era5-area{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0;min-inline-size:0}
@@ -662,9 +664,10 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .era5-primary:hover{background:var(--fg);color:white}
 #era5-status,#era5-archive-status,.era5-file-path{overflow-wrap:anywhere}
 .era5-calendar-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;margin:12px 0 4px}
-.era5-calendar-head .legend{justify-content:flex-start;font-size:12px}
-#era5-archive-status{color:var(--muted);font-size:12px}
+.era5-calendar-head .legend{justify-content:flex-start;font-size:inherit}
+#era5-archive-status{color:var(--muted)}
 #era5-archive-frame{--year-columns:53}
+#era5-archive-frame .calendar-months{font-size:inherit}
 #era5-archive-days{grid-auto-flow:row}
 .era5-archive-row{display:grid;grid-column:1/-1;grid-template-columns:repeat(var(--year-columns),var(--cell));grid-template-columns:subgrid;gap:var(--gap)}
 .era5-archive-row .c{display:block;padding:0;border:0;border-radius:3px}
@@ -674,9 +677,15 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .era5-archive-detail>header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .era5-archive-detail h2{font-size:14px;margin:0}
 .era5-archive-hours{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:8px 4px}
-.era5-archive-hour{display:grid;align-content:start;gap:3px;text-align:center;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.era5-archive-hour{display:grid;align-content:start;gap:3px;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums}
 .era5-archive-hour .day-hour-slot{border-radius:2px;border:1px solid #1b1f2318}
-.era5-file-path{display:block;margin-top:9px;color:var(--muted);font-size:12px}
+.era5-file-path{display:block;margin-top:9px;color:var(--muted)}
+.era5-archive-variables{width:100%;max-width:520px;border-collapse:collapse}
+.era5-archive-variables :is(th,td){padding:5px 0;border-block-end:1px solid var(--line);text-align:start}
+.era5-archive-variables :is(th,td):last-child{text-align:end;font-variant-numeric:tabular-nums}
+.era5-archive-variables button{border:0;background:none;padding-inline:0;text-align:start}
+.era5-archive-variables button:hover{color:var(--info-fg);text-decoration:underline}
+.era5-archive-variables .c{display:inline-block;margin-inline-end:6px;vertical-align:middle;--cell:12px}
 #era5-monitor-panel>.download-section{margin:0}
 #era5-monitor-status:empty{display:none}
 #era5-monitor-status{margin:0}
@@ -701,7 +710,7 @@ button.year-product-heading:hover{color:var(--info-fg)}
   .era5-archive-hours{grid-template-columns:repeat(12,minmax(0,1fr))}
 }
 @media(max-width:600px){
-  .era5-filter-row{grid-template-columns:minmax(0,1fr) minmax(84px,.45fr)}
+  .era5-filter-row,.era5-filter-row:has(#era5-archive-level-field:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(104px,.55fr)}
   .era5-filter-row>.era5-field:first-child{grid-column:1/-1}
   .era5-queue-order{grid-template-columns:minmax(0,1fr) max-content}
   .era5-queue-progress{grid-row:2;grid-column:1/-1}

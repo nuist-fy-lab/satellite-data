@@ -3,6 +3,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from netCDF4 import Dataset
 import numpy as np
@@ -47,11 +48,23 @@ class DailyERA5Test(unittest.TestCase):
             self.assertTrue(data["BLH"][0, 0, 0] is np.ma.masked)
             self.assertEqual(list(data[archive.PROVENANCE][[0, 12]]), [archive.CDS, archive.GEE])
         self.assertEqual(self.plan(BLH, [0, 12], [0]), {"start": "2024-03-01"})
-        annual = archive.inventory({"variable": BLH, "year": 2024, "month": 0}, self.root)
-        february = archive.inventory({"variable": BLH, "year": 2024, "month": 2}, self.root)
-        self.assertEqual(annual, february)
-        self.assertEqual(annual["days"][0]["day"], "2024-02-29")
-        self.assertEqual(annual["days"][0]["hours"], {0: [0], 12: [0]})
+        indexed = archive.calendar_index({"variables": [BLH]}, self.root)
+        self.assertEqual(indexed["skipped"], 0)
+        self.assertEqual(indexed["files"][BLH["id"]][DAY.isoformat()]["masks"], {0: (1 << 12) | 1})
+
+    def test_calendar_index_reads_only_new_or_changed_files(self):
+        self.put(BLH, 12, 0, self.field, archive.GEE)
+        self.put(Q, 0, 500, self.field, archive.CDS)
+        first = archive.calendar_index({"variables": [BLH, Q]}, self.root)["files"]
+        self.put(Q, 23, 850, self.field, archive.CDS)
+        with patch.object(archive, "read_coverage", wraps=archive.read_coverage) as read:
+            next_index = archive.calendar_index({"variables": [BLH, Q], "previous": first}, self.root)["files"]
+            read.assert_called_once_with(archive.daily_path(self.root, Q, DAY), Q, DAY)
+        self.assertEqual(first[BLH["id"]], next_index[BLH["id"]])
+        self.assertEqual(next_index[Q["id"]][DAY.isoformat()]["masks"], {500: 1, 850: 1 << 23})
+        archive.daily_path(self.root, Q, DAY).unlink()
+        remaining = archive.calendar_index({"variables": [BLH, Q], "previous": next_index}, self.root)["files"]
+        self.assertEqual(remaining, {BLH["id"]: first[BLH["id"]]})
 
     def test_pressure_gaps_are_not_downloaded_as_a_cartesian_product(self):
         self.put(Q, 0, 500, self.field, archive.CDS)

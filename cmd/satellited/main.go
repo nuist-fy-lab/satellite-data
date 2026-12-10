@@ -183,6 +183,7 @@ func main() {
 		Legacy: os.Getenv("SATELLITED_ERA5_ARCHIVE"),
 		Python: envOr("SATELLITE_ERA5_DAILY_PYTHON", "python3"),
 	}
+	centralService.DailyArchive.StartCalendarIndex(ctx, filepath.Join(filepath.Dir(runtimeConfig.AuthDB), "era5-calendar.json"))
 	centralService.ConfigureDownloadEgress(egressConfig)
 	centralService.ConfigureProxyEgressMetrics(os.Getenv("SATELLITE_PROXY_EGRESS_METRICS_SOCKET"))
 	go centralService.RunGoogleServiceMonitor(ctx)

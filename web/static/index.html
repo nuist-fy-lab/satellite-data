@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=53">
+  <link rel="stylesheet" href="/styles.css?v=54">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -262,11 +262,19 @@
       </section>
       <section id="era5-inventory-panel" role="tabpanel" aria-labelledby="era5-tab-inventory">
         <section class="calendar-card" aria-label="ERA5 归档年历">
-          <div class="era5-filter-row">
-            <label class="era5-field">查找变量<input id="era5-archive-search" type="search" placeholder="名称或缩写" autocomplete="off" spellcheck="false"></label>
-            <label class="era5-field">变量<select id="era5-archive-variable"></select></label>
-            <label class="era5-field">年份<select id="era5-archive-year"></select></label>
-          </div>
+          <search class="era5-archive-filters" aria-label="ERA5 归档筛选">
+            <div id="era5-archive-group" class="coverage-switch" role="group" aria-label="归档年历类型">
+              <button type="button" data-era5-archive-group="all" class="active" aria-pressed="true">全部</button>
+              <button type="button" data-era5-archive-group="single" aria-pressed="false">单层</button>
+              <button type="button" data-era5-archive-group="pressure" aria-pressed="false">气压层</button>
+            </div>
+            <div class="era5-filter-row">
+              <label class="era5-field" for="era5-archive-search">查找变量<input id="era5-archive-search" type="search" placeholder="名称或缩写" autocomplete="off" autocorrect="off" spellcheck="false"></label>
+              <label class="era5-field" for="era5-archive-variable">变量<select id="era5-archive-variable"></select></label>
+              <label class="era5-field" for="era5-archive-year">年份<select id="era5-archive-year"></select></label>
+              <label class="era5-field" id="era5-archive-level-field" for="era5-archive-level" hidden>气压层<select id="era5-archive-level"></select></label>
+            </div>
+          </search>
           <div class="era5-calendar-head">
             <div id="era5-archive-status" role="status">读取归档…</div>
             <div class="legend" aria-label="归档状态">
@@ -610,6 +618,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=73"></script>
+  <script type="module" src="/app.js?v=74"></script>
 </body>
 </html>

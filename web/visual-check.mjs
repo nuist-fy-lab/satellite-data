@@ -117,12 +117,14 @@ window.styleFixture = async function(view, mode, wide) {
       updateERA5Choices(kind);
     }
     $('#era5-order-year').replaceChildren(new Option('2024','2024'));
-    $('#era5-archive-variable').replaceChildren(new Option('T 温度','temperature'));
-    $('#era5-archive-year').replaceChildren(new Option('2024','2024'));
-    renderERA5ArchiveYear(2024, [
-      {day:'2024-01-01',file:'PressureLayer/T/2024/20240101.T.nc',hours:{0:[500,850],12:[500]}},
-      {day:'2024-02-29',file:'PressureLayer/T/2024/20240229.T.nc',hours:Object.fromEntries(Array.from({length:24},(_,h)=>[h,[500,850]]))},
-    ]);
+    if (mode === 'inventory') {
+      state.era5.dailyProfile = null;
+      $('#era5-archive-variable').replaceChildren();
+      $('#era5-archive-year').replaceChildren();
+      $('#era5-archive-level').replaceChildren();
+      window.era5ArchiveRequests = [];
+      await loadERA5Archive();
+    }
     if (monitor) {
       renderERA5Activity({
         gee:[{order_id:100,variable:'BLH',day:'2024-01-01',stage:'downloading',hours:24,received:12,active:4,bytes:21600000,started_at:new Date(Date.now()-10000).toISOString()}],
@@ -387,6 +389,11 @@ window.sidebarFooterFixture = async function(expanded) {
     sidebarScroll:$('.sidebar').scrollWidth,sidebarClient:$('.sidebar').clientWidth,viewportHeight:innerHeight};
 };
 bind();
+const originalFetch = window.fetch;
+window.fetch = (url, options) => {
+  if (String(url).startsWith('/api/v1/era5/daily')) window.era5ArchiveRequests?.push(String(url));
+  return originalFetch(url, options);
+};
 window.egressScrollFixture = async function() {
   setView('access-view');
   state.access.user = {role:'admin'};
@@ -489,7 +496,26 @@ const assets = new Map();
 for (const file of ['index.html','login.html','styles.css','login.js','catalog.js','era5-inventory.js','icons.svg']) assets.set(file, await readFile(new URL('./static/'+file, import.meta.url)));
 assets.set('app.js', Buffer.from(app+fixture));
 const server = createServer((req, res) => {
-  const path = new URL(req.url,'http://localhost').pathname;
+  const {pathname:path, searchParams:query} = new URL(req.url,'http://localhost');
+  if (path === '/api/v1/era5/daily' && (query.has('day') || query.get('view') === 'summary')) {
+    const levels = [100,200,300,400,450,500,550,600,650,700,750,775,800,825,850,875,900,925,950,975,1000];
+    const variables = [{id:'2m_temperature',code:'T2M',label:'2 米气温',pressure:false},
+      {id:'temperature',code:'T',label:'温度',pressure:true}];
+    const pressure = {
+      '2024-01-01': {temperature:{hours:24,levels:Object.fromEntries(levels.map(level=>[level,level===850?12:24]))}},
+      '2024-02-29': {temperature:{hours:24,levels:Object.fromEntries(levels.map(level=>[level,24]))}},
+    };
+    const single = {'2025-01-01':{'2m_temperature':{hours:24,levels:{0:24}}}};
+    const onlyPressure = query.get('group') === 'pressure' || query.get('variable') === 'temperature';
+    const year = Number(query.get('year')) || (onlyPressure ? 2024 : 2025);
+    const years = onlyPressure ? [2024] : [2024,2025];
+    const days = year === 2024 ? pressure : onlyPressure ? {} : single;
+    const day = query.get('day');
+    const hours = Object.fromEntries(Array.from({length:24}, (_, hour) => [hour,levels.filter(level=>level!==850||hour<12)]));
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify(day ? {day,hours,file:'PressureLayer/T/2024/20240101.T.nc'} : {variables,levels,year,years,days}));
+    return;
+  }
   if (path === '/api/year/capacity') {
     res.setHeader('Content-Type','application/json');
     res.end(JSON.stringify({archived_bytes:3_200_000_000_000,in_flight_bytes:425_000_000_000}));
@@ -717,16 +743,46 @@ try {
         assert.equal(fonts.title,fonts.siteTitle,'ERA5 title differs from the portal title');
         assert.equal(fonts.input,fonts.siteInput,'ERA5 control differs from portal controls');
         if (mode==='inventory') {
+          const initial = await driver.executeScript(`
+            return {requests:window.era5ArchiveRequests.slice(),variable:document.querySelector('#era5-archive-variable').selectedOptions[0].text,
+              year:document.querySelector('#era5-archive-year').value};
+          `);
+          assert.deepEqual(initial,{requests:['/api/v1/era5/daily?view=summary&group=all'],variable:'全部变量',year:'2025'});
+          await driver.executeScript('document.querySelector("[data-era5-archive-group=pressure]").click()');
+          await driver.wait(()=>driver.executeScript('return document.querySelector("#era5-archive-days").getAttribute("aria-busy") === "false"'),5000);
+          const pressure = await driver.executeScript(`
+            const select=document.querySelector('#era5-archive-level');
+            return {visible:!select.closest('label').hidden,levels:select.options.length,first:select.options[0].text,
+              variable:document.querySelector('#era5-archive-variable').selectedOptions[0].text,year:document.querySelector('#era5-archive-year').value};
+          `);
+          assert.deepEqual(pressure,{visible:true,levels:22,first:'全部 21 层',variable:'全部变量',year:'2024'});
+          await writeFile('dist/visual/era5-pressure-year-'+width+'.png',Buffer.from(await viewportScreenshot(),'base64'));
+          await driver.executeScript(`
+            const level=document.querySelector('#era5-archive-level');level.value='500';level.dispatchEvent(new Event('change'));
+            const variable=document.querySelector('#era5-archive-variable');variable.value='temperature';variable.dispatchEvent(new Event('change'));
+          `);
+          await driver.wait(()=>driver.executeScript('return document.querySelector("#era5-archive-days").getAttribute("aria-busy") === "false"'),5000);
+          const filtered = await driver.executeScript(`
+            const grid=document.querySelector('#era5-archive-days');
+            const complete=grid.querySelector('[data-era5-day="2024-01-01"]').classList.contains('complete');
+            const level=document.querySelector('#era5-archive-level');level.value='850';level.dispatchEvent(new Event('change'));
+            return {complete,partial:grid.querySelector('[data-era5-day="2024-01-01"]').classList.contains('partial'),requests:window.era5ArchiveRequests.length};
+          `);
+          assert.deepEqual(filtered,{complete:true,partial:true,requests:3},'the hPa filter should use the loaded summary');
+          await driver.executeScript(`document.querySelector('#era5-archive-days [data-era5-day="2024-01-01"]').click()`);
+          await driver.wait(()=>driver.executeScript('return document.querySelectorAll(".era5-archive-hour").length===24'),5000);
           const calendar=await driver.executeScript(`
             const grid=document.querySelector('#era5-archive-days'), day=key=>grid.querySelector('[data-era5-day="'+key+'"]');
             const first=day('2024-01-01').getBoundingClientRect(), next=day('2024-01-08').getBoundingClientRect();
             return {days:grid.querySelectorAll('[data-era5-day]').length, size:[first.width,first.height], gap:next.left-first.right,
               partial:day('2024-01-01').classList.contains('partial'),full:day('2024-02-29').classList.contains('complete'),
               empty:day('2024-01-02').classList.contains('missing'),
-              hours:document.querySelectorAll('.era5-archive-hour').length,
+              hours:document.querySelectorAll('.era5-archive-hour .complete').length,
               tabbable:grid.querySelectorAll('[data-era5-day][tabindex="0"]').length};
           `);
-          assert.deepEqual(calendar,{days:366,size:[12,12],gap:3,partial:true,full:true,empty:true,hours:24,tabbable:1});
+          assert.deepEqual(calendar,{days:366,size:[12,12],gap:3,partial:true,full:true,empty:true,hours:12,tabbable:1});
+          assert.equal(await driver.executeScript('return window.era5ArchiveRequests.at(-1)'),
+            '/api/v1/era5/daily?variable=temperature&day=2024-01-01');
         }
         if (mode==='monitor') {
           const monitor=await driver.executeScript('return [...document.querySelectorAll("#era5-monitor-panel li span, #era5-monitor-panel p")].filter(n=>n.getClientRects().length).map(n=>({text:n.textContent,size:parseFloat(getComputedStyle(n).fontSize)}))');

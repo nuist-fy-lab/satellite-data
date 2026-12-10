@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,8 +21,9 @@ type Runtime struct {
 	Legacy string
 	Python string
 
-	mu  sync.Mutex
-	gee map[int64]*GEEProgress
+	mu       sync.Mutex
+	gee      map[int64]*GEEProgress
+	calendar atomic.Pointer[CalendarSnapshot]
 }
 
 type Batch struct {
@@ -86,14 +88,4 @@ func (r *Runtime) MergeGEE(ctx context.Context, batch Batch, files map[int]strin
 		Rasters map[int]string `json:"rasters"`
 	}{batch, files}, &results)
 	return results.Written, err
-}
-
-func (r *Runtime) Inventory(ctx context.Context, variable Variable, year, month int) (json.RawMessage, error) {
-	var result json.RawMessage
-	err := r.run(ctx, "inventory", struct {
-		Variable Variable `json:"variable"`
-		Year     int      `json:"year"`
-		Month    int      `json:"month"`
-	}{variable, year, month}, &result)
-	return result, err
 }

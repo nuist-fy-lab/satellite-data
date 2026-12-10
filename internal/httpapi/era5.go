@@ -105,18 +105,14 @@ func (s *Server) serveReanalysisActivity(w http.ResponseWriter, r *http.Request,
 func (s *Server) era5DailyInventory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	query := r.URL.Query()
-	name := query.Get("variable")
-	if name == "" {
+	name, group, day := query.Get("variable"), query.Get("group"), query.Get("day")
+	summary := query.Get("view") == "summary"
+	if name == "" && group == "" && !summary && day == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"variables": era5daily.Variables, "levels": era5daily.PressureLevels})
 		return
 	}
-	if s.central == nil || s.central.DailyArchive == nil {
-		writeError(w, http.StatusServiceUnavailable, errors.New("ERA5 逐日归档不可用"))
-		return
-	}
-	index := slices.IndexFunc(era5daily.Variables, func(v era5daily.Variable) bool { return v.ID == name })
-	if index < 0 {
-		writeError(w, http.StatusBadRequest, errors.New("归档变量无效"))
+	if group != "" && (name != "" || (group != "all" && group != "single" && group != "pressure")) {
+		writeError(w, http.StatusBadRequest, errors.New("归档分组无效"))
 		return
 	}
 	var year, month int
@@ -134,12 +130,51 @@ func (s *Server) era5DailyInventory(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	result, err := s.central.DailyArchive.Inventory(r.Context(), era5daily.Variables[index], year, month)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 逐日归档"))
+	variables := make([]era5daily.Variable, 0, len(era5daily.Variables))
+	if name != "" {
+		index := slices.IndexFunc(era5daily.Variables, func(v era5daily.Variable) bool { return v.ID == name })
+		if index < 0 {
+			writeError(w, http.StatusBadRequest, errors.New("归档变量无效"))
+			return
+		}
+		variables = append(variables, era5daily.Variables[index])
+	} else {
+		for _, variable := range era5daily.Variables {
+			if group == "" || group == "all" || variable.Pressure == (group == "pressure") {
+				variables = append(variables, variable)
+			}
+		}
+	}
+	if day != "" {
+		parsed, err := time.Parse(time.DateOnly, day)
+		if err != nil || parsed.Format(time.DateOnly) != day || name == "" || year != 0 || summary {
+			writeError(w, http.StatusBadRequest, errors.New("请选择有效的归档日期和变量"))
+			return
+		}
+	}
+	if s.central == nil || s.central.DailyArchive == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("ERA5 逐日归档不可用"))
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	calendar := s.central.DailyArchive.Calendar()
+	if calendar == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("ERA5 归档索引正在准备，请稍后刷新"))
+		return
+	}
+	switch {
+	case day != "":
+		writeJSON(w, http.StatusOK, calendar.Day(variables[0], day))
+	case summary || group != "":
+		writeJSON(w, http.StatusOK, struct {
+			era5daily.CalendarSummary
+			Variables []era5daily.Variable `json:"variables"`
+			Levels    []int                `json:"levels"`
+		}{calendar.Summary(variables, year, month), era5daily.Variables, era5daily.PressureLevels})
+	case year == 0:
+		writeJSON(w, http.StatusOK, map[string]any{"years": calendar.Years(variables)})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"days": calendar.Days(variables[0], year, month)})
+	}
 }
 
 func (s *Server) era5Inventory(w http.ResponseWriter, r *http.Request) {

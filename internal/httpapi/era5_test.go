@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -12,11 +15,72 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/authstore"
 	"github.com/nuist-fy-lab/satellite-data/internal/central"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
+
+func TestERA5CalendarServesPersistedCoverageWithoutOpeningArchive(t *testing.T) {
+	dir := t.TempDir()
+	runtime := &era5daily.Runtime{Root: filepath.Join(dir, "missing-archive"), Python: filepath.Join(dir, "missing-python")}
+	index := filepath.Join(dir, "era5-calendar.json")
+	fixture, err := json.Marshal(map[string]any{
+		"root": runtime.Root, "levels": era5daily.PressureLevels,
+		"files": json.RawMessage(`{
+  "specific_humidity": {"2024-02-29": {"file":"PressureLayer/Q/2024/20240229.Q.nc", "masks":{"500":4097,"850":1}}},
+  "boundary_layer_height": {"2025-01-01": {"file":"SingleLayer/BLH/2025/20250101.BLH.nc","masks":{"0":16777215}}}
+}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(index, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	runtime.StartCalendarIndex(ctx, index)
+	s := &Server{central: &central.Service{DailyArchive: runtime}}
+	read := func(query string, result any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.era5DailyInventory(w, httptest.NewRequest(http.MethodGet, "/api/v1/era5/daily?"+query, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", query, w.Code, w.Body)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var summary struct {
+		era5daily.CalendarSummary
+		Variables []era5daily.Variable `json:"variables"`
+		Levels    []int                `json:"levels"`
+	}
+	read("view=summary&group=all", &summary)
+	if summary.Year != 2025 || len(summary.Years) != 2 || len(summary.Variables) != len(era5daily.Variables) || len(summary.Levels) != len(era5daily.PressureLevels) {
+		t.Fatalf("unexpected initial summary: %+v", summary)
+	}
+	read("view=summary&group=pressure", &summary)
+	q := summary.Days["2024-02-29"]["specific_humidity"]
+	if summary.Year != 2024 || len(summary.Years) != 1 || q.Hours != 2 || q.Levels[500] != 2 || q.Levels[850] != 1 {
+		t.Fatalf("unexpected pressure summary: %+v", summary)
+	}
+	var day era5daily.DayDetail
+	read("variable=specific_humidity&day=2024-02-29", &day)
+	if day.File != "PressureLayer/Q/2024/20240229.Q.nc" || len(day.Hours) != 2 || len(day.Hours[0]) != 2 || len(day.Hours[12]) != 1 {
+		t.Fatalf("unexpected hourly coverage: %+v", day)
+	}
+	var legacy struct {
+		Days []era5daily.DayDetail `json:"days"`
+	}
+	read("variable=specific_humidity&year=2024&month=2", &legacy)
+	if len(legacy.Days) != 1 || legacy.Days[0].Day != day.Day {
+		t.Fatalf("unexpected legacy response: %+v", legacy)
+	}
+}
 
 type cdsTransport func(*http.Request) (*http.Response, error)
 
