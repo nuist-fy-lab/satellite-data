@@ -85,7 +85,7 @@ window.styleFixture = async function(view, mode, wide) {
   state.downloads.providers = [
     {source_id:'goes',enabled:true,bytes_per_second:1048576,active_transfers:2,adaptive_concurrency:4,states:{done:720}},
     {source_id:'earthcare',enabled:true,bytes_per_second:0,active_transfers:0,adaptive_concurrency:22,
-     verify_concurrency:10,archive_check_bytes_per_second:2097152,states:{archive_check:3656,archive_checking:14,archive_review:1,done:45345}},
+     verify_concurrency:10,archive_check_bytes_per_second:2097152,states:{archive_check:3656,archive_checking:14,archive_review:1,done:123456789}},
   ];
   state.downloads.history.payload = {window:'1h',generated_at:new Date().toISOString(),bucket_seconds:15,
     providers:[{source_id:'goes',latest:transferPoints.at(-1),points:transferPoints}]};
@@ -771,7 +771,7 @@ try {
             return {labels:cells.slice(1).map(cell=>cell.querySelector('b').textContent),
               columns:boxes.map(box=>box.left),
               oneLine:Math.max(...boxes.map(box=>box.top)) < Math.min(...boxes.map(box=>box.bottom)) && boxes.every(box=>box.height < 26),
-              clipped:cells.some(cell=>cell.scrollWidth > cell.clientWidth+1)};
+              clipped:cells.filter(cell=>cell.scrollWidth > cell.clientWidth+1).map(cell=>cell.textContent)};
           };
           const layout = rows.map(measure);
           const narrow = list.scrollWidth > list.clientWidth;
@@ -786,7 +786,7 @@ try {
         assert.equal(transfers.layout.length,2);
         assert.deepEqual(transfers.layout[0].labels,transfers.layout[1].labels);
         assert.deepEqual(transfers.layout[0].columns,transfers.layout[1].columns);
-        assert.ok(transfers.layout.every(row=>row.oneLine&&!row.clipped),JSON.stringify(transfers));
+        assert.ok(transfers.layout.every(row=>row.oneLine&&!row.clipped.length),JSON.stringify(transfers));
         assert.equal(transfers.rate,'3.0 MiB/s');
         assert.equal(transfers.archiveCapsule,'归档核销3669');
         if (width<550) assert.ok(transfers.narrow&&transfers.before>0);
