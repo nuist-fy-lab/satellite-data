@@ -198,6 +198,12 @@ window.downloadFilterLayoutFixture = function() {
     refreshDownloadFilters();
   }
 };
+window.updateArchiveTransferFixture = function() {
+  const provider = state.downloads.providers[1];
+  provider.archive_check_bytes_per_second = 3 * 1024 * 1024;
+  provider.states.archive_check = 3655;
+  renderDownloadProviders(state.downloads.providers, true);
+};
 window.downloadSharedFixture = function(compatible) {
   const first=state.downloads.catalog.find(product=>product.source_id==='goes18');
   const second={...first,product_key:'goes16:ABI-L1b-RadF',source_id:'goes16',satellite:'GOES-16'};
@@ -761,18 +767,17 @@ try {
           const rows = [...list.querySelectorAll('.satellite-provider')];
           const measure = row => {
             const cells = [...row.children];
+            const boxes = cells.map(cell=>cell.getBoundingClientRect());
             return {labels:cells.slice(1).map(cell=>cell.querySelector('b').textContent),
-              centers:cells.map(cell=>cell.getBoundingClientRect().left),
-              oneLine:cells.every(cell=>cell.getBoundingClientRect().height < 26),
+              columns:boxes.map(box=>box.left),
+              oneLine:Math.max(...boxes.map(box=>box.top)) < Math.min(...boxes.map(box=>box.bottom)) && boxes.every(box=>box.height < 26),
               clipped:cells.some(cell=>cell.scrollWidth > cell.clientWidth+1)};
           };
           const layout = rows.map(measure);
           const narrow = list.scrollWidth > list.clientWidth;
           if (narrow) list.scrollLeft = 75;
           const before = list.scrollLeft;
-          state.downloads.providers[1].archive_check_bytes_per_second = 3*1024*1024;
-          state.downloads.providers[1].states.archive_check = 3655;
-          renderDownloadProviders(state.downloads.providers, true);
+          window.updateArchiveTransferFixture();
           const after = list.scrollLeft;
           list.scrollLeft = 0;
           return {layout,narrow,before,after,rate:document.querySelector('#download-kpi-archive-rate').textContent,
@@ -780,7 +785,7 @@ try {
         `);
         assert.equal(transfers.layout.length,2);
         assert.deepEqual(transfers.layout[0].labels,transfers.layout[1].labels);
-        assert.deepEqual(transfers.layout[0].centers,transfers.layout[1].centers);
+        assert.deepEqual(transfers.layout[0].columns,transfers.layout[1].columns);
         assert.ok(transfers.layout.every(row=>row.oneLine&&!row.clipped),JSON.stringify(transfers));
         assert.equal(transfers.rate,'3.0 MiB/s');
         assert.equal(transfers.archiveCapsule,'归档核销3669');
