@@ -40,7 +40,7 @@ const state = {
   indexConnection: 'connecting',
   dayPoll: 0,
   detailSeq: 0,
-  era5: {catalog: [], selected: null, schema: null, seq: 0, catalogSeq: 0, submitting: false, checking: false, inventory: null, inventorySeq: 0, tab: 'inventory', monitorRequest: null, monitorTimer: null},
+  era5: {catalog: [], selected: null, schema: null, seq: 0, catalogSeq: 0, submitting: false, checking: false, inventory: null, inventorySeq: 0, tab: 'inventory', monitorRequest: null, monitorTimer: null, orderPage: 1},
   encyclopedia: {catalog: [], loading: 0, module: null},
   monitor: {
     window: localStorage.getItem('satellite-data-monitor-window') || '1h',
@@ -1307,16 +1307,28 @@ async function loadERA5Activity() {
   const request = new AbortController();
   state.era5.monitorRequest = request;
   try {
-    const payload = await json('/api/v1/era5/activity', {signal: request.signal});
+    const payload = await json('/api/v1/reanalysis/activity?page=' + state.era5.orderPage, {signal: request.signal});
     if (request.signal.aborted) return;
+    if (state.era5.orderPage > Math.max(1, payload.pages)) {
+      state.era5.orderPage = Math.max(1, payload.pages);
+      return loadERA5Activity();
+    }
     renderERA5Activity(payload);
     $('#era5-monitor-status').textContent = '';
   } catch (error) {
     if (request.signal.aborted) return;
     $('#era5-monitor-status').textContent = error.message;
   } finally {
-    if (!request.signal.aborted) state.era5.monitorTimer = setTimeout(loadERA5Activity, 4000);
+    if (!request.signal.aborted && state.era5.monitorRequest === request) {
+      state.era5.monitorTimer = setTimeout(loadERA5Activity, 4000);
+    }
   }
+}
+
+function changeReanalysisOrderPage(page) {
+  stopERA5Monitor();
+  state.era5.orderPage = page;
+  return loadERA5Activity();
 }
 
 const era5Stages = {
@@ -1328,6 +1340,16 @@ const era5Stages = {
   cancelled: '已取消', canceled: '已取消',
 };
 
+const reanalysisProductLabels = {
+  'era5:reanalysis-era5-single-levels': 'ERA5 单层',
+  'era5:reanalysis-era5-pressure-levels': 'ERA5 气压层',
+  'era5:reanalysis-era5-single-levels-monthly-means': 'ERA5 单层月平均',
+  'era5:reanalysis-era5-pressure-levels-monthly-means': 'ERA5 气压层月平均',
+  'era5:reanalysis-era5-land': 'ERA5-Land 逐小时',
+  'era5:reanalysis-era5-land-monthly-means': 'ERA5-Land 月平均',
+  'cams:cams-global-reanalysis-eac4': 'CAMS EAC4',
+};
+
 function era5OrderRange(startAt, endAt, shortYear = false) {
   const start = (startAt || '').slice(0, 10);
   const endTime = Date.parse(endAt);
@@ -1336,7 +1358,16 @@ function era5OrderRange(startAt, endAt, shortYear = false) {
   return start === end ? start : start + ' 至 ' + end;
 }
 
-function renderERA5Activity({orders = [], gee = [], cds}) {
+function reanalysisTransferStatus(provider) {
+  if (!provider?.enabled) return provider ? '下载已停用' : '下载状态暂不可用';
+  const states = provider.states || {};
+  const queued = (states.queued || 0) + (states.retry_wait || 0);
+  const verifying = (states.verifying || 0) + (states.verify_wait || 0) + (states.promoting || 0);
+  return `<p><strong>${downloadRate(provider.bytes_per_second)}</strong> · ${provider.active_transfers} 个文件下载中</p>
+    <p>${queued} 个传输排队 · ${verifying} 个待校验或校验中</p>`;
+}
+
+function renderERA5Activity({orders = [], gee = [], cds, ads, page = 1, pages = 1}) {
   const now = Date.now();
   const earthEngine = gee.map(batch => {
     const rate = batch.bytes / Math.max(1, (now - Date.parse(batch.started_at)) / 1000);
@@ -1344,36 +1375,39 @@ function renderERA5Activity({orders = [], gee = [], cds}) {
     const failed = batch.failed ? ` · ${batch.failed} 个待回退` : '';
     return `<p><strong>${esc(batch.variable)} · ${esc(batch.day)}</strong></p><p>${esc(activity)} · 已取回 ${batch.received} / ${batch.hours} 时次${failed}</p>`;
   }).join('');
-  const states = cds?.states || {};
-  const transfer = cds?.enabled
-    ? `<p><strong>${downloadRate(cds.bytes_per_second)}</strong> · ${cds.active_transfers} 个文件下载中</p>
-      <p>${(states.queued || 0) + (states.retry_wait || 0)} 个传输排队 · ${(states.verifying || 0) + (states.verify_wait || 0) + (states.promoting || 0)} 个待校验或校验中</p>`
-    : cds ? '下载已停用' : '下载状态暂不可用';
+  $('#reanalysis-ads-provider').hidden = !ads;
   const queue = orders.map(order => {
     const batch = gee.find(item => item.order_id === order.id);
     const stage = batch?.stage || order.stage;
-    const label = batch && stage === 'downloading' ? 'GEE 取数中' : era5Stages[stage] || '处理中';
-    const variableName = id => state.era5.dailyProfile?.variables.find(item => item.id === id)?.code || id.replaceAll('_', ' ');
+    const service = order.collection?.startsWith('cams:') ? 'ADS' : 'CDS';
+    const label = batch && stage === 'downloading' ? 'GEE 取数中' : (era5Stages[stage] || '处理中').replace('CDS', service);
+    const variableName = id => state.era5.dailyProfile?.variables?.find(item => item.id === id)?.code || id.replaceAll('_', ' ');
     const variables = batch?.variable || (order.variables || []).slice(0, 3).map(variableName).join('、');
     const more = !batch && order.variables?.length > 3 ? ` 等 ${order.variables.length} 个` : '';
     const day = batch?.day || (order.part_start || order.cursor || '').slice(0, 10);
     const range = era5OrderRange(order.start || day, order.end, true);
     const coverage = order.files_done ? ` · 已归档 ${order.files_done} 个${order.daily ? '日' : ''}文件` : '';
     const position = order.daily && ['discovering', 'upstream_queued', 'upstream_running', 'downloading', 'archiving'].includes(stage) && day !== range ? ` · ${day}` : '';
+    const name = order.collection ? reanalysisProductLabels[order.collection] || order.collection : '';
     return `<li><button type="button" class="era5-queue-order" data-era5-order="${order.id}" aria-haspopup="dialog">
-      <span><span class="era5-order-chevron" aria-hidden="true">›</span><strong>#${order.id}</strong> ${esc(variables + more)}</span>
+      <span><span class="era5-order-chevron" aria-hidden="true">›</span><strong>#${order.id}</strong> ${esc([name, variables + more].filter(Boolean).join(' · '))}</span>
       <span class="era5-queue-progress">${esc(range + position + coverage)}</span>
       <span class="era5-queue-stage" data-stage="${esc(stage)}">${label}</span></button></li>`;
   }).join('');
   for (const [id, content] of [
     ['era5-gee-transfer', earthEngine || '暂无活动传输'],
-    ['era5-cds-transfer', transfer],
-    ['era5-queue', queue || '<li class="era5-queue-empty">暂无 ERA5 任务</li>'],
+    ['era5-cds-transfer', reanalysisTransferStatus(cds)],
+    ['reanalysis-ads-transfer', ads ? reanalysisTransferStatus(ads) : ''],
+    ['era5-queue', queue || '<li class="era5-queue-empty">暂无再分析下载任务</li>'],
   ]) {
     const node = $('#' + id);
-    if (id === 'era5-queue' && $('#era5-order-dialog').open) continue;
+    if (id === 'era5-queue' && ($('#era5-order-dialog').open || node.contains(document.activeElement))) continue;
     if (node.innerHTML !== content) node.innerHTML = content;
   }
+  $('#reanalysis-pages').hidden = pages <= 1;
+  $('#reanalysis-page-current').textContent = `第 ${page} / ${pages} 页`;
+  $('#reanalysis-page-prev').disabled = page <= 1;
+  $('#reanalysis-page-next').disabled = page >= pages;
 }
 
 async function openERA5Order(id, stage) {
@@ -1389,22 +1423,20 @@ async function openERA5Order(id, stage) {
   try {
     const {download, inputs, part} = await json('/api/v1/downloads/' + encodeURIComponent(id) + '?details=1', {signal: request.signal});
     if (request.signal.aborted) return;
-    const labels = {
-      'era5:reanalysis-era5-single-levels': 'ERA5 单层',
-      'era5:reanalysis-era5-pressure-levels': 'ERA5 气压层',
-    };
+    const service = download.collection_id.startsWith('cams:') ? 'ADS' : 'CDS';
     const times = [].concat(inputs?.time || []);
     const fields = [
-      ['数据集', labels[download.collection_id] || download.collection_id],
+      ['数据集', reanalysisProductLabels[download.collection_id] || download.collection_id],
       ['日期', era5OrderRange(download.start, download.end) + ' UTC'],
       ['变量', inputs?.variable?.map(reanalysisVariableText).join('、')],
       ['时次', times.length ? (times.length === 24 ? '00:00 至 23:00（逐小时）' : times.join('、')) + ' UTC' : ''],
       ['压力层', inputs?.pressure_level?.length ? inputs.pressure_level.join('、') + ' hPa' : ''],
+      ['模式层', inputs?.model_level?.join('、')],
       ['提交时间', downloadTimestamp(download.requested_at, 'UTC')],
-      ['状态', stage || era5Stages[download.state] || '处理中'],
+      ['状态', stage || (era5Stages[part?.stage || download.state] || '处理中').replace('CDS', service)],
       [inputs?.archive_daily ? '日文件' : '文件', `已完成 ${download.files_done} 个`],
-      ['CDS 批次', part ? [part.variable?.map(reanalysisVariableText).join('、'), era5OrderRange(part.start, part.end)].filter(Boolean).join(' · ') : ''],
-      ['CDS 编号', part?.job_id],
+      [service + ' 批次', part ? [part.variable?.map(reanalysisVariableText).join('、'), era5OrderRange(part.start, part.end)].filter(Boolean).join(' · ') : ''],
+      [service + ' 编号', part?.job_id],
       ['最近错误', download.last_error],
     ];
     panel.innerHTML = fields.filter(([, value]) => value).map(([label, value]) =>
@@ -4855,6 +4887,8 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
     const verifyActive = states.promoting || 0;
     const verifyLimit = item.verify_concurrency || 0;
     const transferLimit = item.adaptive_concurrency || item.transfer_concurrency || 0;
+    const archiveChecks = (states.archive_check || 0) + (states.archive_checking || 0);
+    const archiveReview = states.archive_review || 0;
     const chip = (label, value, kind = '') =>
       '<span class="download-provider-chip ' + kind + '"><b>' + esc(label) + '</b><span>' + esc(value) + '</span></span>';
     return '<div class="download-provider"><strong class="download-provider-name">' + esc(accessSourceName(item.source_id)) + '</strong>' +
@@ -4864,6 +4898,8 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
       chip('校验', verifyActive + ' / ' + verifyLimit, verifyActive > 0 ? 'info' : '') +
       chip('排队', waiting, waiting > 0 ? 'wait' : '') +
       chip('待校验', verifyPending, verifyPending > 0 ? 'wait' : '') +
+      (archiveChecks ? chip('归档核销', archiveChecks, 'info') : '') +
+      (archiveReview ? chip('归档待复核', archiveReview, 'bad') : '') +
       chip('完成', states.done || 0, (states.done || 0) > 0 ? 'good' : '') +
       chip('失败', states.failed || 0, (states.failed || 0) > 0 ? 'bad' : '') +
       chip('待授权', states.waiting_auth || 0, (states.waiting_auth || 0) > 0 ? 'bad' : '') +
@@ -4949,7 +4985,8 @@ async function loadMoreDownloadTasks() {
   const moreBtn = $('#download-load-more');
   if (moreBtn) moreBtn.disabled = true;
   try {
-    const payload = await json('/api/v1/download-tasks?cursor=' + encodeURIComponent(cursor) + '&limit=30');
+    const params = new URLSearchParams({scope: 'satellite', cursor, limit: '30'});
+    const payload = await json('/api/v1/download-tasks?' + params);
     state.downloads.taskLimit = Math.min(200, Math.max(30, state.downloads.tasks.length + (payload.tasks || []).length));
     applyDownloadPage(payload, true);
     ensureDownloadTasksStream(true);
@@ -5022,6 +5059,7 @@ function ensureDownloadTasksStream(restart = false) {
   }
   if (state.downloads.tasksStream) return;
   const params = new URLSearchParams({
+    scope: 'satellite',
     page: String(state.downloads.page || 1),
     limit: String(Math.max(30, state.downloads.taskLimit || 30)),
   });
@@ -5135,7 +5173,7 @@ async function loadDownloads(schedule = true, forceHistory = false) {
   if (!downloadWindowSeconds[history.window]) history.window = '1h';
   const cacheFresh = !forceHistory && history.payload?.window === history.window && Date.now() - history.loadedAt < 15_000;
   const historySince = !forceHistory && history.payload?.window === history.window ? incrementalSeriesSince(history.payload, 'providers') : '';
-  const taskParams = new URLSearchParams({page: String(state.downloads.page || 1)});
+  const taskParams = new URLSearchParams({scope: 'satellite', page: String(state.downloads.page || 1)});
   if ((state.downloads.page || 1) === 1) {
     taskParams.set('cursor', '');
     taskParams.set('limit', String(Math.max(30, state.downloads.taskLimit || 30)));
@@ -6145,12 +6183,12 @@ function bind() {
     if (button) openERA5Order(button.dataset.era5Order, button.querySelector('.era5-queue-stage')?.textContent);
   });
   $('#era5-order-link').addEventListener('click', () => {
-    if (isCAMS(state.era5.selected)) navigateView('downloads-view', 'push');
-    else {
-      selectERA5Tab('monitor');
-      $('#era5-tab-monitor').focus();
-    }
+    state.era5.orderPage = 1;
+    selectERA5Tab('monitor');
+    $('#era5-tab-monitor').focus();
   });
+  $('#reanalysis-page-prev').addEventListener('click', () => changeReanalysisOrderPage(state.era5.orderPage - 1));
+  $('#reanalysis-page-next').addEventListener('click', () => changeReanalysisOrderPage(state.era5.orderPage + 1));
   const era5Tabs = [...document.querySelectorAll('[data-era5-tab]')];
   era5Tabs.forEach((node, index) => {
     node.addEventListener('click', () => selectERA5Tab(node.dataset.era5Tab));

@@ -49,6 +49,23 @@ class SamplerTest(unittest.TestCase):
         self.assertEqual([(r['wan'], r['active_connections'], r['download_mbps']) for r in sampler.paths],
                          [('vwan1', 2, 2), ('vwan7', 1, 4)])
 
+    def test_gee_cds_and_satellite_learn_from_their_own_transfers(self):
+        node = 'sat-wan-4 / CRM-HY2'
+        sampler = metrics.Sampler(17890)
+        paths = {node: ('vwan4', 'hysteria2', 100)}
+        types = {node: 'hysteria2'}
+        hosts = ('earthengine.googleapis.com', 'oauth2.googleapis.com',
+                 'object-store.os-api.cci2.ecmwf.int', 'catalog.maap.eo.esa.int')
+        connections = [self.connection(str(i), node, 0) for i, _ in enumerate(hosts)]
+        for conn, host in zip(connections, hosts):
+            conn['metadata']['host'] = host
+        sampler.sample(connections, types, 1, paths)
+        for conn, total in zip(connections, (2000, 100000, 6000, 10000)):
+            conn['download'] = total
+        sampler.sample(connections, types, 3, paths)
+        self.assertEqual(sampler.speeds, {node: 5000})
+        self.assertEqual(sampler.reanalysis_speeds, {'gee': {node: 1000}, 'cds': {node: 3000}})
+
     @staticmethod
     def connection(conn_id, node, downloaded, port='17890'):
         return {'id': conn_id, 'metadata': {'inboundPort': port, 'network': 'tcp'},

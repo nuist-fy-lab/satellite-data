@@ -16,6 +16,15 @@ DECISION_INTERVAL = 15
 PROBE_INTERVAL = 60
 FRESH_INTERVAL = 120
 KINDS = frozenset(('vless', 'hysteria2'))
+CRM = re.compile(r'CRM-(HY2|Reality)$')
+REANALYSIS_HOSTS = {
+    'gee': ('earthengine.googleapis.com', 'oauth2.googleapis.com'),
+    'cds': ('object-store.os-api.cci1.ecmwf.int', 'object-store.os-api.cci2.ecmwf.int'),
+}
+REANALYSIS_GROUPS = {
+    source: ('sat-' + source + '-crm-adaptive', tuple('sat-' + source + '-crm-slot-' + str(i) for i in range(1, 7)))
+    for source in REANALYSIS_HOSTS
+}
 
 
 def wan_nodes(providers):
@@ -38,11 +47,12 @@ def wan_nodes(providers):
 
 
 class WANPolicy:
-    def __init__(self):
+    def __init__(self, initial_probes=False):
         self.observed = {}
         self.last_probe = {}
         self.probe = None
         self.probe_until = 0
+        self.initial_probes = initial_probes
 
     def observe(self, speeds, now):
         self.observed = {node: sample for node, sample in self.observed.items()
@@ -58,6 +68,12 @@ class WANPolicy:
         self.last_probe = {key: at for key, at in self.last_probe.items() if key in nodes}
         if not healthy:
             return [fallback] * len(SLOTS)
+        fresh = any(name in self.observed and now - self.observed[name][0] < FRESH_INTERVAL for name in healthy)
+        if self.initial_probes and not fresh:
+            probes = sorted(healthy, key=lambda name: (self.last_probe.get(name, 0), healthy[name][2], name))[:len(SLOTS)]
+            for name in probes:
+                self.last_probe[name] = now
+            return [probes[i % len(probes)] for i in range(len(SLOTS))]
         tested = {name: self.observed[name][1] for name in healthy
                   if name in self.observed and now - self.observed[name][0] < FRESH_INTERVAL}
         if tested:
@@ -107,6 +123,28 @@ def slot_changes(current, planned, healthy, fallback):
     return changes
 
 
+def add_reanalysis_groups(config, providers):
+    """Use independent WAN allocations for GEE and the CDS result object store."""
+    if config.count('\nproxy-groups:\n') != 1 or config.count('\nrules:\n') != 1:
+        raise ValueError('expected the dedicated proxy groups and rules')
+    group_indent = re.search(r'\nproxy-groups:\n( *)- ', config)[1]
+    rule_indent = re.search(r'\nrules:\n( *)- ', config)[1]
+    groups, rules = [], []
+    for source, (group, slots) in REANALYSIS_GROUPS.items():
+        if group in config:
+            raise ValueError('reanalysis WANs are already configured')
+        groups.extend(['  - name: ' + group, '    type: load-balance', '    strategy: round-robin',
+                       '    proxies: ' + json.dumps(slots)])
+        for slot in slots:
+            groups.extend(['  - name: ' + slot, '    type: select', '    proxies: [' + OUTBOUND + ']',
+                           '    default-selected: ' + OUTBOUND, '    use: ' + json.dumps(providers),
+                           '    filter: ' + json.dumps(CRM.pattern)])
+        rules.extend(rule_indent + '- DOMAIN,' + host + ',' + group for host in REANALYSIS_HOSTS[source])
+    groups = [group_indent + line[2:] for line in groups]
+    return (config.replace('\nproxy-groups:\n', '\nproxy-groups:\n' + '\n'.join(groups) + '\n', 1)
+                  .replace('\nrules:\n', '\nrules:\n' + '\n'.join(rules) + '\n', 1))
+
+
 def build_config(original, wans):
     if not wans or any(n < 1 or n > 9 for n in wans):
         raise ValueError('at least one VWAN from 1 to 9 is required')
@@ -150,7 +188,8 @@ proxy-groups:
     for slot in SLOTS:
         groups += ['  - name: ' + slot, '    type: select', '    proxies: [' + fallback + ']',
                    '    default-selected: ' + fallback, '    use: ' + json.dumps(providers)]
-    return result.replace('\nproxy-groups:\n', '\nproxy-groups:\n' + '\n'.join(groups) + '\n', 1), providers
+    result = result.replace('\nproxy-groups:\n', '\nproxy-groups:\n' + '\n'.join(groups) + '\n', 1)
+    return add_reanalysis_groups(result, providers), providers
 
 
 def main():

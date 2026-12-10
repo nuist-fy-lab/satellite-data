@@ -1,5 +1,14 @@
 # Download egress transport: single SSH + GOST RTCP relay
 
+On iStoreOS, Earth Engine raster transfers and CDS result transfers have
+independent CRM allocations. Both use the satellite WAN scheduler with
+measured per-connection throughput, periodic probes and health checks.
+The configured VWAN providers supply CRM Reality and Hysteria2 candidates.
+Google OAuth uses the Earth Engine group without contributing speed samples.
+Enable `SATELLITE_CDS_CRM_EGRESS=1` on sites with the adaptive `east-hpc`
+proxy. CDS submission, status and result URL lookup retain the bound account's
+route. The signed result file uses the adaptive proxy.
+
 The current production data plane runs on `c2ln7` and has a direct route from
 the node alongside the iStoreOS routes. The nine WAN-specific
 SOCKS5 routes are exposed locally at `127.0.0.1:14881–14889`; the East-HPC

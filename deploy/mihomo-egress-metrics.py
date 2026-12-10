@@ -17,12 +17,14 @@ import threading
 import time
 from urllib.parse import quote
 
-from mihomo_wan_routing import DECISION_INTERVAL, GROUP, SLOTS, WANPolicy, slot_changes, wan_nodes
+from mihomo_wan_routing import (CRM, DECISION_INTERVAL, GROUP, REANALYSIS_GROUPS, REANALYSIS_HOSTS,
+                                SLOTS, WANPolicy, slot_changes, wan_nodes)
 
 
 PROTOCOLS = ('vless', 'hysteria2', 'other')
 MAX_RESPONSE = 2 << 20
 SAMPLE_INTERVAL = 2
+REANALYSIS_SOURCES = {host: source for source, hosts in REANALYSIS_HOSTS.items() for host in hosts}
 
 
 class UnixHTTPConnection(HTTPConnection):
@@ -58,18 +60,17 @@ def proxy_types(doc):
             for node in (provider.get('proxies') or [])}
 
 
-def reconcile(controller, policy, paths, now):
-    groups = read_controller(controller, '/proxies')['proxies']
-    group = groups[GROUP]
-    if group['type'] != 'LoadBalance' or group['all'] != list(SLOTS):
+def reconcile(controller, groups, group_name, slot_names, policy, paths, now):
+    group = groups[group_name]
+    if group['type'] != 'LoadBalance' or group['all'] != list(slot_names):
         raise ValueError('unexpected adaptive group configuration')
-    slots = [groups[slot] for slot in SLOTS]
+    slots = [groups[slot] for slot in slot_names]
     fallback = slots[0]['all'][0]
     if fallback in paths or any(g['type'] != 'Selector' or g['all'][0] != fallback for g in slots):
         raise ValueError('unexpected adaptive slot configuration')
     available = set.intersection(*(set(g['all']) for g in slots))
     candidates = {name: path for name, path in paths.items() if name in available}
-    current = dict(zip(SLOTS, (g['now'] for g in slots)))
+    current = dict(zip(slot_names, (g['now'] for g in slots)))
     healthy = {name for name, info in candidates.items() if info[2] is not None}
     planned = policy.choose(candidates, fallback, now)
     changes = slot_changes(current, planned, healthy, fallback)
@@ -88,7 +89,7 @@ def reconcile(controller, policy, paths, now):
         public = collections.Counter()
         for node, count in weights.items():
             public['/'.join(paths[node][:2]) if node in paths else 'original'] += count
-        print(json.dumps({'event': 'satellite_proxy_wan_weights', 'at': datetime.now(timezone.utc).isoformat(),
+        print(json.dumps({'event': 'satellite_proxy_wan_weights', 'at': datetime.now(timezone.utc).isoformat(), 'group': group_name,
                           'changed': len(changes), 'weights': dict(public)}), file=sys.stderr, flush=True)
     return weights
 
@@ -107,6 +108,8 @@ class Sampler:
         deltas = collections.Counter()
         advanced = collections.Counter()
         path_deltas = collections.Counter()
+        source_advanced = collections.Counter()
+        source_deltas = collections.Counter()
         interval = now - self.last_at if self.last_at is not None else 0
         valid_interval = 0 < interval <= 10
         for conn in connections:
@@ -129,8 +132,14 @@ class Sampler:
                 deltas[proto] += delta
                 if path and delta:
                     deltas[path] += delta
-                    advanced[name] += 1
-                    path_deltas[name] += delta
+                    host = (metadata.get('host') or '').lower()
+                    source = REANALYSIS_SOURCES.get(host)
+                    if source is None:
+                        advanced[name] += 1
+                        path_deltas[name] += delta
+                    elif host != 'oauth2.googleapis.com' and CRM.search(name):
+                        source_advanced[source, name] += 1
+                        source_deltas[source, name] += delta
         nodes = []
         paths = []
         identities = sorted({p[:2] for p in wan_paths.values()})
@@ -155,6 +164,9 @@ class Sampler:
         self.last_at, self.last_connections = now, peers
         self.paths = paths
         self.speeds = {name: path_deltas[name] / interval / n for name, n in advanced.items()}
+        self.reanalysis_speeds = {source: {} for source in REANALYSIS_GROUPS}
+        for (source, name), n in source_advanced.items():
+            self.reanalysis_speeds[source][name] = source_deltas[source, name] / interval / n
         return nodes
 
 
@@ -192,6 +204,7 @@ class SnapshotServer(UnixStreamServer):
 def publish(server, controller, inbound_port, adaptive):
     sampler = Sampler(inbound_port)
     policy = WANPolicy()
+    reanalysis_policies = {source: WANPolicy(initial_probes=True) for source in REANALYSIS_GROUPS}
     types, next_refresh = {}, 0
     paths, weights, next_decision = {}, {}, 0
     while True:
@@ -206,12 +219,22 @@ def publish(server, controller, inbound_port, adaptive):
             nodes = sampler.sample(connections, types, time.monotonic(), paths)
             if adaptive:
                 policy.observe(sampler.speeds, now)
+                for source, source_policy in reanalysis_policies.items():
+                    source_policy.observe(sampler.reanalysis_speeds[source], now)
                 if now >= next_decision:
                     next_decision = now + DECISION_INTERVAL
+                    groups = read_controller(controller, '/proxies')['proxies']
                     try:
-                        weights = reconcile(controller, policy, paths, now)
+                        weights = reconcile(controller, groups, GROUP, SLOTS, policy, paths, now)
                     except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError):
                         weights = {}
+                    crm_paths = {name: info for name, info in paths.items() if CRM.search(name)}
+                    for source, (group, slots) in REANALYSIS_GROUPS.items():
+                        if group in groups:
+                            try:
+                                reconcile(controller, groups, group, slots, reanalysis_policies[source], crm_paths, now)
+                            except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError) as error:
+                                print(f'{group}: {type(error).__name__}', file=sys.stderr, flush=True)
             active_weights = collections.Counter()
             healthy_paths = set()
             for name, info in paths.items():

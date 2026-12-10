@@ -31,6 +31,17 @@ class WANPolicyTest(unittest.TestCase):
                          {'s4': 'a', 's1': 'a', 's3': 'a'})
         self.assertEqual(len(routing.slot_changes(current, ['x'] * 4, {'a', 'b', 'lost', 'x'}, 'legacy')), 1)
 
+    def test_reanalysis_explores_and_follows_new_measurements(self):
+        nodes = {str(i): ('vwan' + str(i % 9 + 1), 'hysteria2', i) for i in range(18)}
+        policy = routing.WANPolicy(initial_probes=True)
+        first = policy.choose(nodes, 'original', 100)
+        self.assertEqual(len(set(first)), 6)
+        self.assertFalse(set(first) & set(policy.choose(nodes, 'original', 115)))
+        policy.observe({'0': 100, '1': 900}, 116)
+        self.assertEqual(policy.choose(nodes, 'original', 117).count('1'), 5)
+        policy.observe({'0': 2000, '1': 70}, 199)
+        self.assertEqual(policy.choose(nodes, 'original', 200).count('0'), 5)
+
     def test_build_follows_existing_rule_and_does_not_rewrite_fallback(self):
         base = '''mixed-port: 17890
 proxy-providers:
@@ -52,3 +63,6 @@ rules:
         self.assertIn('  - MATCH,sat-wan-outbound', cfg)
         self.assertIn('    proxies: ["sat-wan-adaptive", "east-hpc"]', cfg)
         self.assertEqual(cfg.count('default-selected: east-hpc'), 6)
+        self.assertIn('DOMAIN,earthengine.googleapis.com,sat-gee-crm-adaptive', cfg)
+        self.assertIn('DOMAIN,object-store.os-api.cci1.ecmwf.int,sat-cds-crm-adaptive', cfg)
+        self.assertEqual(cfg.count('filter: "CRM-(HY2|Reality)$"'), 12)

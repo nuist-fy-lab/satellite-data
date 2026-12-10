@@ -483,6 +483,12 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			poll.Reset(150 * time.Millisecond)
 			continue
 		}
+		if task.State == "archive_checking" {
+			r.reconcileArchive(ctx, provider, task)
+			flow.finish(false, false, provider.TransferConcurrency)
+			poll.Reset(25 * time.Millisecond)
+			continue
+		}
 		route, err := r.access.Resolve(ctx, provider.SourceID, provider.AuthRef, provider.RequestTimeout)
 		if err != nil {
 			flow.finish(false, false, provider.TransferConcurrency)

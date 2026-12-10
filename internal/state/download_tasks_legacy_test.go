@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,7 +89,7 @@ func testDownloadTasksLegacyProjection(t *testing.T, s *Store) {
 	count := 0
 	var previous DownloadTaskListItem
 	for page := 1; page <= 2; page++ {
-		items, total, err := s.DownloadTasksPage(ctx, page, "legacy-test-alice", false)
+		items, total, err := s.DownloadTasksPage(ctx, page, "legacy-test-alice", false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,21 +114,21 @@ func testDownloadTasksLegacyProjection(t *testing.T, s *Store) {
 	if count != 33 || !seen[fmt.Sprintf("group:%d", group.ID)] || !seen[fmt.Sprintf("legacy:%d", legacy.ID)] || !seen[fmt.Sprintf("legacy:%d", completedID)] || seen[fmt.Sprintf("legacy:%d", group.Downloads[0].ID)] {
 		t.Fatalf("identities: %v", seen)
 	}
-	items, total, err := s.DownloadTasksPage(ctx, 1, "legacy-test-bob", false)
+	items, total, err := s.DownloadTasksPage(ctx, 1, "legacy-test-bob", false, false)
 	if err != nil || total != 1 || len(items) != 1 || items[0].Kind != "legacy" {
 		t.Fatalf("bob: %+v %d %v", items, total, err)
 	}
-	items, total, err = s.DownloadTasksPage(ctx, 1, "", false)
+	items, total, err = s.DownloadTasksPage(ctx, 1, "", false, false)
 	if err != nil || total != 0 || len(items) != 0 {
 		t.Fatalf("empty owner: %+v %d %v", items, total, err)
 	}
-	items, total, err = s.DownloadTasksPage(ctx, 1, "", true)
+	items, total, err = s.DownloadTasksPage(ctx, 1, "", true, false)
 	if err != nil || total < 35 || len(items) != 30 {
 		t.Fatalf("admin: %d %d %v", len(items), total, err)
 	}
 	all := []DownloadTaskListItem{}
 	for page := 1; page <= (total+29)/30; page++ {
-		p, _, err := s.DownloadTasksPage(ctx, page, "", true)
+		p, _, err := s.DownloadTasksPage(ctx, page, "", true, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,6 +154,27 @@ func testDownloadTasksLegacyProjection(t *testing.T, s *Store) {
 		t.Fatalf("admin unowned legacy count=%d", unownedCount)
 	}
 
+	end := start.AddDate(0, 0, 1)
+	era5 := GroupProduct{Source: "era5", Provider: "era5", Collection: "era5:reanalysis-era5-single-levels",
+		Inputs: map[string]json.RawMessage{"variable": json.RawMessage(`["2m_temperature"]`)}}
+	if _, _, err := s.EnqueueDownloadGroup(ctx, "legacy-test-alice", start, end, []GroupProduct{era5}); err != nil {
+		t.Fatal(err)
+	}
+	mixed, _, err := s.EnqueueDownloadGroup(ctx, "legacy-test-alice", start, end, []GroupProduct{
+		era5, {Source: "modis", Provider: "modis", Collection: key},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnqueueERA5OrderOwned(ctx, "legacy-test-alice", era5.Collection, start, end, era5.Inputs); err != nil {
+		t.Fatal(err)
+	}
+	satellite, total, err := s.DownloadTasksPage(ctx, 1, "legacy-test-alice", false, true)
+	if err != nil || total != 34 || len(satellite) != DownloadTaskPageSize ||
+		satellite[0].ID != mixed.ID || len(satellite[0].Downloads) != 1 || satellite[0].Downloads[0].SourceID != "modis" {
+		t.Fatalf("satellite page total=%d, err=%v", total, err)
+	}
+
 	// Straddle the page boundary with variable-width RFC3339 fractional seconds.
 	const timeOwner = "legacy-test-time-order"
 	stamps := []string{"2025-01-01T00:00:00Z", "2025-01-01T00:00:00.05Z", "2025-01-01T00:00:00.5Z", "2025-01-01T00:00:00.005Z"}
@@ -168,7 +190,7 @@ func testDownloadTasksLegacyProjection(t *testing.T, s *Store) {
 	var prior time.Time
 	ordered := map[string]bool{}
 	for page := 1; page <= 2; page++ {
-		items, total, err := s.DownloadTasksPage(ctx, page, timeOwner, false)
+		items, total, err := s.DownloadTasksPage(ctx, page, timeOwner, false, false)
 		if err != nil || total != 32 || (page == 1 && len(items) != 30) || (page == 2 && len(items) != 2) {
 			t.Fatalf("time page=%d count=%d total=%d err=%v", page, len(items), total, err)
 		}

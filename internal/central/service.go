@@ -31,6 +31,7 @@ type Service struct {
 	DailyArchive  *era5daily.Runtime
 	clientFactory func(*url.URL) *http.Client
 	egress        *egress.Pool
+	cdsEgress     *egress.Pool
 	proxyEgress   *http.Client
 	mu            sync.Mutex
 	authorizers   map[string]Authorizer
@@ -42,14 +43,60 @@ type Service struct {
 }
 
 func (s *Service) DownloadEgressStatus() []egress.Status {
-	return s.egress.Snapshot()
+	status := s.egress.Snapshot()
+	if s.cdsEgress == nil {
+		return status
+	}
+	cds := s.cdsEgress.Snapshot()[0]
+	for i := range status {
+		item := &status[i]
+		if item.ID != cds.ID {
+			continue
+		}
+		item.ActiveBySrc[copernicus.ERA5] = cds.ActiveBySrc[copernicus.ERA5]
+		item.ActiveTransfers += cds.ActiveTransfers
+		item.RatesBySource[copernicus.ERA5] = cds.RatesBySource[copernicus.ERA5]
+		item.DownloadMbps = sumEgressRates(item.DownloadMbps, cds.DownloadMbps)
+		item.SmoothedMbps = sumEgressRates(item.SmoothedMbps, cds.SmoothedMbps)
+		if cds.Blocked {
+			item.BlockedBySource[copernicus.ERA5] = true
+		}
+	}
+	return status
+}
+
+func sumEgressRates(a, b *float64) *float64 {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	value := *a + *b
+	return &value
 }
 
 // ConfigureDownloadEgress selects the optional, download-only SSH SOCKS5
-// pool. Provider discovery and CDS job control retain their saved account
-// routes; each fetch acquires its own pinned egress until streaming finishes.
+// pool. The site can send CDS results to the adaptive CRM group in east-hpc.
+// Provider discovery and CDS job control use their saved account routes.
 func (s *Service) ConfigureDownloadEgress(cfg *egress.Config) {
 	s.egress = egress.NewPool(cfg)
+	s.cdsEgress = nil
+	if cfg != nil && os.Getenv("SATELLITE_CDS_CRM_EGRESS") == "1" {
+		for _, candidate := range cfg.Routes {
+			if candidate.ID == "east-hpc" && !candidate.Backup {
+				s.cdsEgress = egress.NewPool(&egress.Config{Routes: []egress.Route{candidate}, PerIPLimits: cfg.PerIPLimits})
+				break
+			}
+		}
+	}
+}
+
+func (s *Service) fetchEgress(source string) *egress.Pool {
+	if source == copernicus.ERA5 && s.cdsEgress != nil {
+		return s.cdsEgress
+	}
+	return s.egress
 }
 
 // Each concurrent LAADS fetch leases one HTTP/2 transport for its entire
@@ -399,7 +446,11 @@ func (s *Service) Result(ctx context.Context, source, id string) (model.Asset, e
 	if err != nil {
 		return model.Asset{}, err
 	}
-	route, err := s.resolve(ctx, source, &binding)
+	return s.boundResult(ctx, source, id, &binding)
+}
+
+func (s *Service) boundResult(ctx context.Context, source, id string, binding *Binding) (model.Asset, error) {
+	route, err := s.resolve(ctx, source, binding)
 	if err != nil {
 		return model.Asset{}, err
 	}

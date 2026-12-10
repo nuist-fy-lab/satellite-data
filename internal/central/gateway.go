@@ -148,11 +148,26 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		}
 		binding = &original
 	}
+	if jobID != "" {
+		resultCtx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		asset, err := s.boundResult(resultCtx, request.SourceID, jobID, binding)
+		cancel()
+		if err != nil {
+			http.Error(w, "Copernicus result is unavailable", http.StatusBadGateway)
+			return
+		}
+		u, err = url.Parse(asset.URL)
+		if err != nil || !copernicus.IsObjectStoreURL(u) {
+			http.Error(w, "Copernicus result host is not allowed", http.StatusBadGateway)
+			return
+		}
+	}
 	var transferEgressID string
 	var backupEgress bool
 	var override *url.URL
-	if s.egress != nil {
-		selected, release, acquireErr := s.egress.Acquire(r.Context(), request.SourceID)
+	pool := s.fetchEgress(request.SourceID)
+	if pool != nil {
+		selected, release, acquireErr := pool.Acquire(r.Context(), request.SourceID)
 		if acquireErr != nil {
 			http.Error(w, "no available satellite download egress", http.StatusServiceUnavailable)
 			return
@@ -190,20 +205,6 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		route.client.Jar = earthdataSessionCookies{Jar: jar, assetHost: assetHost}
 	}
 	s.Store.markUsed(r.Context(), route)
-	if jobID != "" {
-		route.client.Timeout = 60 * time.Second
-		asset, err := route.provider.Result(r.Context(), jobID)
-		route.client.Timeout = 0
-		if err != nil {
-			http.Error(w, "Copernicus result is unavailable", http.StatusBadGateway)
-			return
-		}
-		u, err = url.Parse(asset.URL)
-		if err != nil || !copernicus.IsObjectStoreURL(u) {
-			http.Error(w, "Copernicus result host is not allowed", http.StatusBadGateway)
-			return
-		}
-	}
 	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
 	if err != nil {
 		http.Error(w, "invalid asset request", http.StatusBadRequest)
@@ -266,9 +267,9 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	}
 	response, err := route.client.Do(upstream)
 	if err != nil {
-		if s.egress != nil {
+		if pool != nil {
 			if r.Context().Err() == nil {
-				s.egress.MarkNetworkFailure(request.SourceID, transferEgressID)
+				pool.MarkNetworkFailure(request.SourceID, transferEgressID)
 			}
 		} else {
 			s.Store.markProxyFailure(r.Context(), route)
@@ -280,7 +281,7 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	if backupEgress {
 		switch response.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			s.egress.MarkSourceFailure(request.SourceID, transferEgressID, response.StatusCode)
+			pool.MarkSourceFailure(request.SourceID, transferEgressID, response.StatusCode)
 			http.Error(w, "backup download egress rejected by upstream", http.StatusBadGateway)
 			return
 		}
@@ -307,7 +308,7 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(response.StatusCode)
 	var recordBytes func(int)
 	if transferEgressID != "" && response.StatusCode/100 == 2 {
-		recordBytes = func(n int) { s.egress.RecordSourceBytes(request.SourceID, transferEgressID, n) }
+		recordBytes = func(n int) { pool.RecordSourceBytes(request.SourceID, transferEgressID, n) }
 	}
 	_, copyErr := io.CopyBuffer(diagnostics.writer(w, recordBytes), response.Body, make([]byte, 128<<10))
 	if copyErr != nil {
@@ -388,6 +389,7 @@ func RunGateway(ctx context.Context, filename string, service *Service) error {
 	monitorCtx, cancelMonitor := context.WithCancel(ctx)
 	defer cancelMonitor()
 	go service.egress.MonitorTraffic(monitorCtx)
+	go service.cdsEgress.MonitorTraffic(monitorCtx)
 	server := &http.Server{Handler: service.Gateway(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
 	go func() {
 		<-ctx.Done()

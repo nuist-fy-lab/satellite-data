@@ -370,6 +370,13 @@ type ArchiveReuseCandidate struct {
 	Size   int64
 }
 
+func (s *Store) MatchOfficialArchiveAsset(ctx context.Context, collection, item, filename, assetURL string, size int64) (bool, error) {
+	var matched bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM official_assets
+		WHERE product_key=? AND granule_id=? AND filename=? AND url=? AND size=?)`, collection, item, filename, assetURL, size).Scan(&matched)
+	return matched, err
+}
+
 // FindVerifiedArchiveAsset never searches by filename alone. Only the exact
 // provider/collection/granule/asset identity, plus unchanged local scan
 // metadata, is eligible for adoption. The downloader must still hash the

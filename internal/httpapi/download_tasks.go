@@ -78,7 +78,7 @@ type downloadTaskSnapshot struct {
 	cursor     string
 }
 
-func (s *Server) buildDownloadTaskSnapshot(ctx context.Context, user authstore.User, useCursor bool, rawCursor string, page, limit int) (downloadTaskSnapshot, int, error) {
+func (s *Server) buildDownloadTaskSnapshot(ctx context.Context, user authstore.User, useCursor bool, rawCursor string, page, limit int, satelliteOnly bool) (downloadTaskSnapshot, int, error) {
 	var (
 		tasks      []state.DownloadTaskListItem
 		total      int
@@ -96,14 +96,14 @@ func (s *Server) buildDownloadTaskSnapshot(ctx context.Context, user authstore.U
 			}
 			cursorPtr = &parsed
 		}
-		tasks, total, hasMore, nextCursor, err = s.store.DownloadTasksCursorPage(ctx, cursorPtr, pageSize, user.ID, user.Role == "admin")
+		tasks, total, hasMore, nextCursor, err = s.store.DownloadTasksCursorPage(ctx, cursorPtr, pageSize, user.ID, user.Role == "admin", satelliteOnly)
 		if err != nil {
 			return downloadTaskSnapshot{}, http.StatusInternalServerError, err
 		}
 		page = 1
 	} else {
 		pageSize = state.DownloadTaskPageSize
-		tasks, total, err = s.store.DownloadTasksPage(ctx, page, user.ID, user.Role == "admin")
+		tasks, total, err = s.store.DownloadTasksPage(ctx, page, user.ID, user.Role == "admin", satelliteOnly)
 		if err != nil {
 			return downloadTaskSnapshot{}, http.StatusInternalServerError, err
 		}
@@ -186,7 +186,8 @@ func (s *Server) downloadTasks(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	snap, code, err := s.buildDownloadTaskSnapshot(r.Context(), user, useCursor, rawCursor, page, limit)
+	satelliteOnly := r.URL.Query().Get("scope") == "satellite"
+	snap, code, err := s.buildDownloadTaskSnapshot(r.Context(), user, useCursor, rawCursor, page, limit, satelliteOnly)
 	if err != nil {
 		writeError(w, code, err)
 		return
@@ -235,7 +236,8 @@ func (s *Server) downloadTasksStream(w http.ResponseWriter, r *http.Request) {
 		since = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	}
 
-	snap, code, err := s.buildDownloadTaskSnapshot(r.Context(), user, useCursor, "", page, limit)
+	satelliteOnly := r.URL.Query().Get("scope") == "satellite"
+	snap, code, err := s.buildDownloadTaskSnapshot(r.Context(), user, useCursor, "", page, limit, satelliteOnly)
 	if err != nil {
 		writeError(w, code, err)
 		return
@@ -285,7 +287,7 @@ func (s *Server) downloadTasksStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-updates.C:
-			next, _, err := s.buildDownloadTaskSnapshot(r.Context(), user, useCursor, "", page, limit)
+			next, _, err := s.buildDownloadTaskSnapshot(r.Context(), user, useCursor, "", page, limit, satelliteOnly)
 			if err != nil || next.cursor == prevCursor {
 				continue
 			}

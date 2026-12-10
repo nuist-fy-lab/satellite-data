@@ -215,6 +215,10 @@ func (s *Store) EnqueueDownloadGroup(ctx context.Context, owner string, start, e
 }
 
 func (s *Store) DownloadGroupOwned(ctx context.Context, id int64, owner string) (DownloadGroup, error) {
+	return s.downloadGroupOwned(ctx, id, owner, false)
+}
+
+func (s *Store) downloadGroupOwned(ctx context.Context, id int64, owner string, satelliteOnly bool) (DownloadGroup, error) {
 	var group DownloadGroup
 	var stamp string
 	err := s.db.QueryRowContext(ctx, `SELECT id,created_at FROM download_groups WHERE id=? AND owner_user_id=?`, id, owner).Scan(&group.ID, &stamp)
@@ -222,9 +226,11 @@ func (s *Store) DownloadGroupOwned(ctx context.Context, id int64, owner string) 
 		return group, err
 	}
 	group.CreatedAt = parseDownloadTime(stamp)
-	rows, err := s.db.QueryContext(ctx, downloadRequestSelect+`
-	 WHERE id IN (SELECT request_id FROM download_group_members WHERE group_id=?)
-	 ORDER BY id`, id)
+	where := " WHERE id IN (SELECT request_id FROM download_group_members WHERE group_id=?)"
+	if satelliteOnly {
+		where += " AND source_id NOT IN " + reanalysisSourcesSQL
+	}
+	rows, err := s.db.QueryContext(ctx, downloadRequestSelect+where+" ORDER BY id", id)
 	if err != nil {
 		return group, err
 	}

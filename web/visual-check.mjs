@@ -123,8 +123,11 @@ window.styleFixture = async function(view, mode, wide) {
       renderERA5Activity({
         gee:[{order_id:100,variable:'BLH',day:'2024-01-01',stage:'downloading',hours:24,received:12,active:4,bytes:21600000,started_at:new Date(Date.now()-10000).toISOString()}],
         cds:{enabled:true,active_transfers:2,bytes_per_second:1048576,states:{queued:1,verifying:1}},
+        ads:{enabled:true,active_transfers:0,bytes_per_second:0,states:{}},page:1,pages:2,
         orders:[{id:100,stage:'discovering',variables:['boundary_layer_height'],cursor:'2024-01-01T00:00:00Z',daily:true},
-          {id:101,stage:'upstream_queued',variables:['temperature'],cursor:'2024-01-01T00:00:00Z',daily:true}],
+          {id:101,stage:'upstream_queued',variables:['temperature'],cursor:'2024-01-01T00:00:00Z',daily:true},
+          {id:102,collection:'cams:cams-global-reanalysis-eac4',stage:'upstream_queued',variables:['ozone'],
+            start:'2024-01-01T00:00:00Z',end:'2024-01-02T00:00:00Z'}],
       });
     }
   }
@@ -718,6 +721,9 @@ try {
         if (mode==='monitor') {
           const monitor=await driver.executeScript('return [...document.querySelectorAll("#era5-monitor-panel li span, #era5-monitor-panel p")].filter(n=>n.getClientRects().length).map(n=>({text:n.textContent,size:parseFloat(getComputedStyle(n).fontSize)}))');
           assert.ok(monitor.some(node=>node.text.includes('CDS 排队')) && monitor.some(node=>node.text.includes('GEE 取数中')));
+          assert.ok(monitor.some(node=>node.text.includes('ADS 排队')));
+          const pages = await driver.executeScript('return {visible:!document.querySelector("#reanalysis-pages").hidden,prev:document.querySelector("#reanalysis-page-prev").disabled,next:document.querySelector("#reanalysis-page-next").disabled}');
+          assert.deepEqual(pages, {visible:true,prev:true,next:false});
           assert.ok(monitor.every(node=>node.size===13),'ERA5 queue typography differs from the portal');
           assert.equal(await driver.executeScript('const n=document.querySelector("#era5-gee-title");return n.scrollWidth<=n.clientWidth'),true);
           const detail = await driver.executeAsyncScript(`

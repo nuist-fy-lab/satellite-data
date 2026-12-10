@@ -131,26 +131,37 @@ type downloadTaskRef struct {
 	stamp string
 }
 
-func downloadTasksUnionSQL(owner string, admin bool) (string, []any) {
-	groupWhere, legacyWhere := "", ""
+func downloadTasksUnionSQL(owner string, admin, satelliteOnly bool) (string, []any) {
+	var groupConditions []string
+	legacyWhere := ""
 	var args []any
 	if !admin {
-		groupWhere = " WHERE owner_user_id=? AND owner_user_id<>''"
+		groupConditions = append(groupConditions, "g.owner_user_id=? AND g.owner_user_id<>''")
 		legacyWhere = " AND r.owner_user_id=? AND r.owner_user_id<>''"
 		args = append(args, owner, owner)
 	}
-	union := `SELECT 'group' AS kind,id,owner_user_id,created_at AS stamp FROM download_groups` + groupWhere + `
+	if satelliteOnly {
+		groupConditions = append(groupConditions, `EXISTS (
+			SELECT 1 FROM download_group_members m JOIN download_requests r ON r.id=m.request_id
+			WHERE m.group_id=g.id AND r.source_id NOT IN `+reanalysisSourcesSQL+`)`)
+		legacyWhere += " AND r.source_id NOT IN " + reanalysisSourcesSQL
+	}
+	groupWhere := ""
+	if len(groupConditions) != 0 {
+		groupWhere = " WHERE " + strings.Join(groupConditions, " AND ")
+	}
+	union := `SELECT 'group' AS kind,g.id,g.owner_user_id,g.created_at AS stamp FROM download_groups g` + groupWhere + `
 	 UNION ALL SELECT 'legacy' AS kind,r.id,r.owner_user_id,r.requested_at AS stamp FROM download_requests r
 	 WHERE NOT EXISTS (SELECT 1 FROM download_group_members m WHERE m.request_id=r.id)` + legacyWhere
 	return union, args
 }
 
-func (s *Store) hydrateDownloadTaskItems(ctx context.Context, refs []downloadTaskRef) ([]DownloadTaskListItem, error) {
+func (s *Store) hydrateDownloadTaskItems(ctx context.Context, refs []downloadTaskRef, satelliteOnly bool) ([]DownloadTaskListItem, error) {
 	items := make([]DownloadTaskListItem, 0, len(refs))
 	for _, ref := range refs {
 		item := DownloadTaskListItem{Kind: ref.kind, Key: fmt.Sprintf("%s:%d", ref.kind, ref.id), Stamp: ref.stamp}
 		if ref.kind == "group" {
-			task, err := s.DownloadGroupOwned(ctx, ref.id, ref.owner)
+			task, err := s.downloadGroupOwned(ctx, ref.id, ref.owner, satelliteOnly)
 			if err != nil {
 				return nil, err
 			}
@@ -178,11 +189,11 @@ func (s *Store) hydrateDownloadTaskItems(ctx context.Context, refs []downloadTas
 }
 
 // DownloadTasksPage projects ungrouped requests without changing ownership or history.
-func (s *Store) DownloadTasksPage(ctx context.Context, page int, owner string, admin bool) ([]DownloadTaskListItem, int, error) {
+func (s *Store) DownloadTasksPage(ctx context.Context, page int, owner string, admin, satelliteOnly bool) ([]DownloadTaskListItem, int, error) {
 	if page < 1 || page > 1000000 {
 		return nil, 0, errors.New("invalid task page")
 	}
-	union, args := downloadTasksUnionSQL(owner, admin)
+	union, args := downloadTasksUnionSQL(owner, admin, satelliteOnly)
 	var total int
 	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM ("+union+") task_items", args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -206,7 +217,7 @@ func (s *Store) DownloadTasksPage(ctx context.Context, page int, owner string, a
 	if err != nil {
 		return nil, 0, err
 	}
-	items, err := s.hydrateDownloadTaskItems(ctx, refs)
+	items, err := s.hydrateDownloadTaskItems(ctx, refs, satelliteOnly)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -214,14 +225,14 @@ func (s *Store) DownloadTasksPage(ctx context.Context, page int, owner string, a
 }
 
 // DownloadTasksCursorPage returns a keyset-paginated slice of download tasks.
-func (s *Store) DownloadTasksCursorPage(ctx context.Context, cursor *DownloadTaskCursor, limit int, owner string, admin bool) ([]DownloadTaskListItem, int, bool, string, error) {
+func (s *Store) DownloadTasksCursorPage(ctx context.Context, cursor *DownloadTaskCursor, limit int, owner string, admin, satelliteOnly bool) ([]DownloadTaskListItem, int, bool, string, error) {
 	if limit <= 0 {
 		limit = DownloadTaskPageSize
 	}
 	if limit > 200 {
 		limit = 200
 	}
-	union, args := downloadTasksUnionSQL(owner, admin)
+	union, args := downloadTasksUnionSQL(owner, admin, satelliteOnly)
 	var total int
 	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM ("+union+") task_items", args...).Scan(&total); err != nil {
 		return nil, 0, false, "", err
@@ -258,7 +269,7 @@ func (s *Store) DownloadTasksCursorPage(ctx context.Context, cursor *DownloadTas
 		hasMore = true
 		refs = refs[:limit]
 	}
-	items, err := s.hydrateDownloadTaskItems(ctx, refs)
+	items, err := s.hydrateDownloadTaskItems(ctx, refs, satelliteOnly)
 	if err != nil {
 		return nil, 0, false, "", err
 	}

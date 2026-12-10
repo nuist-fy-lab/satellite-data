@@ -22,6 +22,8 @@ type Event struct {
 	ArchivePath  string `json:"archive_path"`
 	Size         int64  `json:"size"`
 	SHA256       string `json:"sha256"`
+	AssetID      string `json:"asset_id,omitempty"`
+	ReferenceURL string `json:"reference_url,omitempty"`
 }
 
 func Run(ctx context.Context, socket string, record func(context.Context, Event) error) error {

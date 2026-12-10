@@ -73,7 +73,7 @@ func cliRouteAllowed(method, path string) bool {
 	if method != http.MethodGet {
 		return false
 	}
-	if path == "/api/v1/era5/daily" || path == "/api/v1/era5/activity" {
+	if path == "/api/v1/era5/daily" || path == "/api/v1/era5/activity" || path == "/api/v1/reanalysis/activity" {
 		return true
 	}
 	switch path {

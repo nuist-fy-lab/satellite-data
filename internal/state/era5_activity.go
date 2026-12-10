@@ -3,7 +3,12 @@ package state
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
+
+const reanalysisSourcesSQL = "('" + copernicus.ERA5 + "','" + copernicus.CAMS + "')"
+const reanalysisOrderPageSize = 30
 
 type ERA5OrderActivity struct {
 	ID         int64    `json:"id"`
@@ -20,6 +25,29 @@ type ERA5OrderActivity struct {
 }
 
 func (s *Store) RecentERA5Orders(ctx context.Context, owner string) ([]ERA5OrderActivity, error) {
+	items, _, err := s.reanalysisOrderPage(ctx, owner, 1, false)
+	return items, err
+}
+
+func (s *Store) ReanalysisOrderPage(ctx context.Context, owner string, page int) ([]ERA5OrderActivity, int, error) {
+	return s.reanalysisOrderPage(ctx, owner, page, true)
+}
+
+func (s *Store) reanalysisOrderPage(ctx context.Context, owner string, page int, allSources bool) ([]ERA5OrderActivity, int, error) {
+	sourceFilter := "r.source_id='" + copernicus.ERA5 + "'"
+	if allSources {
+		sourceFilter = "r.source_id IN " + reanalysisSourcesSQL
+	}
+	where := " WHERE " + sourceFilter + " AND (?='' OR r.owner_user_id=?)"
+	var pages int
+	if allSources {
+		var total int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM download_requests r
+			JOIN era5_order_inputs i ON i.request_id=r.id`+where, owner, owner).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+		pages = (total + reanalysisOrderPageSize - 1) / reanalysisOrderPageSize
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.collection_id,
 		CASE WHEN r.state IN ('done','failed','cancelled','canceled','retry_wait','transferring','waiting_auth')
 		 THEN r.state WHEN p.stage='awaiting_cds' THEN 'pending' ELSE COALESCE(p.stage,r.state) END,
@@ -27,12 +55,11 @@ func (s *Store) RecentERA5Orders(ctx context.Context, owner string) ([]ERA5Order
 		COALESCE(p.inputs_json,i.inputs_json),r.files_done,d.request_id IS NOT NULL
 		FROM download_requests r JOIN era5_order_inputs i ON i.request_id=r.id
 		LEFT JOIN era5_order_parts p ON p.request_id=r.id AND p.start_ts=r.cursor_ts
-		LEFT JOIN era5_daily_requests d ON d.request_id=r.id
-		WHERE r.source_id='era5' AND (?='' OR r.owner_user_id=?)
+		LEFT JOIN era5_daily_requests d ON d.request_id=r.id`+where+`
 		ORDER BY CASE WHEN r.state IN ('done','failed','cancelled','canceled') THEN 1 ELSE 0 END,
-		 r.id DESC LIMIT 30`, owner, owner)
+		 r.id DESC LIMIT ? OFFSET ?`, owner, owner, reanalysisOrderPageSize, (page-1)*reanalysisOrderPageSize)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	items := make([]ERA5OrderActivity, 0)
@@ -41,16 +68,16 @@ func (s *Store) RecentERA5Orders(ctx context.Context, owner string) ([]ERA5Order
 		var inputs string
 		if err := rows.Scan(&item.ID, &item.Collection, &item.Stage, &item.Start, &item.End, &item.Cursor,
 			&item.PartStart, &item.PartEnd, &inputs, &item.FilesDone, &item.Daily); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		var selection struct {
 			Variable []string `json:"variable"`
 		}
 		if err := json.Unmarshal([]byte(inputs), &selection); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		item.Variables = selection.Variable
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, pages, rows.Err()
 }

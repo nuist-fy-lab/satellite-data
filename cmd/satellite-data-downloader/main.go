@@ -62,6 +62,10 @@ func main() {
 		slog.Error("recover downloader queue", "error", err)
 		os.Exit(1)
 	}
+	if err := state.QueueHeldEarthCAREChecks(context.Background()); err != nil {
+		slog.Error("queue held EarthCARE archive checks", "error", err)
+		os.Exit(1)
+	}
 	accessManager, err := access.NewManager(cfg.CentralSocket)
 	if err != nil {
 		slog.Error("initialize access manager", "error", err)

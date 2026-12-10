@@ -17,33 +17,66 @@ import (
 )
 
 func (s *Server) era5Activity(w http.ResponseWriter, r *http.Request) {
+	s.serveReanalysisActivity(w, r, false)
+}
+
+func (s *Server) reanalysisActivity(w http.ResponseWriter, r *http.Request) {
+	s.serveReanalysisActivity(w, r, true)
+}
+
+func (s *Server) serveReanalysisActivity(w http.ResponseWriter, r *http.Request, allSources bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	user, ok := s.orderUser(w, r)
 	if !ok {
 		return
 	}
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 队列"))
+		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取再分析任务"))
 		return
 	}
 	owner := user.ID
 	if user.Role == "admin" {
 		owner = ""
 	}
-	items, err := s.store.RecentERA5Orders(r.Context(), owner)
+	var items []state.ERA5OrderActivity
+	var err error
+	var pages int
+	page := 1
+	if allSources {
+		if raw := r.URL.Query().Get("page"); raw != "" {
+			page, err = strconv.Atoi(raw)
+			if err != nil || page < 1 || page > 1000000 {
+				writeError(w, http.StatusBadRequest, errors.New("无效的任务页码"))
+				return
+			}
+		}
+		items, pages, err = s.store.ReanalysisOrderPage(r.Context(), owner, page)
+	} else {
+		items, err = s.store.RecentERA5Orders(r.Context(), owner)
+	}
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 队列"))
+		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取再分析任务"))
 		return
 	}
 	gee := make([]era5daily.GEEActivity, 0)
 	if s.central != nil && s.central.DailyArchive != nil {
 		for _, batch := range s.central.DailyArchive.GEEActivity() {
-			if slices.ContainsFunc(items, func(order state.ERA5OrderActivity) bool { return order.ID == batch.OrderID }) {
+			visible := slices.ContainsFunc(items, func(order state.ERA5OrderActivity) bool { return order.ID == batch.OrderID })
+			if allSources && !visible {
+				if owner == "" {
+					visible = true
+				} else {
+					_, err := s.store.DownloadRequestOwned(r.Context(), batch.OrderID, owner)
+					visible = err == nil
+				}
+			}
+			if visible {
 				gee = append(gee, batch)
 			}
 		}
 	}
 	var cds *downloader.ProviderStatus
+	var ads *downloader.ProviderStatus
 	if s.downloader != nil {
 		statuses, err := s.downloader.Providers(r.Context())
 		if err == nil {
@@ -52,9 +85,21 @@ func (s *Server) era5Activity(w http.ResponseWriter, r *http.Request) {
 				statuses[index].AuthRef = ""
 				cds = &statuses[index]
 			}
+			if allSources {
+				index = slices.IndexFunc(statuses, func(status downloader.ProviderStatus) bool { return status.SourceID == copernicus.CAMS })
+				if index >= 0 {
+					statuses[index].AuthRef = ""
+					ads = &statuses[index]
+				}
+			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"orders": items, "gee": gee, "cds": cds})
+	payload := map[string]any{"orders": items, "gee": gee, "cds": cds}
+	if allSources {
+		payload["page"], payload["pages"] = page, pages
+		payload["ads"] = ads
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) era5DailyInventory(w http.ResponseWriter, r *http.Request) {

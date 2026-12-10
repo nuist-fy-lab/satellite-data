@@ -113,6 +113,9 @@ func (i *Indexer) RecordArchiveEvent(ctx context.Context, event archiveevent.Eve
 	if !info.Mode().IsRegular() {
 		return errors.New("archive event file is not regular")
 	}
+	if event.ReferenceURL != "" && info.Size() != event.Size {
+		return errors.New("archive event file differs from the official asset size")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -129,17 +132,37 @@ func (i *Indexer) RecordArchiveEvent(ctx context.Context, event archiveevent.Eve
 	if hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(event.SHA256) {
 		return errors.New("archive event SHA-256 mismatch")
 	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, current) || info.Size() != current.Size() || info.ModTime() != current.ModTime() {
+		return errors.New("archive file changed during event verification")
+	}
 	if err := i.store.RecordVerifiedArchiveFile(ctx, path, info.Size(), info.ModTime().UnixNano(), event.SHA256,
 		event.SourceID, event.CollectionID, event.GranuleID, assetID); err != nil {
 		return err
 	}
-	i.TriggerLocalScan()
+	// A reconciliation batch may validate thousands of files already present
+	// in the inventory. The periodic scan publishes those proofs together.
+	if event.ReferenceURL == "" {
+		i.TriggerLocalScan()
+	}
 	return nil
 }
 
 func (i *Indexer) verifyOfficialCorrespondence(ctx context.Context, event archiveevent.Event) (string, error) {
 	switch event.SourceID {
 	case "earthcare":
+		if event.ReferenceURL != "" {
+			matched, err := i.store.MatchOfficialArchiveAsset(ctx, event.CollectionID, event.GranuleID, event.Filename, event.ReferenceURL, event.Size)
+			if err != nil {
+				return "", err
+			}
+			if matched && event.AssetID != "" {
+				return event.AssetID, nil
+			}
+		}
 		if i.registry == nil {
 			return "", errors.New("EarthCARE catalogue is unavailable")
 		}
@@ -166,7 +189,8 @@ func (i *Indexer) verifyOfficialCorrespondence(ctx context.Context, event archiv
 				continue
 			}
 			for _, asset := range granule.Assets {
-				if asset.Name == event.Filename {
+				if asset.Name == event.Filename && (event.ReferenceURL == "" ||
+					(asset.URL == event.ReferenceURL && asset.ID == event.AssetID && asset.Size == event.Size)) {
 					return asset.ID, nil
 				}
 			}

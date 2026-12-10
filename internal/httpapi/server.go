@@ -88,6 +88,7 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 	mux.HandleFunc("GET /api/v1/era5/daily", s.era5DailyInventory)
 	mux.HandleFunc("GET /api/v1/era5/activity", s.era5Activity)
 	mux.HandleFunc("GET /api/v1/reanalysis/schema", s.reanalysisSchema)
+	mux.HandleFunc("GET /api/v1/reanalysis/activity", s.reanalysisActivity)
 	mux.HandleFunc("GET /api/v1/reanalysis/inventory", s.reanalysisInventory)
 	mux.HandleFunc("POST /api/v1/downloads", s.createDownload)
 	mux.HandleFunc("POST /api/v1/download-tasks", s.createDownloadTask)
@@ -714,16 +715,16 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := map[string]any{"download": item}
-	if item.SourceID == copernicus.ERA5 && r.URL.Query().Get("details") == "1" {
+	if copernicus.SupportsSource(item.SourceID) && r.URL.Query().Get("details") == "1" {
 		inputs, err := s.store.OnDemandInputs(r.Context(), item.ID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 订单参数"))
+			writeError(w, http.StatusServiceUnavailable, errors.New("无法读取再分析订单参数"))
 			return
 		}
 		payload["inputs"] = inputs
 		part, err := s.store.OnDemandOrderPart(r.Context(), item)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 当前批次"))
+			writeError(w, http.StatusServiceUnavailable, errors.New("无法读取再分析当前批次"))
 			return
 		}
 		if err == nil {

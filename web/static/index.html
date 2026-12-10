@@ -299,10 +299,16 @@
           <h2 id="era5-transfer-title">下载</h2>
           <section class="download-provider" aria-labelledby="era5-gee-title"><h3 class="download-provider-name" id="era5-gee-title">Google Earth Engine</h3><div class="era5-provider-detail" id="era5-gee-transfer">读取中…</div></section>
           <section class="download-provider" aria-labelledby="era5-cds-title"><h3 class="download-provider-name" id="era5-cds-title">Copernicus CDS</h3><div class="era5-provider-detail" id="era5-cds-transfer">读取中…</div></section>
+          <section class="download-provider" aria-labelledby="reanalysis-ads-title" id="reanalysis-ads-provider" hidden><h3 class="download-provider-name" id="reanalysis-ads-title">Copernicus ADS</h3><div class="era5-provider-detail" id="reanalysis-ads-transfer"></div></section>
         </section>
         <section class="download-section calendar-card" aria-labelledby="era5-queue-title">
-          <h2 id="era5-queue-title">任务队列</h2>
+          <h2 id="era5-queue-title">下载任务</h2>
           <ul id="era5-queue" class="era5-queue"></ul>
+          <nav class="download-pagination" id="reanalysis-pages" aria-label="再分析任务分页" hidden>
+            <button type="button" id="reanalysis-page-prev">上一页</button>
+            <span id="reanalysis-page-current"></span>
+            <button type="button" id="reanalysis-page-next">下一页</button>
+          </nav>
         </section>
         <dialog id="era5-order-dialog" class="download-confirm-dialog" aria-labelledby="era5-order-title">
           <header><h1 id="era5-order-title">订单详情</h1></header>
@@ -604,6 +610,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=69"></script>
+  <script type="module" src="/app.js?v=70"></script>
 </body>
 </html>

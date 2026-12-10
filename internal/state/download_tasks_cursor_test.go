@@ -92,7 +92,7 @@ func TestDownloadTasksCursorPageParityAndWholeSecondTieBreak(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pageItems, pageTotal, err := s.DownloadTasksPage(ctx, 1, "cursor-alice", false)
+	pageItems, pageTotal, err := s.DownloadTasksPage(ctx, 1, "cursor-alice", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestDownloadTasksCursorPageParityAndWholeSecondTieBreak(t *testing.T) {
 	var walkedKeys []string
 	var cursor *DownloadTaskCursor
 	for steps := 0; steps < 10; steps++ {
-		items, total, hasMore, nextCursor, err := s.DownloadTasksCursorPage(ctx, cursor, 1, "cursor-alice", false)
+		items, total, hasMore, nextCursor, err := s.DownloadTasksCursorPage(ctx, cursor, 1, "cursor-alice", false, false)
 		if err != nil {
 			t.Fatalf("cursor step %d failed: %v", steps, err)
 		}
@@ -132,7 +132,7 @@ func TestDownloadTasksCursorPageParityAndWholeSecondTieBreak(t *testing.T) {
 		t.Fatalf("cursor order %v != page order %v", walkedKeys, expectedKeys)
 	}
 
-	adminItems, adminTotal, hasMore, _, err := s.DownloadTasksCursorPage(ctx, nil, 10, "", true)
+	adminItems, adminTotal, hasMore, _, err := s.DownloadTasksCursorPage(ctx, nil, 10, "", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}

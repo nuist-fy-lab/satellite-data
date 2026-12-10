@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/central"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
@@ -116,7 +119,21 @@ func TestDownloadTasksCursorAPIAndSSEStream(t *testing.T) {
 		}
 	}
 
-	req1, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/download-tasks?cursor=&limit=2", nil)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	era5Product := "era5:reanalysis-era5-single-levels"
+	era5Inputs := map[string]json.RawMessage{"variable": json.RawMessage(`["2m_temperature"]`)}
+	if _, err := store.EnqueueERA5OrderOwned(t.Context(), user.ID, era5Product, start, start.AddDate(0, 0, 1), era5Inputs); err != nil {
+		t.Fatal(err)
+	}
+	cams, _, err := store.EnqueueDownloadGroup(t.Context(), user.ID, start, start.AddDate(0, 0, 1), []state.GroupProduct{{
+		Source: copernicus.CAMS, Provider: copernicus.CAMS, Collection: "cams:" + copernicus.EAC4,
+		Inputs: map[string]json.RawMessage{"variable": json.RawMessage(`["ozone"]`), "model_level": json.RawMessage(`["60"]`)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req1, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/download-tasks?scope=satellite&cursor=&limit=2", nil)
 	req1.Header.Set("Authorization", "Bearer "+key)
 	resp1, err := http.DefaultClient.Do(req1)
 	if err != nil {
@@ -138,7 +155,7 @@ func TestDownloadTasksCursorAPIAndSSEStream(t *testing.T) {
 		t.Fatalf("unexpected cursor page1: %+v", page1)
 	}
 
-	req2, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/download-tasks?cursor="+page1.NextCursor+"&limit=2", nil)
+	req2, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/download-tasks?scope=satellite&cursor="+page1.NextCursor+"&limit=2", nil)
 	req2.Header.Set("Authorization", "Bearer "+key)
 	resp2, err := http.DefaultClient.Do(req2)
 	if err != nil {
@@ -155,14 +172,22 @@ func TestDownloadTasksCursorAPIAndSSEStream(t *testing.T) {
 	if len(page2.Tasks) != 1 || page2.HasMore || page2.Tasks[0].Key == page1.Tasks[0].Key || page2.Tasks[0].Key == page1.Tasks[1].Key {
 		t.Fatalf("unexpected cursor page2: %+v", page2)
 	}
+	for _, item := range append(page1.Tasks, page2.Tasks...) {
+		if len(item.Downloads) != 1 || item.Downloads[0].SourceID != "modis" {
+			t.Fatalf("satellite page got %+v", item)
+		}
+	}
 
 	// Verify SSE stream sends initial tasks event, and sync when since matches cursor.
 	for _, tc := range []struct {
 		urlSuffix string
 		wantEvent string
+		wantTotal int
 	}{
-		{"?limit=3", "tasks"},
-		{"?limit=2&since=" + page1.Cursor, "sync"},
+		{"?scope=satellite&limit=3", "tasks", 3},
+		{"?scope=satellite&limit=2&since=" + page1.Cursor, "sync", 3},
+		{"?scope=satellite&page=2", "tasks", 3},
+		{"?limit=5", "tasks", 5},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		sreq, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/download-tasks/stream"+tc.urlSuffix, nil)
@@ -172,11 +197,37 @@ func TestDownloadTasksCursorAPIAndSSEStream(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		ev, _ := readNextSSEEvent(t, sresp)
+		ev, data := readNextSSEEvent(t, sresp)
 		sresp.Body.Close()
 		cancel()
 		if ev != tc.wantEvent {
 			t.Fatalf("stream %s got event %q, want %q", tc.urlSuffix, ev, tc.wantEvent)
+		}
+		var page struct {
+			Total int `json:"total"`
+		}
+		if err := json.Unmarshal(data, &page); err != nil || page.Total != tc.wantTotal {
+			t.Fatalf("stream %s got total %d, want %d: %v", tc.urlSuffix, page.Total, tc.wantTotal, err)
+		}
+	}
+	order := cams.Downloads[0]
+	for _, fixture := range []struct {
+		path           string
+		wantCollection string
+	}{
+		{"/api/v1/reanalysis/activity?page=1", order.CollectionID},
+		{"/api/v1/downloads/" + strconv.FormatInt(order.ID, 10) + "?details=1", "ozone"},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, server.URL+fixture.path, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), fixture.wantCollection) {
+			t.Fatalf("GET %s status=%d body=%s err=%v", fixture.path, resp.StatusCode, body, err)
 		}
 	}
 }

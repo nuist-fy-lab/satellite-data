@@ -49,6 +49,10 @@ func (n *Notifier) Run(ctx context.Context) {
 				GranuleID: task.GranuleID, Filename: task.Name, ArchivePath: task.ArchivePath,
 				Size: task.ObservedSize, SHA256: task.SHA256,
 			}
+			if task.SourceID == "earthcare" && task.OfficialChecksumStatus == "verified" &&
+				task.OfficialChecksumAlgorithm == "SHA256" && task.OfficialChecksumValue == task.SHA256 {
+				event.AssetID, event.ReferenceURL = task.AssetID, task.URL
+			}
 			payload, err := json.Marshal(event)
 			if err == nil {
 				var req *http.Request

@@ -64,6 +64,9 @@ CREATE INDEX IF NOT EXISTS tasks_reserved_collection_idx
 ON tasks(collection_id)
 WHERE state IN ('queued','retry_wait','downloading','waiting_auth','verifying','verify_wait','promoting');
 
+CREATE INDEX IF NOT EXISTS tasks_archive_check_idx
+ON tasks(source_id,next_attempt_ns,id) WHERE state='archive_check';
+
 CREATE TABLE IF NOT EXISTS archive_event_outbox (
   task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
   next_attempt_ns INTEGER NOT NULL DEFAULT 0,
@@ -199,8 +202,9 @@ func (s *Store) Recover(ctx context.Context) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
-		SET state='verifying',next_attempt_ns=0,last_error='',updated_at=?
-		WHERE state='promoting'
+		SET state=CASE WHEN state='archive_checking' THEN 'archive_check' ELSE 'verifying' END,
+		    next_attempt_ns=0,last_error='',updated_at=?
+		WHERE state IN ('promoting','archive_checking')
 		   OR (state='verifying' AND last_error='recovered interrupted promotion')`, now)
 	return err
 }
@@ -247,6 +251,9 @@ func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, b
 	task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+` WHERE task_key=?`, spec.Key))
 	if err != nil {
 		return model.Task{}, false, err
+	}
+	if task.State == "archive_check" || task.State == "archive_checking" || task.State == "archive_review" || isHeldArchive(task) {
+		return task, false, nil
 	}
 	if task.State != "done" && (task.URL != spec.URL || task.AuthRef != spec.AuthRef || task.Size != spec.Size || task.ETag != spec.ETag || task.MediaType != spec.MediaType || task.RelativeDir != spec.RelativeDir) {
 		state := task.State
@@ -342,11 +349,13 @@ func (s *Store) ClaimTransfer(ctx context.Context, sourceID string) (model.Task,
 	var id int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT id FROM tasks
-		WHERE source_id=?
-		  AND state IN ('queued','retry_wait')
-		  AND next_attempt_ns<=?
+		WHERE source_id=? AND state IN ('queued','retry_wait') AND next_attempt_ns<=?
 		ORDER BY CASE state WHEN 'retry_wait' THEN 0 ELSE 1 END, next_attempt_ns, id
 		LIMIT 1`, sourceID, now.UnixNano()).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) && sourceID == "earthcare" {
+		err = tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE source_id=? AND state='archive_check' AND next_attempt_ns<=?
+			ORDER BY next_attempt_ns,id LIMIT 1`, sourceID, now.UnixNano()).Scan(&id)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Task{}, false, nil
 	}
@@ -355,8 +364,10 @@ func (s *Store) ClaimTransfer(ctx context.Context, sourceID string) (model.Task,
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE tasks
-		SET state='downloading',attempts=attempts+1,started_at=?,next_attempt_ns=0,last_error='',updated_at=?
-		WHERE id=? AND state IN ('queued','retry_wait')`,
+		SET state=CASE WHEN state='archive_check' THEN 'archive_checking' ELSE 'downloading' END,
+		    attempts=attempts+CASE WHEN state='archive_check' THEN 0 ELSE 1 END,
+		    started_at=?,next_attempt_ns=0,last_error='',updated_at=?
+		WHERE id=? AND state IN ('queued','retry_wait','archive_check')`,
 		stamp(now), stamp(now), id)
 	if err != nil {
 		return model.Task{}, false, err
@@ -524,6 +535,10 @@ func (s *Store) Complete(ctx context.Context, id int64, archivePath, digest stri
 }
 
 func (s *Store) CompleteWithOfficial(ctx context.Context, id int64, archivePath, digest string, size int64, status, algorithm, value string) error {
+	return s.completeWithOfficial(ctx, id, archivePath, digest, size, status, algorithm, value, "", "")
+}
+
+func (s *Store) completeWithOfficial(ctx context.Context, id int64, archivePath, digest string, size int64, status, algorithm, value, expectedState, claim string) error {
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -532,8 +547,8 @@ func (s *Store) CompleteWithOfficial(ctx context.Context, id int64, archivePath,
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `
 		UPDATE tasks
-		SET state='done',archive_path=?,sha256=?,observed_size=?,official_checksum_status=?,official_checksum_algorithm=?,official_checksum_value=?,staging_path='',completed_at=?,last_error='',updated_at=?
-		WHERE id=?`, archivePath, digest, size, status, algorithm, value, stamp(now), stamp(now), id)
+		SET state='done',archive_path=?,sha256=?,observed_size=?,official_checksum_status=?,official_checksum_algorithm=?,official_checksum_value=?,staging_path='',completed_at=?,last_error='',next_attempt_ns=0,updated_at=?
+		WHERE id=? AND (?='' OR (state=? AND started_at=?))`, archivePath, digest, size, status, algorithm, value, stamp(now), stamp(now), id, expectedState, expectedState, claim)
 	if err != nil {
 		return err
 	}
@@ -633,8 +648,10 @@ func (s *Store) RetryTask(ctx context.Context, id int64) error {
 	now := stamp(time.Now())
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
-		SET state='queued',next_attempt_ns=0,last_error='',missing_404_count=0,first_404_at='',updated_at=?
-		WHERE id=? AND state IN ('failed','retry_wait','verify_wait','waiting_auth')`, now, id)
+		SET state=CASE WHEN state IN ('archive_check','archive_review') OR (source_id='earthcare' AND next_attempt_ns=?)
+		    THEN 'archive_check' ELSE 'queued' END,
+		    next_attempt_ns=0,last_error='',missing_404_count=0,first_404_at='',updated_at=?
+		WHERE id=? AND state IN ('failed','retry_wait','verify_wait','waiting_auth','archive_check','archive_review')`, legacyArchiveHoldNS, now, id)
 	if err != nil {
 		return err
 	}

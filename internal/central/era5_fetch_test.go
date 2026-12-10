@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/egress"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
@@ -39,34 +41,48 @@ func TestGEERasterClientNegotiatesHTTP1AfterOAuthHTTP2(t *testing.T) {
 }
 
 func TestCDSFetchUsesBoundIdentityAndNeverForwardsProviderToken(t *testing.T) {
+	t.Setenv("SATELLITE_CDS_CRM_EGRESS", "1")
 	s := testStore(t)
 	_, _ = addAccount(t, s, "era5", "cds", Secret{Token: "fixture-cds-token"})
 	assetRequests := 0
 	host := "object-store.os-api.cci2.ecmwf.int"
-	service := NewService(s, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Hostname() == "cds.climate.copernicus.eu" {
-			if strings.Contains(r.URL.Path, "/results") {
-				if r.Header.Get("PRIVATE-TOKEN") != "fixture-cds-token" {
-					t.Error("result lookup lost the bound credential")
+	service := NewService(s)
+	service.ConfigureDownloadEgress(&egress.Config{Routes: []egress.Route{
+		{ID: "direct", Proxy: "socks5://127.0.0.1:14880", PublicIP: "192.0.2.1"},
+		{ID: "east-hpc", Proxy: "socks5://127.0.0.1:17985", PublicIP: "198.51.100.1"},
+	}})
+	service.clientFactory = func(proxy *url.URL) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Hostname() == "cds.climate.copernicus.eu" {
+				if proxy != nil {
+					t.Error("CDS control request used the transfer proxy")
 				}
-				return reply(http.StatusOK, `{"asset":{"value":{"href":"https://`+host+`/cache/result.nc?signature=fixture","file:size":128,"type":"application/x-netcdf"}}}`), nil
+				if strings.Contains(r.URL.Path, "/results") {
+					if r.Header.Get("PRIVATE-TOKEN") != "fixture-cds-token" {
+						t.Error("result lookup lost the bound credential")
+					}
+					return reply(http.StatusOK, `{"asset":{"value":{"href":"https://`+host+`/cache/result.nc?signature=fixture","file:size":128,"type":"application/x-netcdf"}}}`), nil
+				}
+				if r.Method == http.MethodPost {
+					return reply(http.StatusAccepted, `{"jobID":"job-1","status":"accepted"}`), nil
+				}
+				return reply(http.StatusOK, `{"id":"reanalysis-era5-single-levels","inputs":{"variable":{}}}`), nil
 			}
-			if r.Method == http.MethodPost {
-				return reply(http.StatusAccepted, `{"jobID":"job-1","status":"accepted"}`), nil
+			assetRequests++
+			if proxy == nil || proxy.Port() != "17985" {
+				t.Error("CDS asset bypassed the CRM transfer proxy")
 			}
-			return reply(http.StatusOK, `{"id":"reanalysis-era5-single-levels","inputs":{"variable":{}}}`), nil
-		}
-		assetRequests++
-		if r.URL.Hostname() != "object-store.os-api.cci2.ecmwf.int" || r.Header.Get("PRIVATE-TOKEN") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
-			t.Error("provider credential reached asset storage")
-		}
-		if r.Header.Get("Range") != "bytes=0-3" {
-			t.Error("Range not forwarded")
-		}
-		response := reply(http.StatusPartialContent, "CDF1")
-		response.Header.Set("Content-Range", "bytes 0-3/128")
-		return response, nil
-	})})
+			if r.URL.Hostname() != "object-store.os-api.cci2.ecmwf.int" || r.Header.Get("PRIVATE-TOKEN") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+				t.Error("provider credential reached asset storage")
+			}
+			if r.Header.Get("Range") != "bytes=0-3" {
+				t.Error("Range not forwarded")
+			}
+			response := reply(http.StatusPartialContent, "CDF1")
+			response.Header.Set("Content-Range", "bytes 0-3/128")
+			return response, nil
+		})}
+	}
 	if _, err := service.Submit(t.Context(), copernicus.Submission{CollectionID: "era5:reanalysis-era5-single-levels", Inputs: map[string]json.RawMessage{"variable": json.RawMessage(`["2m_temperature"]`)}}); err != nil {
 		t.Fatal(err)
 	}
