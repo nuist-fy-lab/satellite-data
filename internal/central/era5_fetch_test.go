@@ -7,8 +7,12 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/egress"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
@@ -100,5 +104,39 @@ func TestCDSFetchUsesBoundIdentityAndNeverForwardsProviderToken(t *testing.T) {
 	w = request()
 	if w.Code != http.StatusBadGateway || assetRequests != 1 || strings.Contains(w.Body.String(), "fixture-cds-token") {
 		t.Fatal("unsafe CDS asset host was fetched or exposed")
+	}
+}
+
+func TestGEERasterUsesSelectedEgressAndCountsAsERA5(t *testing.T) {
+	service := NewService(nil)
+	service.ConfigureDownloadEgress(&egress.Config{Routes: []egress.Route{
+		{ID: "vwan3", Proxy: "socks5://127.0.0.1:14883", PublicIP: "192.0.2.3"},
+	}})
+	service.clientFactory = func(proxy *url.URL) *http.Client {
+		if proxy == nil || proxy.Port() != "14883" {
+			t.Fatalf("unexpected GEE raster outlet: %v", proxy)
+		}
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Hostname() != "earthengine.googleapis.com" {
+				t.Errorf("unexpected GEE host: %s", r.URL.Hostname())
+			}
+			status := service.DownloadEgressStatus()[0]
+			if status.ActiveTransfers != 1 || status.ActiveBySrc["era5"] != 1 || status.ActiveBySrc["gee"] != 0 {
+				t.Errorf("GEE connection absent from ERA5 outlet: %+v", status)
+			}
+			return reply(http.StatusOK, "\x93NUMPYraster"), nil
+		})}
+	}
+	runtime := new(era5daily.Runtime)
+	batch := era5daily.Batch{Start: "2024-01-01", Variable: era5daily.Variables[0], Hours: []int{0}, Levels: []int{0}}
+	progress, complete := runtime.StartGEE(1, 2, batch)
+	defer complete()
+	if err := service.fetchERA5Hour(t.Context(), &http.Client{}, "fixture-project", &oauth2.Token{AccessToken: "fixture"},
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), batch, t.TempDir(), progress); err != nil {
+		t.Fatal(err)
+	}
+	status := service.DownloadEgressStatus()[0]
+	if status.ActiveTransfers != 0 || status.ActiveBySrc["era5"] != 0 || runtime.GEEActivity()[0].Bytes != int64(len("\x93NUMPYraster")) {
+		t.Fatalf("GEE transfer not metered or released: %+v", status)
 	}
 }

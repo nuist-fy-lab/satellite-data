@@ -124,12 +124,20 @@ func initDownloadSchema(db *sql.DB) error {
 }
 
 func (s *Store) RecoverDownloadRequests(ctx context.Context) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := s.writer.ExecContext(ctx, `
-		UPDATE download_requests
-		SET state='pending',last_error='recovered after satellite-data restart',updated_at=?
-		WHERE state='discovering'`, now)
-	return err
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := recoverERA5Batches(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE download_requests SET state='pending',next_attempt_ns=0,updated_at=?
+		WHERE state='discovering'`, formatTime(time.Now())); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) EnqueueDownloadRequest(ctx context.Context, sourceID, providerID, collectionID string, start, end time.Time) (DownloadRequest, error) {
@@ -188,7 +196,8 @@ func (s *Store) ClaimERA5DailyRequest(ctx context.Context, collection string) (D
 			JOIN download_requests p ON p.id=earlier.request_id
 			WHERE p.collection_id=r.collection_id AND p.id<r.id
 			AND p.start_ts<r.end_ts AND p.end_ts>r.start_ts
-			AND p.state NOT IN ('done','failed','cancelled','canceled')))`, collection)
+			AND (p.state NOT IN ('done','failed','cancelled','canceled') OR EXISTS (
+				SELECT 1 FROM era5_daily_batches b WHERE b.request_id=p.id AND b.`+activeERA5Batch+`))))`, collection)
 }
 
 func (s *Store) claimDownloadRequest(ctx context.Context, filter, value string) (DownloadRequest, bool, error) {

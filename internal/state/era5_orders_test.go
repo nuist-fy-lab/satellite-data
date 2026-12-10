@@ -2,7 +2,10 @@ package state
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,55 +54,53 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 	if err := s.SetOnDemandPartStage(ctx, first.ID, "upstream_queued", "blh-job"); err != nil {
 		t.Fatal(err)
 	}
-	if available, err := s.ERA5DailyCDSSlot(ctx, disjoint); err != nil || available {
-		t.Fatalf("disjoint period received a second CDS slot for the same collection: %t, %v", available, err)
-	}
-	if available, err := s.ERA5DailyCDSSlot(ctx, pressure); err != nil || !available {
-		t.Fatalf("different collection did not receive a CDS slot: %t, %v", available, err)
-	}
-	if err := s.PrepareOnDemandPart(ctx, disjoint, copernicus.Submission{CollectionID: disjoint.CollectionID, Inputs: inputs}, disjoint.End); err != nil {
+	if err := s.RecoverDownloadRequests(ctx); err != nil {
 		t.Fatal(err)
 	}
-	remainder := map[string]json.RawMessage{"variable": inputs["variable"], "time": json.RawMessage(`["06:00","12:00"]`)}
-	if err := s.RecordERA5DailyGEERetry(ctx, disjoint, remainder); err != nil {
-		t.Fatal(err)
+	plan, err := s.ERA5Plan(ctx, first)
+	if err != nil || len(plan.Parts) != 1 || plan.Parts[0].JobID != "blh-job" {
+		t.Fatalf("legacy CDS job was not recovered: %+v %v", plan, err)
 	}
-	remainder["time"] = json.RawMessage(`["12:00"]`)
-	if err := s.RecordERA5DailyGEERetry(ctx, disjoint, remainder); err != nil {
-		t.Fatal(err)
+	claim(first.CollectionID, first.ID)
+	claim(disjoint.CollectionID, disjoint.ID)
+	claim(pressure.CollectionID, pressure.ID)
+	reserve := func(order DownloadRequest) {
+		t.Helper()
+		part := OnDemandPart{Start: order.Start, End: order.End, Stage: "pending",
+			Submission: copernicus.Submission{CollectionID: order.CollectionID, Inputs: inputs}}
+		if ok, err := s.ReserveERA5Batch(ctx, order, part); err != nil || !ok {
+			t.Fatalf("could not reserve a CDS batch: %t %v", ok, err)
+		}
 	}
-	retained, err := s.OnDemandOrderPart(ctx, disjoint)
-	if err != nil || retained.Stage != "awaiting_cds" || string(retained.Submission.Inputs["time"]) != `["12:00"]` {
-		t.Fatalf("fallback did not retain only the missing hour: %+v, %v", retained, err)
+	reserve(disjoint)
+	reserve(pressure)
+	if batch, ok, err := s.ClaimERA5Batch(ctx, "submit"); err != nil || !ok || batch.Order.ID != disjoint.ID {
+		t.Fatalf("a queued CDS job blocked a new submission: %+v %t %v", batch, ok, err)
 	}
-	submission := copernicus.Submission{CollectionID: pressure.CollectionID, Inputs: map[string]json.RawMessage{
-		"variable": json.RawMessage(`["specific_humidity"]`),
-	}}
-	if err := s.PrepareOnDemandPart(ctx, pressure, submission, pressure.End); err != nil {
-		t.Fatal(err)
+	batch, ok, err := s.ClaimERA5Batch(ctx, "submit")
+	if err != nil || !ok || batch.Order.ID != pressure.ID {
+		t.Fatalf("failed to claim the pressure batch: %+v %t %v", batch, ok, err)
 	}
-	if err := s.SetOnDemandPartStage(ctx, pressure.ID, "upstream_queued", "q-job"); err != nil {
+	batch.Stage, batch.JobID = "upstream_queued", "q-job"
+	if err := s.UpdateERA5Batch(ctx, batch, 0); err != nil {
 		t.Fatal(err)
 	}
 	status, err := s.RecentERA5Orders(ctx, "")
 	if err != nil || len(status) != 4 || status[1].ID != pressure.ID || status[1].Stage != "upstream_queued" {
 		t.Fatalf("ERA5 queue lost upstream state: %+v, %v", status, err)
 	}
-	if err := s.AdvanceERA5DailyOrder(ctx, first, start.AddDate(0, 0, 1), 1); err != nil {
+	if err := s.AdvanceERA5Plan(ctx, first, first.End, 1, 0); err != nil {
 		t.Fatal(err)
 	}
-	active, err := s.ActiveDownloadRequests(ctx, 10)
-	if err != nil || len(active) != 0 {
-		t.Fatalf("daily orders enter the generic transfer monitor: %+v, %v", active, err)
+	incomplete, err := s.DownloadRequest(ctx, first.ID)
+	if err != nil || incomplete.State == "done" || incomplete.FilesDone != 0 {
+		t.Fatalf("planning was counted as verified archive progress: %+v %v", incomplete, err)
 	}
-	if err := s.UpdateDownloadTransferState(ctx, DownloadTransferRequest{ID: first.ID}, DownloadTransferSummary{}); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='done' WHERE request_id=?`, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	first, err = s.DownloadRequest(ctx, first.ID)
-	if err != nil || first.FilesDone != 1 {
-		t.Fatalf("transfer monitor overwrote daily progress: %+v, %v", first, err)
-	}
-	if err := s.AdvanceERA5DailyOrder(ctx, first, first.End, 2); err != nil {
+	claim(first.CollectionID, first.ID)
+	if err := s.AdvanceERA5Plan(ctx, first, first.End, 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	claim(second.CollectionID, second.ID)
@@ -107,6 +108,7 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 	if err != nil || complete.State != "done" || complete.FilesDone != 2 {
 		t.Fatalf("daily order lost archive progress: %+v, %v", complete, err)
 	}
+
 }
 
 func TestERA5OrderPersistsInputsAndPreSubmissionCheckpoint(t *testing.T) {
@@ -206,5 +208,117 @@ func TestERA5ResultManifestLinksOfficialJobToDownloaderTask(t *testing.T) {
 		if err != nil || match != item.want {
 			t.Errorf("task %d job %s source %s file %s => %t (%v), want %t", item.taskID, item.job, item.source, item.name, match, err, item.want)
 		}
+	}
+}
+
+func TestERA5PipelineSharedCapacityAndRecovery(t *testing.T) {
+	for _, name := range []string{"SQLite", "PostgreSQL"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "PostgreSQL" {
+				dsn := os.Getenv("SATELLITE_TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("a disposable PostgreSQL instance is required")
+				}
+				t.Setenv("SATELLITED_POSTGRES_DSN", dsn)
+			}
+			path := filepath.Join(t.TempDir(), "state.db")
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			var orders []DownloadRequest
+			t.Cleanup(func() {
+				for _, order := range orders {
+					if _, err := s.writer.Exec(`DELETE FROM download_requests WHERE id=?`, order.ID); err != nil {
+						t.Error(err)
+					}
+				}
+				s.Close()
+			})
+			start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+			for _, collection := range []string{era5daily.SingleCollection, era5daily.PressureCollection} {
+				inputs := map[string]json.RawMessage{
+					era5daily.Mode: json.RawMessage(`true`), "variable": json.RawMessage(`["skin_temperature"]`),
+				}
+				if collection == era5daily.PressureCollection {
+					inputs["variable"] = json.RawMessage(`["specific_humidity"]`)
+					inputs["pressure_level"] = json.RawMessage(`["850"]`)
+				}
+				order, err := s.EnqueueERA5Order(ctx, collection, start, start.AddDate(0, 0, 40), inputs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				orders = append(orders, order)
+				claimed, ok, err := s.ClaimERA5DailyRequest(ctx, collection)
+				if err != nil || !ok || claimed.ID != order.ID {
+					t.Fatalf("could not claim %s: %t, %v", collection, ok, err)
+				}
+			}
+			var workers sync.WaitGroup
+			var admitted atomic.Int32
+			for _, order := range orders {
+				workers.Go(func() {
+					inputs, err := s.OnDemandInputs(ctx, order.ID)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					for day := range 40 {
+						at := start.AddDate(0, 0, day)
+						part := OnDemandPart{Start: at, End: at.AddDate(0, 0, 1), Stage: "pending",
+							Submission: copernicus.Submission{CollectionID: order.CollectionID, Inputs: inputs}}
+						ok, err := s.ReserveERA5Batch(ctx, order, part)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						if ok {
+							admitted.Add(1)
+						}
+					}
+				})
+			}
+			workers.Wait()
+			if got := admitted.Load(); got != ERA5BatchLimit {
+				t.Fatalf("admitted %d batches, want %d", got, ERA5BatchLimit)
+			}
+
+			claim := func(phase string) ERA5Batch {
+				t.Helper()
+				batch, ok, err := s.ClaimERA5Batch(ctx, phase)
+				if err != nil || !ok {
+					t.Fatalf("claim %s: %t %v", phase, ok, err)
+				}
+				return batch
+			}
+			queued := claim("submit")
+			if err := s.CheckpointERA5Submission(ctx, queued.ID); err != nil {
+				t.Fatal(err)
+			}
+			queued.Stage, queued.JobID = "upstream_queued", "accepted-job"
+			if err := s.UpdateERA5Batch(ctx, queued, 0); err != nil {
+				t.Fatal(err)
+			}
+			uncertain := claim("submit")
+			if err := s.CheckpointERA5Submission(ctx, uncertain.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RecoverDownloadRequests(ctx); err != nil {
+				t.Fatal(err)
+			}
+			restored := claim("poll")
+			if restored.ID != queued.ID || restored.JobID != queued.JobID {
+				t.Fatalf("lost accepted CDS job: %+v", restored)
+			}
+			restored = claim("submit")
+			if restored.ID != uncertain.ID || restored.Stage != "submitting" {
+				t.Fatalf("lost uncertain submission checkpoint: %+v", restored)
+			}
+			pipeline, err := s.ERA5PipelineStatus(ctx, "")
+			if err != nil || pipeline.InFlight != ERA5BatchLimit || pipeline.Preparing != 1 {
+				t.Fatalf("pipeline status %+v: %v", pipeline, err)
+			}
+		})
 	}
 }

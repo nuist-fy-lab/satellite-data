@@ -20,6 +20,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadcoord"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/producttime"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
@@ -722,6 +723,29 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		payload["inputs"] = inputs
+		if era5daily.Enabled(inputs) {
+			summary, err := s.store.ERA5BatchSummary(r.Context(), item)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 批次汇总"))
+				return
+			}
+			payload["batch_summary"] = summary
+			batches, err := s.store.ERA5OrderBatches(r.Context(), item)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 批次"))
+				return
+			}
+			parts := make([]map[string]any, 0, len(batches))
+			for _, batch := range batches {
+				parts = append(parts, map[string]any{
+					"start": batch.Start, "end": batch.End, "stage": batch.Stage, "job_id": batch.JobID,
+					"variable": batch.Submission.Inputs["variable"], "last_error": batch.LastError,
+					"time": batch.Submission.Inputs["time"], "pressure_level": batch.Submission.Inputs["pressure_level"],
+				})
+			}
+			payload["parts"] = parts
+		}
+
 		part, err := s.store.OnDemandOrderPart(r.Context(), item)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusServiceUnavailable, errors.New("无法读取再分析当前批次"))

@@ -25,6 +25,20 @@ CREATE TABLE IF NOT EXISTS era5_order_parts(
 CREATE TABLE IF NOT EXISTS era5_daily_requests(
  request_id INTEGER PRIMARY KEY REFERENCES download_requests(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS era5_daily_plans(
+ request_id INTEGER PRIMARY KEY REFERENCES era5_daily_requests(request_id) ON DELETE CASCADE,
+ through_ts TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS era5_daily_batches(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ request_id INTEGER NOT NULL REFERENCES era5_daily_requests(request_id) ON DELETE CASCADE,
+ start_ts TEXT NOT NULL,end_ts TEXT NOT NULL,inputs_json TEXT NOT NULL,
+ stage TEXT NOT NULL DEFAULT 'pending',job_id TEXT NOT NULL DEFAULT '',
+ next_attempt_ns INTEGER NOT NULL DEFAULT 0,failure_count INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',
+ claimed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS era5_daily_batch_order_idx ON era5_daily_batches(request_id,start_ts);
+CREATE INDEX IF NOT EXISTS era5_daily_batch_ready_idx ON era5_daily_batches(stage,next_attempt_ns,id);
 CREATE TABLE IF NOT EXISTS era5_result_manifest(
  downloader_task_id INTEGER PRIMARY KEY,
  request_id INTEGER NOT NULL REFERENCES download_requests(id) ON DELETE CASCADE,
@@ -42,6 +56,7 @@ CREATE TABLE IF NOT EXISTS era5_result_slices(
 );`
 
 type OnDemandPart struct {
+	ID           int64
 	Start, End   time.Time
 	Submission   copernicus.Submission
 	Stage, JobID string
@@ -160,58 +175,6 @@ func (s *Store) ERA5ResultTask(ctx context.Context, requestID int64, jobID strin
 	var id int64
 	err := s.db.QueryRowContext(ctx, `SELECT downloader_task_id FROM era5_result_manifest WHERE request_id=? AND job_id=?`, requestID, jobID).Scan(&id)
 	return id, err
-}
-
-func (s *Store) ERA5DailyCDSSlot(ctx context.Context, request DownloadRequest) (bool, error) {
-	var available bool
-	err := s.db.QueryRowContext(ctx, `SELECT NOT EXISTS(
-		SELECT 1 FROM era5_order_parts p JOIN era5_daily_requests d ON d.request_id=p.request_id
-		JOIN download_requests r ON r.id=p.request_id
-		WHERE r.collection_id=? AND r.id<>? AND p.start_ts=r.cursor_ts
-		AND (p.job_id<>'' OR p.stage='submitting')
-		AND r.state NOT IN ('done','failed','cancelled','canceled'))`,
-		request.CollectionID, request.ID).Scan(&available)
-	return available, err
-}
-
-func (s *Store) RecordERA5DailyGEERetry(ctx context.Context, request DownloadRequest, inputs map[string]json.RawMessage) error {
-	encoded, err := json.Marshal(inputs)
-	if err != nil {
-		return err
-	}
-	result, err := s.writer.ExecContext(ctx, `UPDATE era5_order_parts SET inputs_json=?,stage='awaiting_cds'
-		WHERE request_id=? AND start_ts=? AND job_id='' AND stage IN ('pending','awaiting_cds')`,
-		string(encoded), request.ID, formatTime(request.Cursor))
-	if err != nil {
-		return err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if changed != 1 {
-		return errors.New("pending ERA5 CDS batch changed during GEE retry")
-	}
-	return nil
-}
-
-func (s *Store) CompleteERA5DailyPart(ctx context.Context, request DownloadRequest, job string) error {
-	_, err := s.writer.ExecContext(ctx, `DELETE FROM era5_order_parts WHERE request_id=? AND start_ts=? AND job_id=?`,
-		request.ID, formatTime(request.Cursor), job)
-	return err
-}
-
-// Replace the count from the verified cursor, including progress made by older releases.
-func (s *Store) AdvanceERA5DailyOrder(ctx context.Context, request DownloadRequest, until time.Time, files int) error {
-	now := time.Now().UTC()
-	status, completed := "pending", ""
-	if !until.Before(request.End) {
-		status, completed = "done", formatTime(now)
-	}
-	_, err := s.writer.ExecContext(ctx, `UPDATE download_requests SET cursor_ts=?,state=?,files_done=?,
-next_attempt_ns=?,updated_at=?,completed_at=?,failure_count=0,last_error='' WHERE id=? AND cursor_ts=?`,
-		formatTime(until), status, files, now.UnixNano(), formatTime(now), completed, request.ID, formatTime(request.Cursor))
-	return err
 }
 
 func (s *Store) OnDemandInputs(ctx context.Context, id int64) (map[string]json.RawMessage, error) {

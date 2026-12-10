@@ -54,7 +54,7 @@ func (c *Coordinator) Run(ctx context.Context) {
 			})
 		})
 	}
-	if c.daily != nil {
+	if c.daily != nil && c.onDemand != nil {
 		for _, collection := range []string{era5daily.SingleCollection, era5daily.PressureCollection} {
 			c.wg.Go(func() {
 				c.discoveryLoop(ctx, collection, func(ctx context.Context) (state.DownloadRequest, bool, error) {
@@ -62,6 +62,7 @@ func (c *Coordinator) Run(ctx context.Context) {
 				})
 			})
 		}
+		c.runERA5Batches(ctx)
 	}
 	c.wg.Go(func() { c.monitorLoop(ctx) })
 }

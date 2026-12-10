@@ -80,7 +80,9 @@ computations. The JSON key is stored in the central Vault.
 Operators can use `satellited --import-gee-credential <alias>` with the
 key file on standard input to provision and check a credential through
 the same vault. If GEE requires a dedicated existing SOCKS5 exit, configure
-`SATELLITE_GEE_PROXY` with its loopback URL in the control-plane environment.
+`SATELLITE_GEE_PROXY` with its loopback URL in the control-plane environment
+for OAuth and service checks. ERA5 raster downloads use the download egress
+pool when configured and contribute to the ERA5 outlet counters.
 
 **运行监控 → Google 服务连通性** reports the latest status, response time
 and check time for Google OAuth and the Earth Engine API. The checks run once
@@ -204,6 +206,10 @@ The archive uses the 0.25° grid between 60°S and 60°N. Orders from the hourly
 ERA5 form extend these files and skip existing combinations of hour and level.
 Eligible fields use Earth Engine first. The CDS receives only outstanding
 selections. A coverage variable in each NetCDF records which slots have data.
+The hourly single-level and pressure-level orders share 64 in-flight batches.
+CDS batches keep individual job IDs and advance through submission, result
+preparation, transfer and archive independently. The reanalysis order details
+show the requested date range and the batches generated so far.
 
 On the control-plane host, set `SATELLITE_ERA5_DAILY_PYTHON` to Python 3.11+
 with NumPy and netCDF4. `SATELLITE_ERA5_DAILY_ROOT` can override the default

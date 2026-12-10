@@ -25,21 +25,21 @@ type GEEProgress struct {
 	activity GEEActivity
 }
 
-func (r *Runtime) StartGEE(id int64, batch Batch) (*GEEProgress, func()) {
+func (r *Runtime) StartGEE(orderID, batchID int64, batch Batch) (*GEEProgress, func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.gee == nil {
 		r.gee = make(map[int64]*GEEProgress)
 	}
 	progress := &GEEProgress{activity: GEEActivity{
-		OrderID: id, Variable: batch.Variable.Code, Day: batch.Start, StartedAt: time.Now().UTC(),
+		OrderID: orderID, Variable: batch.Variable.Code, Day: batch.Start, StartedAt: time.Now().UTC(),
 		Stage: "downloading", Hours: len(batch.Hours),
 	}}
-	r.gee[id] = progress
+	r.gee[batchID] = progress
 	return progress, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		delete(r.gee, id)
+		delete(r.gee, batchID)
 	}
 }
 
@@ -56,16 +56,21 @@ func (r *Runtime) GEEActivity() []GEEActivity {
 	return items
 }
 
-func (p *GEEProgress) StartHour() {
+func (p *GEEProgress) StartRequest() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.activity.Active++
 }
 
-func (p *GEEProgress) FinishHour(received bool) {
+func (p *GEEProgress) FinishRequest() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.activity.Active--
+}
+
+func (p *GEEProgress) FinishHour(received bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if received {
 		p.activity.Received++
 	} else {

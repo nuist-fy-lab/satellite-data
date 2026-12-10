@@ -61,15 +61,30 @@ func (r *Runtime) run(ctx context.Context, action string, input any, result any)
 	return json.Unmarshal(output, result)
 }
 
-func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection) (Batch, error) {
+type ReservedBatch struct {
+	Start    string `json:"start"`
+	End      string `json:"end"`
+	Variable string `json:"variable"`
+	Hours    []int  `json:"hours"`
+	Levels   []int  `json:"levels"`
+}
+
+func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection, reserved []ReservedBatch) (Batch, error) {
 	var batch Batch
 	err := r.run(ctx, "plan", struct {
-		Start     string    `json:"start"`
-		End       string    `json:"end"`
-		Legacy    string    `json:"legacy"`
-		Selection Selection `json:"selection"`
-	}{start.Format(time.DateOnly), end.Format(time.DateOnly), r.Legacy, selection}, &batch)
+		Start     string          `json:"start"`
+		End       string          `json:"end"`
+		Legacy    string          `json:"legacy"`
+		Selection Selection       `json:"selection"`
+		Reserved  []ReservedBatch `json:"reserved,omitempty"`
+	}{start.Format(time.DateOnly), end.Format(time.DateOnly), r.Legacy, selection, reserved}, &batch)
 	return batch, err
+}
+
+func (r *Runtime) MissingHours(ctx context.Context, batch Batch) ([]int, error) {
+	var hours []int
+	err := r.run(ctx, "missing_hours", batch, &hours)
+	return hours, err
 }
 
 func (r *Runtime) MergeCDS(ctx context.Context, batch Batch, file string) (int, error) {

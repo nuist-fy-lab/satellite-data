@@ -2,18 +2,15 @@ package downloadcoord
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
 
-	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
@@ -27,113 +24,91 @@ func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.Downlo
 	if c.daily == nil {
 		return errors.New("the daily ERA5 archive is unavailable")
 	}
-	part, err := c.store.OnDemandOrderPart(ctx, request)
-	if err == nil {
-		if part.JobID == "" && part.Stage != "submitting" {
-			ready, err := c.store.ERA5DailyCDSSlot(ctx, request)
-			if err != nil {
-				return err
-			}
-			if !ready {
-				if request.CollectionID == era5daily.SingleCollection && (part.Stage == "pending" || part.Stage == "awaiting_cds") {
-					return c.retryERA5GEEWhileWaiting(ctx, request, part)
-				}
-				return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
-			}
-		}
-		return c.mergeERA5CDSPart(ctx, request, part)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
 	selection, err := era5daily.Parse(request.CollectionID, inputs)
 	if err != nil {
 		return fmt.Errorf("%w: %v", copernicus.ErrInvalidRequest, err)
 	}
-	nextMonth := time.Date(request.Cursor.Year(), request.Cursor.Month()+1, 1, 0, 0, 0, 0, time.UTC)
-	if nextMonth.After(request.End) {
-		nextMonth = request.End
-	}
-	batch, err := c.daily.Plan(ctx, request.Cursor, nextMonth, selection)
+	plan, err := c.store.ERA5Plan(ctx, request)
 	if err != nil {
 		return err
 	}
-	start, err := time.Parse(time.DateOnly, batch.Start)
-	if err != nil || start.Before(request.Cursor) || start.After(nextMonth) {
-		return errors.New("daily archive returned an invalid cursor")
+	if plan.Through.Equal(request.End) || plan.Active >= state.ERA5BatchLimit {
+		return c.store.AdvanceERA5Plan(ctx, request, plan.Through, len(selection.Variables), 2*time.Second)
 	}
-	if start.After(request.Cursor) {
-		files := int(start.Sub(request.Start)/(24*time.Hour)) * len(selection.Variables)
-		return c.store.AdvanceERA5DailyOrder(ctx, request, start, files)
+	start := plan.Through
+	end := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	if request.End.Before(end) {
+		end = request.End
 	}
-	end, err := time.Parse(time.DateOnly, batch.End)
-	if err != nil || !end.After(start) || end.After(nextMonth) || len(batch.Hours) == 0 || len(batch.Levels) == 0 {
+	var reserved []era5daily.ReservedBatch
+	for _, part := range plan.Parts {
+		if !part.End.After(start) || !part.Start.Before(end) {
+			continue
+		}
+		batch, err := era5BatchSelection(request.CollectionID, part.OnDemandPart)
+		if err != nil {
+			return err
+		}
+		reserved = append(reserved, era5daily.ReservedBatch{
+			Start: batch.Start, End: batch.End, Variable: batch.Variable.ID, Hours: batch.Hours, Levels: batch.Levels,
+		})
+	}
+	batch, err := c.daily.Plan(ctx, start, end, selection, reserved)
+	if err != nil {
+		return err
+	}
+	first, err := time.Parse(time.DateOnly, batch.Start)
+	if err != nil || first.Before(start) || first.After(end) {
+		return errors.New("daily archive returned an invalid planning date")
+	}
+	if first.After(start) {
+		return c.store.AdvanceERA5Plan(ctx, request, first, len(selection.Variables), 0)
+	}
+	last, err := time.Parse(time.DateOnly, batch.End)
+	if err != nil || !last.After(first) || last.After(end) || len(batch.Hours) == 0 || len(batch.Levels) == 0 {
 		return errors.New("daily archive returned an invalid download batch")
 	}
-	gee, canUseGEE := c.onDemand.(era5GEESource)
-	if canUseGEE && batch.Variable.Band != "" && !slices.ContainsFunc(batch.Levels, func(level int) bool {
-		return level != 0 && level != 500 && level != 850
-	}) {
-		// GEE returns one raster per hour. Publish a day before going to the next
-		// date, and submit only its missing hours if an upstream request fails.
-		end = start.AddDate(0, 0, 1)
-		batch.End = end.Format(time.DateOnly)
-		missing, err := c.archiveERA5GEE(ctx, gee, request.ID, batch)
+	stage := "pending"
+	if _, ok := c.onDemand.(era5GEESource); ok && batch.Variable.Band != "" &&
+		!slices.ContainsFunc(batch.Levels, func(level int) bool { return level != 0 && level != 500 && level != 850 }) {
+		stage, last = "gee_pending", first.AddDate(0, 0, 1)
+	}
+	submission := copernicus.Submission{CollectionID: request.CollectionID, Inputs: era5CDSInputs(batch)}
+	if stage == "pending" {
+		process, err := c.onDemand.Process(ctx, request.CollectionID)
 		if err != nil {
 			return err
 		}
-		if len(missing) == 0 {
-			return c.store.DeferDownloadOrder(ctx, request.ID, 0)
-		}
-		batch.Hours = missing
-	}
-	return c.prepareERA5CDSPart(ctx, request, batch, end)
-}
-
-func (c *Coordinator) retryERA5GEEWhileWaiting(ctx context.Context, request state.DownloadRequest, part state.OnDemandPart) error {
-	gee, ok := c.onDemand.(era5GEESource)
-	if !ok {
-		return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
-	}
-	selection, err := era5daily.Parse(request.CollectionID, part.Submission.Inputs)
-	if err != nil {
-		return err
-	}
-	if len(selection.Variables) != 1 || selection.Variables[0].Band == "" || !part.Start.AddDate(0, 0, 1).Equal(part.End) {
-		return c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
-	}
-	batch, err := c.daily.Plan(ctx, part.Start, part.End, selection)
-	if err != nil {
-		return err
-	}
-	var missing []int
-	switch batch.Start {
-	case part.End.Format(time.DateOnly):
-	case part.Start.Format(time.DateOnly):
-		if batch.End != part.End.Format(time.DateOnly) || len(batch.Hours) == 0 || len(batch.Levels) != 1 {
-			return errors.New("invalid ERA5 GEE retry batch")
-		}
-		missing, err = c.archiveERA5GEE(ctx, gee, request.ID, batch)
+		submission, last, err = copernicus.PlanOrderPart(copernicus.ERA5, request.CollectionID, first, last, submission.Inputs, process)
 		if err != nil {
 			return err
 		}
-	default:
-		return errors.New("invalid ERA5 GEE retry date")
 	}
-	if len(missing) == 0 {
-		if err := c.store.CompleteERA5DailyPart(ctx, request, ""); err != nil {
-			return err
-		}
-		return c.store.DeferDownloadOrder(ctx, request.ID, 0)
-	}
-	part.Submission.Inputs["time"] = era5CDSHours(missing)
-	if err := c.store.RecordERA5DailyGEERetry(ctx, request, part.Submission.Inputs); err != nil {
+	reservedPart, err := c.store.ReserveERA5Batch(ctx, request, state.OnDemandPart{
+		Start: first, End: last, Stage: stage, Submission: submission,
+	})
+	if err != nil {
 		return err
 	}
-	return c.store.DeferDownloadOrder(ctx, request.ID, time.Minute)
+	var delay time.Duration
+	if !reservedPart {
+		delay = 2 * time.Second
+	}
+	// Replan this date: other variables or a different combination of
+	// missing levels may still need a batch.
+	return c.store.AdvanceERA5Plan(ctx, request, first, len(selection.Variables), delay)
 }
 
-func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, id int64, batch era5daily.Batch) ([]int, error) {
+func era5BatchSelection(collection string, part state.OnDemandPart) (era5daily.Batch, error) {
+	selection, err := era5daily.Parse(collection, part.Submission.Inputs)
+	if err != nil || len(selection.Variables) != 1 {
+		return era5daily.Batch{}, fmt.Errorf("%w: invalid persisted ERA5 batch", copernicus.ErrInvalidRequest)
+	}
+	return era5daily.Batch{Start: part.Start.Format(time.DateOnly), End: part.End.Format(time.DateOnly),
+		Variable: selection.Variables[0], Hours: selection.Hours, Levels: selection.Levels}, nil
+}
+
+func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, orderID, batchID int64, batch era5daily.Batch) ([]int, error) {
 	staging, err := os.MkdirTemp(c.daily.Root, ".gee-era5-")
 	if err != nil {
 		return nil, err
@@ -141,7 +116,7 @@ func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, 
 	defer os.RemoveAll(staging)
 	fetchCtx, cancel := context.WithTimeout(ctx, 14*time.Minute)
 	defer cancel()
-	progress, finish := c.daily.StartGEE(id, batch)
+	progress, finish := c.daily.StartGEE(orderID, batchID, batch)
 	defer finish()
 	result, fetchErr := source.FetchDailyERA5(fetchCtx, batch, staging, progress)
 	if ctx.Err() != nil {
@@ -160,19 +135,12 @@ func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, 
 		}
 	}
 	if len(missing) > 0 {
-		slog.Info("ERA5 daily GEE fallback to CDS", "request", id, "day", batch.Start, "variable", batch.Variable.ID, "hours", len(missing), "error", fetchErr)
+		slog.Info("ERA5 daily GEE fallback to CDS", "request", orderID, "batch", batchID, "day", batch.Start, "variable", batch.Variable.ID, "hours", len(missing), "error", fetchErr)
 	}
 	return missing, nil
 }
 
-func (c *Coordinator) prepareERA5CDSPart(ctx context.Context, request state.DownloadRequest, batch era5daily.Batch, end time.Time) error {
-	providers, err := c.downloader.Providers(ctx)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(providers, func(p downloader.ProviderStatus) bool { return p.SourceID == copernicus.ERA5 && p.Enabled }) {
-		return errors.New("ERA5 CDS transfer worker is disabled")
-	}
+func era5CDSInputs(batch era5daily.Batch) map[string]json.RawMessage {
 	inputs := map[string]json.RawMessage{
 		"data_format":     json.RawMessage(`"netcdf"`),
 		"download_format": json.RawMessage(`"unarchived"`),
@@ -188,18 +156,7 @@ func (c *Coordinator) prepareERA5CDSPart(ctx context.Context, request state.Down
 		}
 		inputs["pressure_level"], _ = json.Marshal(levels)
 	}
-	process, err := c.onDemand.Process(ctx, request.CollectionID)
-	if err != nil {
-		return err
-	}
-	submit, next, err := copernicus.PlanOrderPart(copernicus.ERA5, request.CollectionID, request.Cursor, end, inputs, process)
-	if err != nil {
-		return err
-	}
-	if err := c.store.PrepareOnDemandPart(ctx, request, submit, next); err != nil {
-		return err
-	}
-	return c.store.DeferDownloadOrder(ctx, request.ID, 0)
+	return inputs
 }
 
 func era5CDSHours(hours []int) json.RawMessage {
@@ -209,63 +166,4 @@ func era5CDSHours(hours []int) json.RawMessage {
 	}
 	raw, _ := json.Marshal(values)
 	return raw
-}
-
-func (c *Coordinator) mergeERA5CDSPart(ctx context.Context, request state.DownloadRequest, part state.OnDemandPart) error {
-	id, err := c.store.ERA5ResultTask(ctx, request.ID, part.JobID)
-	if errors.Is(err, sql.ErrNoRows) {
-		submitted, err := c.onDemandTransfer(ctx, request, part)
-		if err != nil || submitted.ID == 0 {
-			return err
-		}
-		id = submitted.ID
-	} else if err != nil {
-		return err
-	}
-	task, err := c.downloader.Task(ctx, id)
-	if err != nil {
-		return err
-	}
-	switch task.State {
-	case "done":
-	case "failed":
-		return c.store.FailDownloadOrder(ctx, request.ID, fmt.Errorf("CDS download %d failed", id))
-	default:
-		stage := "transfer_queued"
-		switch task.State {
-		case "downloading":
-			stage = "downloading"
-		case "verifying", "verify_wait", "promoting":
-			stage = "verifying"
-		case "waiting_auth":
-			stage = "waiting_auth"
-		}
-		if stage != part.Stage {
-			if err := c.store.SetOnDemandPartStage(ctx, request.ID, stage, part.JobID); err != nil {
-				return err
-			}
-		}
-		return c.store.DeferDownloadOrder(ctx, request.ID, 10*time.Second)
-	}
-	if task.SourceID != request.SourceID || task.GranuleID != request.SourceID+":"+part.JobID || !filepath.IsAbs(task.ArchivePath) {
-		return errors.New("CDS result does not identify the correct archived file")
-	}
-	selection, err := era5daily.Parse(request.CollectionID, part.Submission.Inputs)
-	if err != nil || len(selection.Variables) != 1 {
-		return errors.New("invalid persisted ERA5 daily CDS selection")
-	}
-	batch := era5daily.Batch{Start: part.Start.Format(time.DateOnly), End: part.End.Format(time.DateOnly),
-		Variable: selection.Variables[0], Hours: selection.Hours, Levels: selection.Levels}
-	if part.Stage != "archiving" {
-		if err := c.store.SetOnDemandPartStage(ctx, request.ID, "archiving", part.JobID); err != nil {
-			return err
-		}
-	}
-	if _, err := c.daily.MergeCDS(ctx, batch, task.ArchivePath); err != nil {
-		return err
-	}
-	if err := c.store.CompleteERA5DailyPart(ctx, request, part.JobID); err != nil {
-		return err
-	}
-	return c.store.DeferDownloadOrder(ctx, request.ID, 0)
 }

@@ -128,6 +128,7 @@ window.styleFixture = async function(view, mode, wide) {
     if (monitor) {
       renderERA5Activity({
         gee:[{order_id:100,variable:'BLH',day:'2024-01-01',stage:'downloading',hours:24,received:12,active:4,bytes:21600000,started_at:new Date(Date.now()-10000).toISOString()}],
+        pipeline:{in_flight:4,limit:64,dedup:1,gee:1,submit:0,preparing:1,ready:0,transfer:1,downloading:1,archiving:0},
         cds:{enabled:true,active_transfers:2,bytes_per_second:1048576,states:{queued:1,verifying:1}},
         ads:{enabled:true,active_transfers:0,bytes_per_second:0,states:{}},page:1,pages:2,
         orders:[{id:100,stage:'discovering',variables:['boundary_layer_height'],cursor:'2024-01-01T00:00:00Z',daily:true},
@@ -453,14 +454,21 @@ window.era5OrderDetailFixture = async function() {
       download:{collection_id:'era5:reanalysis-era5-pressure-levels', start:'2024-01-01T00:00:00Z', end:'2025-01-01T00:00:00Z',
         requested_at:'2026-12-09T00:00:00Z',state:'pending',files_done:2},
       inputs:{variable:['temperature'],time:['00:00','12:00'],pressure_level:['500','850'],archive_daily:true},
-      part:{stage:'upstream_queued',start:'2024-01-03T00:00:00Z',end:'2024-01-04T00:00:00Z',variable:['temperature'],job_id:'fixture-cds-job'},
+      batch_summary:{active:2,done:2,failed:0,planned_until:'2024-01-06T00:00:00Z'},
+      parts:[
+        {stage:'upstream_queued',start:'2024-01-03T00:00:00Z',end:'2024-01-04T00:00:00Z',variable:['temperature'],job_id:'fixture-cds-job',time:['00:00','12:00'],pressure_level:['500','850']},
+        {stage:'upstream_running',start:'2024-01-04T00:00:00Z',end:'2024-01-06T00:00:00Z',variable:['temperature'],job_id:'fixture-second-job',time:['12:00'],pressure_level:['850']},
+      ],
     })};
   };
   try {
     await openERA5Order('101', 'CDS 排队');
-    const text = $('#era5-order-detail').textContent;
+    const scope = $('#era5-order-detail').textContent;
+    const batches = $('#era5-order-batches').textContent;
     return {open:$('#era5-order-dialog').open,title:$('#era5-order-title').textContent,
-      details:['2024-01-01','2024-12-31','500、850 hPa','00:00、12:00','fixture-cds-job'].every(value=>text.includes(value))};
+      details:['归档范围','2024-01-01','2024-12-31','500、850 hPa','00:00、12:00'].every(value=>scope.includes(value))
+        && ['拆分批次','fixture-cds-job','fixture-second-job','2 个 UTC 时次','2 层','待规划 2024-01-06'].every(value=>batches.includes(value))
+        && $('#era5-order-batches').querySelectorAll('li').length === 2};
   } finally {
     window.fetch = originalFetch;
   }
@@ -788,6 +796,7 @@ try {
           const monitor=await driver.executeScript('return [...document.querySelectorAll("#era5-monitor-panel li span, #era5-monitor-panel p")].filter(n=>n.getClientRects().length).map(n=>({text:n.textContent,size:parseFloat(getComputedStyle(n).fontSize)}))');
           assert.ok(monitor.some(node=>node.text.includes('CDS 排队')) && monitor.some(node=>node.text.includes('GEE 取数中')));
           assert.ok(monitor.some(node=>node.text.includes('ADS 排队')));
+          assert.ok(monitor.some(node=>node.text.includes('4 / 64 批在途')));
           const pages = await driver.executeScript('return {visible:!document.querySelector("#reanalysis-pages").hidden,prev:document.querySelector("#reanalysis-page-prev").disabled,next:document.querySelector("#reanalysis-page-next").disabled}');
           assert.deepEqual(pages, {visible:true,prev:true,next:false});
           assert.ok(monitor.every(node=>node.size===13),'ERA5 queue typography differs from the portal');

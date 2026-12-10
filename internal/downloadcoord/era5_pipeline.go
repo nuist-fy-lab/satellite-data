@@ -1,0 +1,258 @@
+package downloadcoord
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
+	"github.com/nuist-fy-lab/satellite-data/internal/state"
+)
+
+const era5CDSPollInterval = 15 * time.Second
+
+type era5BatchStep func(context.Context, *state.ERA5Batch) (time.Duration, error)
+
+func (c *Coordinator) runERA5Batches(ctx context.Context) {
+	for _, phase := range []struct {
+		name    string
+		workers int
+		step    era5BatchStep
+	}{
+		{"gee", 8, c.fetchERA5BatchWithGEE},
+		{"submit", 1, c.submitERA5Batch},
+		{"poll", 3, c.pollERA5Batch},
+		{"result", 2, c.queueERA5Transfer},
+		{"transfer", 2, c.pollERA5Transfer},
+		{"archive", 1, c.archiveERA5Batch},
+	} {
+		for range phase.workers {
+			c.wg.Go(func() { c.era5BatchLoop(ctx, phase.name, phase.step) })
+		}
+	}
+}
+
+func (c *Coordinator) era5BatchLoop(ctx context.Context, phase string, step era5BatchStep) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		batch, ok, err := c.store.ClaimERA5Batch(ctx, phase)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("claim ERA5 batch", "phase", phase, "error", err)
+		}
+		if !ok {
+			timer.Reset(500 * time.Millisecond)
+			continue
+		}
+		delay, err := step(ctx, &batch)
+		var pause time.Duration
+		if err != nil {
+			delay = discoveryRetryDelay(batch.Failures + 1)
+			batch.Failures++
+			batch.LastError = err.Error()
+			var response *copernicus.HTTPError
+			switch {
+			case errors.Is(err, copernicus.ErrSubmissionUncertain),
+				errors.Is(err, copernicus.ErrInvalidRequest),
+				errors.As(err, &response) && (response.Status == 400 || response.Status == 422):
+				batch.Stage = "failed"
+			case ctx.Err() != nil:
+				return // Startup releases claims other than ambiguous submissions.
+			}
+			if phase == "submit" && errors.As(err, &response) && response.Status == 429 {
+				pause = 30 * time.Second
+			}
+			slog.Warn("advance ERA5 batch", "order", batch.Order.ID, "batch", batch.ID, "phase", phase, "error", err)
+		} else {
+			batch.Failures, batch.LastError = 0, ""
+		}
+		// Persist accepted CDS job IDs even if shutdown interrupted the worker.
+		for {
+			persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err = c.store.UpdateERA5Batch(persist, batch, delay)
+			cancel()
+			if err == nil || errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			slog.Error("persist ERA5 batch", "batch", batch.ID, "error", err)
+			timer.Reset(time.Second)
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
+		timer.Reset(pause)
+	}
+}
+
+func (c *Coordinator) fetchERA5BatchWithGEE(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
+	batch, err := era5BatchSelection(part.Order.CollectionID, part.OnDemandPart)
+	if err != nil {
+		return 0, err
+	}
+	hours, err := c.daily.MissingHours(ctx, batch)
+	if err != nil {
+		return 0, err
+	}
+	if len(hours) == 0 {
+		part.Stage = "done"
+		return 0, nil
+	}
+	batch.Hours = hours
+	source, ok := c.onDemand.(era5GEESource)
+	if ok {
+		missing, err := c.archiveERA5GEE(ctx, source, part.Order.ID, part.ID, batch)
+		if err != nil {
+			return 0, err
+		}
+		if len(missing) == 0 {
+			part.Stage = "done"
+			return 0, nil
+		}
+		batch.Hours = missing
+	}
+	part.Stage = "pending"
+	part.Submission.Inputs = era5CDSInputs(batch)
+	return 0, nil
+}
+
+func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
+	if part.Stage == "submitting" {
+		return 0, copernicus.ErrSubmissionUncertain
+	}
+	providers, err := c.downloader.Providers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if !slices.ContainsFunc(providers, func(p downloader.ProviderStatus) bool {
+		return p.SourceID == copernicus.ERA5 && p.Enabled
+	}) {
+		return 0, errors.New("ERA5 CDS transfer worker is disabled")
+	}
+	if _, normalized := part.Submission.Inputs["day"]; !normalized {
+		process, err := c.onDemand.Process(ctx, part.Order.CollectionID)
+		if err != nil {
+			return 0, err
+		}
+		submission, end, err := copernicus.PlanOrderPart(copernicus.ERA5, part.Order.CollectionID, part.Start, part.End, part.Submission.Inputs, process)
+		if err != nil {
+			return 0, err
+		}
+		if !end.Equal(part.End) {
+			return 0, fmt.Errorf("%w: unexpected ERA5 fallback batch size", copernicus.ErrInvalidRequest)
+		}
+		part.Submission = submission
+	}
+	if err := c.store.CheckpointERA5Submission(ctx, part.ID); err != nil {
+		return 0, err
+	}
+	job, err := c.onDemand.Submit(ctx, part.Submission)
+	if job.ID != "" {
+		part.Stage, part.JobID = "submitted", job.ID
+		return era5CDSPollInterval, nil
+	}
+	if err == nil {
+		err = copernicus.ErrSubmissionUncertain
+	}
+	return 0, err
+}
+
+func (c *Coordinator) pollERA5Batch(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
+	job, err := c.onDemand.Job(ctx, part.Order.SourceID, part.JobID)
+	if err != nil {
+		return 0, err
+	}
+	switch job.Status {
+	case "successful":
+		part.Stage = "result_ready"
+		return 0, nil
+	case "failed", "dismissed", "cancelled":
+		part.Stage = "failed"
+		return 0, fmt.Errorf("CDS job %s ended with status %s", part.JobID, job.Status)
+	case "accepted", "queued":
+		part.Stage = "upstream_queued"
+	case "running":
+		part.Stage = "upstream_running"
+	}
+	return era5CDSPollInterval, nil
+}
+
+func (c *Coordinator) queueERA5Transfer(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
+	// The manifest is committed before advancing this stage. Reuse it after
+	// a restart or a failed checkpoint, even if the signed result expired.
+	_, err := c.store.ERA5ResultTask(ctx, part.Order.ID, part.JobID)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, err = c.enqueueOnDemandResult(ctx, part.Order, part.OnDemandPart)
+	}
+	if err == nil {
+		part.Stage = "transfer_queued"
+	}
+	return 0, err
+}
+
+func (c *Coordinator) era5TransferTask(ctx context.Context, part *state.ERA5Batch) (downloader.Task, error) {
+	id, err := c.store.ERA5ResultTask(ctx, part.Order.ID, part.JobID)
+	if err != nil {
+		return downloader.Task{}, err
+	}
+	return c.downloader.Task(ctx, id)
+}
+
+func (c *Coordinator) pollERA5Transfer(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
+	task, err := c.era5TransferTask(ctx, part)
+	if err != nil {
+		return 0, err
+	}
+	switch task.State {
+	case "done":
+		part.Stage = "archiving"
+		return 0, nil
+	case "failed", "cancelled", "canceled":
+		part.Stage = "failed"
+		return 0, fmt.Errorf("CDS download %d ended with status %s", task.ID, task.State)
+	case "downloading":
+		part.Stage = "downloading"
+	case "verifying", "verify_wait", "promoting":
+		part.Stage = "verifying"
+	case "waiting_auth":
+		part.Stage = "waiting_auth"
+	default:
+		part.Stage = "transfer_queued"
+	}
+	return 5 * time.Second, nil
+}
+
+func (c *Coordinator) archiveERA5Batch(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
+	task, err := c.era5TransferTask(ctx, part)
+	if err != nil {
+		return 0, err
+	}
+	if task.State != "done" || task.SourceID != part.Order.SourceID ||
+		task.GranuleID != part.Order.SourceID+":"+part.JobID || !filepath.IsAbs(task.ArchivePath) {
+		return 0, fmt.Errorf("%w: CDS result does not identify the correct archived file", copernicus.ErrInvalidRequest)
+	}
+	batch, err := era5BatchSelection(part.Order.CollectionID, part.OnDemandPart)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := c.daily.MergeCDS(ctx, batch, task.ArchivePath); err != nil {
+		if ctx.Err() == nil && part.Failures >= 4 {
+			part.Stage = "failed"
+		}
+		return 0, err
+	}
+	part.Stage = "done"
+	return 0, nil
+}

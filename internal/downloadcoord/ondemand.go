@@ -134,6 +134,11 @@ func (c *Coordinator) onDemandTransfer(ctx context.Context, request state.Downlo
 		}
 		return downloader.Task{}, c.store.DeferDownloadOrder(ctx, request.ID, 15*time.Second)
 	}
+	return c.enqueueOnDemandResult(ctx, request, part)
+}
+
+func (c *Coordinator) enqueueOnDemandResult(ctx context.Context, request state.DownloadRequest, part state.OnDemandPart) (downloader.Task, error) {
+	source := request.SourceID
 	asset, err := c.onDemand.Result(ctx, source, part.JobID)
 	if err != nil {
 		return downloader.Task{}, err

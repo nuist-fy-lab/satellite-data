@@ -1028,7 +1028,7 @@ function confirmERA5Order(product, inputs, dates, count, raw) {
   $('#era5-confirm-summary').innerHTML =
     '<p class="download-confirm-estimate">' + (Number.isFinite(bytes) && bytes > 0 ?
       '未压缩参考容量约 ' + formatCapacity(bytes) : '容量暂不可估算') + '</p>' +
-    (inputs.archive_daily ? '<p>仅下载缺失的时次和层次</p>' : '') +
+    (inputs.archive_daily ? '<p>后台按变量和日期拆批，只下载缺失的时次和层次。</p>' : '') +
     '<dl class="download-task-summary">' + fields.filter(([, value]) => value)
       .map(([label, value]) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('') + '</dl>';
   const dialog = $('#era5-confirm');
@@ -1451,7 +1451,7 @@ function changeReanalysisOrderPage(page) {
 }
 
 const era5Stages = {
-  pending: '等待调度', discovering: '检查归档', retry_wait: '等待重试',
+  pending: '等待调度', gee_pending: '等待 GEE', discovering: '检查归档', retry_wait: '等待重试',
   submitting: '提交 CDS', submitted: '已提交 CDS', upstream_queued: 'CDS 排队',
   upstream_running: 'CDS 处理中', result_ready: '准备下载', transfer_queued: '下载排队',
   waiting_auth: '等待授权', downloading: '下载中', transferring: '等待传输完成',
@@ -1486,7 +1486,7 @@ function reanalysisTransferStatus(provider) {
     <p>${queued} 个传输排队 · ${verifying} 个待校验或校验中</p>`;
 }
 
-function renderERA5Activity({orders = [], gee = [], cds, ads, page = 1, pages = 1}) {
+function renderERA5Activity({orders = [], gee = [], cds, ads, pipeline, page = 1, pages = 1}) {
   const now = Date.now();
   const earthEngine = gee.map(batch => {
     const rate = batch.bytes / Math.max(1, (now - Date.parse(batch.started_at)) / 1000);
@@ -1494,6 +1494,13 @@ function renderERA5Activity({orders = [], gee = [], cds, ads, page = 1, pages = 
     const failed = batch.failed ? ` · ${batch.failed} 个待回退` : '';
     return `<p><strong>${esc(batch.variable)} · ${esc(batch.day)}</strong></p><p>${esc(activity)} · 已取回 ${batch.received} / ${batch.hours} 时次${failed}</p>`;
   }).join('');
+  const stages = pipeline ? [
+    ['待查重', pipeline.dedup, '单'], ['待提交', pipeline.submit, '批'], ['CDS 准备', pipeline.preparing, '批'],
+    ['已就绪', pipeline.ready, '批'], ['待下载', pipeline.transfer + pipeline.gee, '批'],
+    ['下载与归档', pipeline.downloading + pipeline.archiving, '批'],
+  ] : [];
+  const pipelineSummary = pipeline ? `<p><strong>${pipeline.in_flight} / ${pipeline.limit}</strong> 批在途</p>
+    <p>${stages.map(([label, count, unit]) => `${label} ${count} ${unit}`).join(' · ')}</p>` : '';
   $('#reanalysis-ads-provider').hidden = !ads;
   const queue = orders.map(order => {
     const batch = gee.find(item => item.order_id === order.id);
@@ -1514,6 +1521,7 @@ function renderERA5Activity({orders = [], gee = [], cds, ads, page = 1, pages = 
       <span class="era5-queue-stage" data-stage="${esc(stage)}">${label}</span></button></li>`;
   }).join('');
   for (const [id, content] of [
+    ['era5-pipeline', pipelineSummary],
     ['era5-gee-transfer', earthEngine || '暂无活动传输'],
     ['era5-cds-transfer', reanalysisTransferStatus(cds)],
     ['reanalysis-ads-transfer', ads ? reanalysisTransferStatus(ads) : ''],
@@ -1535,18 +1543,19 @@ async function openERA5Order(id, stage) {
   const panel = $('#era5-order-detail');
   $('#era5-order-title').textContent = `订单 #${id}`;
   panel.replaceChildren();
+  $('#era5-order-batches').replaceChildren();
   status.textContent = '读取订单…';
   dialog.showModal();
   const request = new AbortController();
   dialog.addEventListener('close', () => request.abort(), {once: true});
   try {
-    const {download, inputs, part} = await json('/api/v1/downloads/' + encodeURIComponent(id) + '?details=1', {signal: request.signal});
+    const {download, inputs, part, parts = [], batch_summary: summary} = await json('/api/v1/downloads/' + encodeURIComponent(id) + '?details=1', {signal: request.signal});
     if (request.signal.aborted) return;
     const service = download.collection_id.startsWith('cams:') ? 'ADS' : 'CDS';
     const times = [].concat(inputs?.time || []);
     const fields = [
       ['数据集', reanalysisProductLabels[download.collection_id] || download.collection_id],
-      ['日期', era5OrderRange(download.start, download.end) + ' UTC'],
+      [summary ? '归档范围' : '日期', era5OrderRange(download.start, download.end) + ' UTC'],
       ['变量', inputs?.variable?.map(reanalysisVariableText).join('、')],
       ['时次', times.length ? (times.length === 24 ? '00:00 至 23:00（逐小时）' : times.join('、')) + ' UTC' : ''],
       ['压力层', inputs?.pressure_level?.length ? inputs.pressure_level.join('、') + ' hPa' : ''],
@@ -1560,6 +1569,41 @@ async function openERA5Order(id, stage) {
     ];
     panel.innerHTML = fields.filter(([, value]) => value).map(([label, value]) =>
       '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('');
+    if (summary) {
+      const section = document.createElement('section');
+      section.className = 'era5-batch-detail';
+      const title = document.createElement('h3');
+      title.textContent = '拆分批次';
+      const counts = document.createElement('p');
+      const pendingRange = Date.parse(summary.planned_until) < Date.parse(download.end) ?
+        ' · 待规划 ' + era5OrderRange(summary.planned_until, download.end) : ' · 规划完成';
+      counts.textContent = `${summary.active} 批在途 · ${summary.done} 批已归档 · ${summary.failed} 批失败${pendingRange}`;
+      section.append(title, counts);
+      if (parts.length) {
+        const list = document.createElement('ul');
+        for (const batch of parts) {
+          const item = document.createElement('li');
+          const name = document.createElement('strong');
+          name.textContent = [batch.variable?.map(reanalysisVariableText).join('、'), era5OrderRange(batch.start, batch.end)].filter(Boolean).join(' · ');
+          const scope = document.createElement('span');
+          const hours = [].concat(batch.time || []);
+          const levels = [].concat(batch.pressure_level || []);
+          const hourLabel = hours.length === 24 ? '24 个 UTC 时次' : hours.length ? `${hours.length} 个 UTC 时次（${hours.join('、')}）` : '';
+          scope.textContent = [hourLabel, levels.length ? `${levels.length} 层` : '',
+            era5Stages[batch.stage] || '处理中'].filter(Boolean).join(' · ');
+          item.append(name, scope);
+          if (batch.job_id || batch.last_error) {
+            const detail = document.createElement('span');
+            detail.textContent = [batch.job_id && 'CDS ' + batch.job_id, batch.last_error].filter(Boolean).join(' · ');
+            item.append(detail);
+          }
+          list.append(item);
+        }
+        section.append(list);
+      }
+      const batchPanel = $('#era5-order-batches');
+      batchPanel.append(section);
+    }
     status.textContent = '';
   } catch (error) {
     if (!request.signal.aborted) status.textContent = error.message;

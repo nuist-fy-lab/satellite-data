@@ -50,11 +50,15 @@ func (s *Store) reanalysisOrderPage(ctx context.Context, owner string, page int,
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.collection_id,
 		CASE WHEN r.state IN ('done','failed','cancelled','canceled','retry_wait','transferring','waiting_auth')
-		 THEN r.state WHEN p.stage='awaiting_cds' THEN 'pending' ELSE COALESCE(p.stage,r.state) END,
-		r.start_ts,r.end_ts,r.cursor_ts,COALESCE(p.start_ts,''),COALESCE(p.end_ts,''),
-		COALESCE(p.inputs_json,i.inputs_json),r.files_done,d.request_id IS NOT NULL
+		 THEN r.state WHEN p.stage='awaiting_cds' THEN 'pending' ELSE COALESCE(b.stage,p.stage,r.state) END,
+		r.start_ts,r.end_ts,r.cursor_ts,COALESCE(b.start_ts,p.start_ts,''),COALESCE(b.end_ts,p.end_ts,''),
+		COALESCE(b.inputs_json,p.inputs_json,i.inputs_json),r.files_done,d.request_id IS NOT NULL
 		FROM download_requests r JOIN era5_order_inputs i ON i.request_id=r.id
 		LEFT JOIN era5_order_parts p ON p.request_id=r.id AND p.start_ts=r.cursor_ts
+		LEFT JOIN era5_daily_batches b ON b.id=(SELECT bb.id FROM era5_daily_batches bb
+			WHERE bb.request_id=r.id AND bb.stage NOT IN ('done','failed')
+			ORDER BY CASE WHEN bb.stage IN ('downloading','verifying','archiving') THEN 0
+			 WHEN bb.stage IN ('pending','gee_pending') THEN 2 ELSE 1 END,bb.start_ts,bb.id LIMIT 1)
 		LEFT JOIN era5_daily_requests d ON d.request_id=r.id`+where+`
 		ORDER BY CASE WHEN r.state IN ('done','failed','cancelled','canceled') THEN 1 ELSE 0 END,
 		 r.id DESC LIMIT ? OFFSET ?`, owner, owner, reanalysisOrderPageSize, (page-1)*reanalysisOrderPageSize)

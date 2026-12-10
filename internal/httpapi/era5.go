@@ -94,7 +94,12 @@ func (s *Server) serveReanalysisActivity(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
-	payload := map[string]any{"orders": items, "gee": gee, "cds": cds}
+	pipeline, err := s.store.ERA5PipelineStatus(r.Context(), owner)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 批次进度"))
+		return
+	}
+	payload := map[string]any{"orders": items, "gee": gee, "cds": cds, "pipeline": pipeline}
 	if allSources {
 		payload["page"], payload["pages"] = page, pages
 		payload["ads"] = ads

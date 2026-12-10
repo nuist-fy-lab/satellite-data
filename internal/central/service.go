@@ -34,6 +34,7 @@ type Service struct {
 	clientFactory func(*url.URL) *http.Client
 	egress        *egress.Pool
 	cdsEgress     *egress.Pool
+	geeRequests   chan struct{}
 	proxyEgress   *http.Client
 	mu            sync.Mutex
 	authorizers   map[string]Authorizer
@@ -46,25 +47,42 @@ type Service struct {
 
 func (s *Service) DownloadEgressStatus() []egress.Status {
 	status := s.egress.Snapshot()
-	if s.cdsEgress == nil {
-		return status
-	}
-	cds := s.cdsEgress.Snapshot()[0]
 	for i := range status {
 		item := &status[i]
-		if item.ID != cds.ID {
-			continue
+		// GEE selects routes using its own measurements. The public outlet
+		// monitor groups those bytes with the CDS ERA5 download source.
+		if count, ok := item.ActiveBySrc["gee"]; ok {
+			item.ActiveBySrc[copernicus.ERA5] += count
+			delete(item.ActiveBySrc, "gee")
 		}
-		item.ActiveBySrc[copernicus.ERA5] = cds.ActiveBySrc[copernicus.ERA5]
-		item.ActiveTransfers += cds.ActiveTransfers
-		item.RatesBySource[copernicus.ERA5] = cds.RatesBySource[copernicus.ERA5]
-		item.DownloadMbps = sumEgressRates(item.DownloadMbps, cds.DownloadMbps)
-		item.SmoothedMbps = sumEgressRates(item.SmoothedMbps, cds.SmoothedMbps)
-		if cds.Blocked {
-			item.BlockedBySource[copernicus.ERA5] = true
+		if rate, ok := item.RatesBySource["gee"]; ok {
+			item.RatesBySource[copernicus.ERA5] = combineEgressRates(item.RatesBySource[copernicus.ERA5], rate)
+			delete(item.RatesBySource, "gee")
+		}
+	}
+	if s.cdsEgress != nil {
+		cds := s.cdsEgress.Snapshot()[0]
+		for i := range status {
+			item := &status[i]
+			if item.ID == cds.ID {
+				item.ActiveBySrc[copernicus.ERA5] += cds.ActiveBySrc[copernicus.ERA5]
+				item.RatesBySource[copernicus.ERA5] = combineEgressRates(item.RatesBySource[copernicus.ERA5], cds.RatesBySource[copernicus.ERA5])
+				item.ActiveTransfers += cds.ActiveTransfers
+				item.Rate = combineEgressRates(item.Rate, cds.Rate)
+				if cds.Blocked {
+					item.BlockedBySource[copernicus.ERA5] = true
+				}
+			}
 		}
 	}
 	return status
+}
+
+func combineEgressRates(a, b egress.Rate) egress.Rate {
+	return egress.Rate{
+		DownloadMbps: sumEgressRates(a.DownloadMbps, b.DownloadMbps),
+		SmoothedMbps: sumEgressRates(a.SmoothedMbps, b.SmoothedMbps),
+	}
 }
 
 func sumEgressRates(a, b *float64) *float64 {
@@ -111,6 +129,7 @@ type modisPool struct {
 
 func NewService(store *Store, clients ...*http.Client) *Service {
 	s := &Service{Store: store, authorizers: make(map[string]Authorizer), modisPools: make(map[string]*modisPool),
+		geeRequests: make(chan struct{}, 32),
 		dataStores: map[string]*copernicus.Provider{
 			copernicus.ERA5: copernicus.New(copernicus.ERA5, nil),
 			copernicus.CAMS: copernicus.New(copernicus.CAMS, nil),

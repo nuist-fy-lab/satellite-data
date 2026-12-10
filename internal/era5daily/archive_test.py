@@ -77,6 +77,18 @@ class DailyERA5Test(unittest.TestCase):
         self.assertEqual(job["levels"], [500])
         self.assertEqual(job["hours"], [12])
 
+    def test_plan_skips_reserved_cells_and_finds_later_gaps(self):
+        start = DAY.isoformat()
+        request = {"start": start, "end": "2024-03-02",
+                   "selection": {"variables": [Q], "hours": [0, 12], "levels": [500, 850]},
+                   "reserved": [{"start": start, "end": "2024-03-01", "variable": Q["id"],
+                                 "hours": [0], "levels": [500, 850]}]}
+        batch = archive.plan(request, self.root)
+        self.assertEqual((batch["start"], batch["hours"]), (start, [12]))
+        request["reserved"][0]["hours"].append(12)
+        batch = archive.plan(request, self.root)
+        self.assertEqual((batch["start"], batch["hours"]), ("2024-03-01", [0, 12]))
+
     def test_mask_and_pressure_grid_survive_gee_conversion(self):
         array = np.empty(self.field.shape, dtype=[("specific_humidity_500hPa", "f4"),
                                                   ("specific_humidity_500hPa_valid", "f4")])

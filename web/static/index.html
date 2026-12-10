@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=54">
+  <link rel="stylesheet" href="/styles.css?v=55">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -305,6 +305,7 @@
         <p id="era5-monitor-status" class="form-error" role="status"></p>
         <section class="download-section calendar-card" aria-labelledby="era5-transfer-title">
           <h2 id="era5-transfer-title">下载</h2>
+          <div class="era5-provider-detail" id="era5-pipeline"></div>
           <section class="download-provider" aria-labelledby="era5-gee-title"><h3 class="download-provider-name" id="era5-gee-title">Google Earth Engine</h3><div class="era5-provider-detail" id="era5-gee-transfer">读取中…</div></section>
           <section class="download-provider" aria-labelledby="era5-cds-title"><h3 class="download-provider-name" id="era5-cds-title">Copernicus CDS</h3><div class="era5-provider-detail" id="era5-cds-transfer">读取中…</div></section>
           <section class="download-provider" aria-labelledby="reanalysis-ads-title" id="reanalysis-ads-provider" hidden><h3 class="download-provider-name" id="reanalysis-ads-title">Copernicus ADS</h3><div class="era5-provider-detail" id="reanalysis-ads-transfer"></div></section>
@@ -322,6 +323,7 @@
           <header><h1 id="era5-order-title">订单详情</h1></header>
           <p id="era5-order-detail-status" role="status"></p>
           <dl id="era5-order-detail" class="download-task-summary"></dl>
+          <div id="era5-order-batches"></div>
           <form method="dialog" class="download-confirm-actions"><button autofocus>关闭</button></form>
         </dialog>
         <details class="era5-advanced" id="era5-job-lookup">
@@ -618,6 +620,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=74"></script>
+  <script type="module" src="/app.js?v=75"></script>
 </body>
 </html>

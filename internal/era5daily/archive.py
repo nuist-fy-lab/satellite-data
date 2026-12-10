@@ -228,14 +228,23 @@ def plan(request, root):
     start, end = date.fromisoformat(request["start"]), date.fromisoformat(request["end"])
     selected = request["selection"]
     legacy = Path(request["legacy"]) if request.get("legacy") else None
+    reserved = {}
+    for batch in request.get("reserved", []):
+        day = date.fromisoformat(batch["start"])
+        until = date.fromisoformat(batch["end"])
+        slots = {(hour, level) for hour in batch["hours"] for level in batch["levels"]}
+        while day < until:
+            reserved.setdefault((batch["variable"], day), set()).update(slots)
+            day += timedelta(days=1)
     required = {(hour, level) for hour in selected["hours"] for level in selected["levels"]}
 
     def missing(var, day):
         path = daily_path(root, var, day)
-        need = required - read_coverage(path, var, day)
+        requested = required - reserved.get((var["id"], day), set())
+        need = requested - read_coverage(path, var, day)
         if need and legacy and not var["pressure"]:
             reuse_hourly(legacy, path, var, day, [hour for hour, _ in sorted(need)])
-            need = required - read_coverage(path, var, day)
+            need = requested - read_coverage(path, var, day)
         return need
 
     for offset in range((end - start).days):
@@ -255,6 +264,12 @@ def plan(request, root):
             return {"start": day.isoformat(), "end": block_end.isoformat(), "variable": var,
                     "hours": hours, "levels": levels}
     return {"start": end.isoformat()}
+
+def missing_hours(request, root):
+    var = request["variable"]
+    day = date.fromisoformat(request["start"])
+    covered = read_coverage(daily_path(root, var, day), var, day)
+    return [hour for hour in request["hours"] if any((hour, level) not in covered for level in request["levels"])]
 
 
 def merge_cds(request, root):
@@ -278,15 +293,17 @@ def merge_gee(request, root):
     fields = {}
     for time, path in request["rasters"].items():
         hour = int(time)
-        array = np.load(path, allow_pickle=False)
         for level in request["levels"]:
             band = var["band"] + (f"_{level}hPa" if level else "")
-            values = array[band]
-            mask = array[band + "_valid"]
-            if level:
-                values, mask = np.roll(values, 720, axis=1), np.roll(mask, 720, axis=1)
-            slab = np.ma.array(values, mask=mask == 0, dtype=np.float32)
-            fields[day, hour, level] = lambda a=slab: a, GEE
+
+            def read_raster(filename=path, key=band, pressure=level):
+                array = np.load(filename, mmap_mode="r", allow_pickle=False)
+                values, mask = array[key], array[key + "_valid"]
+                if pressure:
+                    values, mask = np.roll(values, 720, axis=1), np.roll(mask, 720, axis=1)
+                return np.ma.array(values, mask=mask == 0, dtype=np.float32)
+
+            fields[day, hour, level] = read_raster, GEE
     return {"written": merge_day(daily_path(root, var, day), var, day, fields)}
 
 
@@ -341,7 +358,7 @@ def main():
     root = Path(request["root"])
     if not root.is_dir():
         raise ValueError("ERA5 daily archive directory is unavailable")
-    handlers = {"plan": plan, "cds": merge_cds, "gee": merge_gee, "calendar": calendar_index}
+    handlers = {"plan": plan, "missing_hours": missing_hours, "cds": merge_cds, "gee": merge_gee, "calendar": calendar_index}
     print(json.dumps(handlers[request["action"]](request, root)))
 
 

@@ -31,7 +31,8 @@ ORDER = [
     'verified_archive_files', 'earthcare_local_archive_files', 'archive_scan_status', 'link_samples',
     'download_monitor_samples', 'download_requests', 'download_groups',
     'download_group_members', 'download_request_tasks', 'era5_order_inputs',
-    'era5_order_parts', 'era5_result_manifest', 'era5_result_slices',
+    'era5_order_parts', 'era5_daily_requests', 'era5_daily_plans', 'era5_daily_batches',
+    'era5_result_manifest', 'era5_result_slices',
 ]
 
 
@@ -563,7 +564,7 @@ def main():
                 if name in existing:
                     copy_source_table(args, source, name, 'migration_' + name)
             # Keep generated sequence IDs strictly above historical IDs.
-            for name in ('download_requests', 'download_groups'):
+            for name in ('download_requests', 'download_groups', 'era5_daily_batches'):
                 psql(args, "SELECT setval(pg_get_serial_sequence('" + name +
                      "','id'),GREATEST((SELECT COALESCE(MAX(id),0) FROM " +
                      name + "),1),true)")
