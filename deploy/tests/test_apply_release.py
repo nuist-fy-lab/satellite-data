@@ -19,13 +19,17 @@ class InstallTests(unittest.TestCase):
         self.revision = "b" * 40
         self.bundle = root / "bundle"
         self.site = root / "site"
+        self.template = root / "template"
         self.releases = root / "releases"
         self.previous = self.releases / "previous"
         self.runtime = root / "runtime"
-        for directory in (self.bundle, self.site, self.previous, self.runtime):
+        for directory in (self.bundle, self.site, self.template, self.previous, self.runtime):
             directory.mkdir(parents=True)
         self.link = self.site / "release"
         self.link.symlink_to(self.previous)
+        self.template_link = self.template / "release"
+        self.template_link.symlink_to(self.previous)
+        self.ctl = ["process-compose", "--unix-socket", str(self.runtime / "control.sock")]
         for name in installer.SERVICES:
             (self.previous / name).write_text("previous " + name)
 
@@ -42,7 +46,8 @@ class InstallTests(unittest.TestCase):
         ))
 
     def activate(self):
-        installer.activate(self.bundle, self.revision, self.site, self.releases, self.runtime)
+        installer.activate(self.bundle, self.revision, self.site, self.template,
+                           self.releases, self.runtime, self.ctl)
 
     def test_partial_release_retains_other_services_and_retry_skips_restart(self):
         control, *others = installer.SERVICES
@@ -51,11 +56,24 @@ class InstallTests(unittest.TestCase):
             self.activate()
             current = self.link.resolve()
             self.assertNotEqual(current, self.previous)
+            self.assertEqual(self.template_link.resolve(), current)
             self.assertEqual((current / control).read_bytes(), (self.bundle / control).read_bytes())
             for name in others:
                 self.assertEqual((current / name).read_bytes(), (self.previous / name).read_bytes())
             self.activate()
-        restart.assert_called_once_with(self.site / "ctl", self.runtime, current, control)
+        restart.assert_called_once_with(self.ctl, self.runtime, current, control)
+
+    def test_new_release_with_inherited_binaries_updates_both_links(self):
+        control = installer.SERVICES[0]
+        self.stage(control)
+        (self.previous / control).write_bytes((self.bundle / control).read_bytes())
+        with patch.object(installer, "restart") as restart, patch.object(installer, "check_running"):
+            self.activate()
+        restart.assert_not_called()
+        current = self.link.resolve()
+        self.assertNotEqual(current, self.previous)
+        self.assertEqual(self.template_link.resolve(), current)
+        self.assertEqual(json.loads((current / "ci-build-manifest.json").read_text())["target_sha"], self.revision)
 
     def test_failed_downloader_restart_restores_link_and_restarts_affected_services(self):
         control, downloader, sidecar = installer.SERVICES
@@ -72,6 +90,7 @@ class InstallTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "simulated downloader activation failure"):
                 self.activate()
         self.assertEqual(self.link.resolve(), self.previous)
+        self.assertEqual(self.template_link.resolve(), self.previous)
         current = calls[0][0]
         self.assertEqual(calls, [(current, control), (current, downloader),
                                  (self.previous, control), (self.previous, downloader)])
@@ -87,33 +106,39 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.link.resolve(), self.previous)
 
     def test_restart_allows_graceful_shutdown_before_checking_running_binary(self):
-        ctl = self.site / "ctl"
         name = "satellite-checksum-sidecar"
         with patch.object(installer.subprocess, "run") as run, \
                 patch.object(installer, "process_executables", return_value={name: self.previous / name}), \
                 patch.object(installer, "check_health") as health:
-            installer.restart(ctl, self.runtime, self.previous, name)
+            installer.restart(self.ctl, self.runtime, self.previous, name)
         self.assertGreater(run.call_args.kwargs["timeout"], 30)
         health.assert_called_once_with(self.runtime, name)
 
-    def test_main_installs_at_the_active_c2ln7_site(self):
-        home = self.site.parent
-        site = home / ".config/c2ln7-satellite"
+    def test_main_installs_in_the_current_slurm_site(self):
+        test_home = self.site.parent
+        allocation = test_home / ".local/state/infra-pool/jobs/99501"
+        site = allocation / "stack/science-satellite"
         site.mkdir(parents=True)
-        with patch.object(installer.socket, "gethostname", return_value="c2ln7.cluster"), \
-                patch.object(installer.os, "getuid", return_value=3012), \
-                patch.object(installer.Path, "home", return_value=home), \
+        (site / "release").symlink_to(self.previous)
+        (allocation / "allocation").write_text("99501\tc25017\tdate\t1234\n")
+        active = site.parent / "active"
+        active.touch()
+        with patch.dict(installer.os.environ, {"SLURM_JOB_ID": "99501"}), \
+                patch.object(installer.socket, "gethostname", return_value="c25017.cluster"), \
+                patch.object(installer.Path, "home", return_value=test_home), \
                 patch.object(installer.signal, "signal"), \
                 patch.object(installer.sys, "argv", ["apply-release.py", str(self.bundle), self.revision]), \
+                patch.object(installer, "pool_supervisor", return_value=self.ctl), \
+                patch.object(installer, "satellite_runtime", return_value=self.runtime), \
                 patch.object(installer, "activate") as activate:
-            with self.assertRaisesRegex(SystemExit, "site on c2ln7 is inactive"):
+            with self.assertRaisesRegex(SystemExit, "infra-pool stack is inactive"):
                 installer.main()
             activate.assert_not_called()
-            (site / "active").touch()
+            active.write_text("enabled\n")
             installer.main()
         activate.assert_called_once_with(self.bundle, self.revision, site,
-                                         home / ".local/opt/satellite-data/releases",
-                                         Path("/tmp/c2ln7-satellite-3012"))
+                                         test_home / ".config" / site.name,
+                                         test_home / ".local/opt/satellite-data/releases", self.runtime, self.ctl)
 
 
 if __name__ == "__main__":

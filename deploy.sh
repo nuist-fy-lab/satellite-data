@@ -6,9 +6,10 @@ usage() {
     cat <<'EOF'
 Usage: ./deploy.sh [--dry-run] <ci-latest|ci-pr-N-SHA12> <full commit SHA>
 
-Verify the GitHub release and deploy its service binaries to c2ln7 via c2ln1.
---dry-run verifies the artifacts locally and exits before connecting to c2ln7.
+Verify the GitHub release and deploy its service binaries to the active Slurm infra-pool via c2ln1.
+--dry-run verifies the artifacts locally and exits before connecting to the cluster.
 Set SATELLITE_DEPLOY_PYTHON to select the workstation Python (3.11 or newer).
+Set SATELLITE_DEPLOY_GATEWAY to select the Slurm login host (default c2ln1).
 EOF
 }
 
@@ -27,6 +28,9 @@ revision=$2
 python_bin=${SATELLITE_DEPLOY_PYTHON:-}
 if [[ -z $python_bin ]]; then
     python_bin=$(command -v python3.11 || command -v python3 || true)
+    if command -v uv >/dev/null 2>&1 && ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+        python_bin=$(uv python find --no-project --no-python-downloads '>=3.11' || true)
+    fi
 fi
 if [[ -z $python_bin ]] || ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
     printf 'Python 3.11 or newer is required. Set SATELLITE_DEPLOY_PYTHON if needed.\n' >&2
@@ -49,25 +53,42 @@ quote_shell() {
 }
 
 remote=$(cat <<'REMOTE'
-set -eu
-test "$(hostname -s)" = c2ln7
-if ! command -v python3.11 >/dev/null 2>&1; then
-    . /etc/profile.d/modules.sh
-    module load python/3.11.12
+set -euo pipefail
+allocations=$(squeue --noheader --user "$(id -un)" --name infra-pool --states RUNNING --format '%i %D %N')
+job=
+while read -r candidate nodes hostname; do
+    [[ $candidate =~ ^[0-9]+$ && $nodes == 1 && $hostname =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || continue
+    [[ -s "$HOME/.local/state/infra-pool/jobs/$candidate/stack/active" ]] || continue
+    if [[ -n $job ]]; then
+        printf 'Multiple running infra-pool allocations have an active marker\n' >&2
+        exit 1
+    fi
+    job=$candidate
+    node=$hostname
+done <<< "$allocations"
+if [[ -z $job ]]; then
+    printf 'No active single-node infra-pool allocation found\n' >&2
+    exit 1
 fi
-runtime="/tmp/c2ln7-satellite-$(id -u)"
-test -d "$runtime" && test -O "$runtime" && test ! -L "$runtime" || exit 1
+printf 'Deploying to infra-pool job %s on %s\n' "$job" "$node"
+installer=$(cat <<'INSTALL'
+set -euo pipefail
+[[ "${SLURM_JOB_ID:-}" == "$2" && "$(hostname -s)" == "${3%%.*}" ]]
 umask 077
-incoming=$(mktemp -d "$runtime/deploy.XXXXXXXX")
+incoming=$(mktemp -d "${TMPDIR:-/tmp}/satellite-deploy.XXXXXXXX")
 trap 'rm -rf -- "$incoming"' EXIT
 tar -xf - -C "$incoming"
-python3.11 "$incoming/apply-release.py" "$incoming/bundle" "$1"
+python_bin=$(command -v python3.11 || command -v python3 || true)
+if [[ -z $python_bin ]] || ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    python_bin="$HOME/miniconda3/bin/python"
+fi
+PYTHONDONTWRITEBYTECODE=1 "$python_bin" "$incoming/apply-release.py" "$incoming/bundle" "$1"
+INSTALL
+)
+exec srun --jobid="$job" --nodelist="$node" --immediate=10 --overlap --nodes=1 --ntasks=1 --cpus-per-task=1 \
+    bash -c "$installer" deploy "$1" "$job" "$node"
 REMOTE
 )
-remote_command="bash -c $(quote_shell "$remote") deploy $revision"
-ssh_options=(-T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8)
-gateway_command="ssh ${ssh_options[*]} c2ln7 $(quote_shell "$remote_command")"
-# The gateway receives the locally assembled and quoted inner SSH command.
-# shellcheck disable=SC2029
-COPYFILE_DISABLE=1 tar -cf - -C "$root/deploy" apply-release.py -C "$work" bundle |
-    ssh "${ssh_options[@]}" c2ln1 "$gateway_command"
+COPYFILE_DISABLE=1 tar --format=ustar -cf - -C "$root/deploy" apply-release.py -C "$work" bundle |
+    ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 \
+        -- "${SATELLITE_DEPLOY_GATEWAY:-c2ln1}" "bash -c $(quote_shell "$remote") deploy $revision"

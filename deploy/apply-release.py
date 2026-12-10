@@ -11,13 +11,13 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 
 
-PRODUCTION_NODE = "c2ln7"
 SERVICES = ("satellited", "satellite-data-downloader", "satellite-checksum-sidecar")
 
 
@@ -52,7 +52,7 @@ def bundle_digests(bundle, revision):
 
 def process_executables(ctl):
     rows = json.loads(subprocess.check_output(
-        [str(ctl), "process", "list", "-o", "json"], timeout=5,
+        [*ctl, "process", "list", "-o", "json"], stderr=subprocess.PIPE, timeout=5,
     ))
     if isinstance(rows, dict):
         rows = rows.get("data", rows.get("processes", []))
@@ -71,7 +71,7 @@ def check_health(runtime, name):
                      "http://localhost/healthz"])
     else:
         return
-    if json.loads(subprocess.check_output(args, timeout=4)).get("status") != "ok":
+    if json.loads(subprocess.check_output(args, stderr=subprocess.PIPE, timeout=4)).get("status") != "ok":
         raise RuntimeError(name + " health check failed")
 
 
@@ -86,7 +86,7 @@ def check_running(ctl, runtime, expected):
 def restart(ctl, runtime, directory, name):
     # Process Compose waits through graceful shutdown before starting the
     # replacement. The checksum sidecar may use all 30 seconds.
-    subprocess.run([str(ctl), "process", "restart", name], check=True, timeout=90)
+    subprocess.run([*ctl, "process", "restart", name], check=True, stderr=subprocess.PIPE, timeout=90)
     deadline = time.monotonic() + 50
     while time.monotonic() < deadline:
         try:
@@ -108,8 +108,7 @@ def point_release(link, target):
 
 
 def install(bundle, selected, previous, releases, revision, expected):
-    node = PRODUCTION_NODE.removeprefix("c2")
-    directory = Path(tempfile.mkdtemp(prefix=f"satellite-{node}-ci-{revision[:12]}-", dir=str(releases)))
+    directory = Path(tempfile.mkdtemp(prefix=f"satellite-ci-{revision[:12]}-", dir=releases))
     try:
         for name, checksum in expected.items():
             source = bundle if name in selected else previous
@@ -129,25 +128,31 @@ def install(bundle, selected, previous, releases, revision, expected):
     return directory
 
 
-def activate(bundle, revision, site, releases, runtime):
+def activate(bundle, revision, site, template, releases, runtime, ctl):
     selected = bundle_digests(bundle, revision)
-    link, ctl = site / "release", site / "ctl"
+    link = site / "release"
+    template_link = template / "release"
     with (site / ".release-deploy.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Another deployment holds the release lock")
-        previous_link = os.readlink(str(link))
+        previous_link = os.readlink(link)
+        previous_template = os.readlink(template_link)
         previous = link.resolve(strict=True)
         releases = releases.resolve(strict=True)
-        if previous.parent != releases:
-            raise RuntimeError("Active release is outside the installed release directory")
+        if previous.parent != releases or template_link.resolve(strict=True).parent != releases:
+            raise RuntimeError("A release link points outside the installed release directory")
         existing = {name: digest(previous / name) for name in SERVICES}
         check_running(ctl, runtime, existing)
         expected = {name: selected.get(name, existing[name]) for name in SERVICES}
         changed = [name for name in SERVICES if expected[name] != existing[name]]
-        if not changed:
-            print("Service binaries already active at", previous)
+        current_manifest = previous / "ci-build-manifest.json"
+        active_revision = json.loads(current_manifest.read_text()).get("target_sha") if current_manifest.is_file() else None
+        if not changed and active_revision == revision:
+            if template_link.resolve() != previous:
+                point_release(template_link, previous)
+            print("Release", revision, "is already active at", previous, "(verified; no restarts)", flush=True)
             return
 
         directory = install(bundle, selected, previous, releases, revision, expected)
@@ -159,23 +164,72 @@ def activate(bundle, revision, site, releases, runtime):
                 attempted.append(name)
                 restart(ctl, runtime, directory, name)
             check_running(ctl, runtime, expected)
+            point_release(template_link, directory)
         except BaseException as error:
-            if os.readlink(str(link)) == str(directory):
+            if os.readlink(link) == str(directory):
                 print("Activation failed: {}. Restoring {}".format(error, previous), file=sys.stderr, flush=True)
                 point_release(link, previous_link)
-                for name in attempted:
-                    try:
-                        restart(ctl, runtime, previous, name)
-                    except Exception as error:
-                        print("Rollback restart failed for " + name + ": " + str(error), file=sys.stderr)
-                check_running(ctl, runtime, existing)
+                try:
+                    if os.readlink(template_link) == str(directory):
+                        point_release(template_link, previous_template)
+                finally:
+                    for name in attempted:
+                        try:
+                            restart(ctl, runtime, previous, name)
+                        except Exception as restart_error:
+                            print(f"Rollback restart failed for {name}: {restart_error}", file=sys.stderr)
+                    check_running(ctl, runtime, existing)
                 print("Previous release is healthy", file=sys.stderr)
             raise
-        print("Active", revision, "restarted", ", ".join(changed))
+        print("Active", revision, "restarted", ", ".join(changed) or "none", flush=True)
 
 
 def interrupted(number, _frame):
     raise RuntimeError("Deployment interrupted by signal " + str(number))
+
+
+def process_environment(process):
+    return dict(field.split(b"=", 1)
+                for field in (process / "environ").read_bytes().split(b"\0") if b"=" in field)
+
+
+def pool_site(home, job):
+    allocation = home / ".local/state/infra-pool/jobs" / job
+    node = socket.gethostname().split(".", 1)[0]
+    recorded = (allocation / "allocation").read_text().strip().split("\t", 2)
+    stack = allocation / "stack"
+    if recorded[:2] != [job, node] or not (stack / "active").read_text().strip():
+        raise RuntimeError("The selected infra-pool stack is inactive on this node")
+    sites = [site for site in stack.glob("*-satellite") if (site / "release").is_symlink()]
+    if len(sites) != 1:
+        raise RuntimeError("Expected one Satellite site in the active infra-pool")
+    return sites[0]
+
+
+def pool_supervisor(job):
+    control = Path(f"/tmp/infra-pool-{os.getuid()}/control.sock")
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(5)
+        connection.connect(str(control))
+        peer = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    pid, uid, _ = struct.unpack("3i", peer)
+    process = Path("/proc") / str(pid)
+    if uid != os.getuid() or process_environment(process).get(b"SLURM_JOB_ID") != job.encode():
+        raise RuntimeError("Process Compose socket does not belong to the selected infra-pool")
+    return [str(process / "exe"), "--unix-socket", str(control)]
+
+
+def satellite_runtime(ctl, job):
+    executable = process_executables(ctl).get("satellited")
+    if executable is None:
+        raise RuntimeError("satellited is not running in the selected infra-pool")
+    env = process_environment(executable.parent)
+    if env.get(b"SLURM_JOB_ID") != job.encode():
+        raise RuntimeError("satellited belongs to a different Slurm allocation")
+    runtime = Path(os.fsdecode(env.get(b"XDG_RUNTIME_DIR", b"")))
+    if not runtime.is_absolute() or runtime.is_symlink() or not runtime.is_dir() or runtime.stat().st_uid != os.getuid():
+        raise RuntimeError("satellited has no owner-controlled runtime directory")
+    return runtime
 
 
 def main():
@@ -183,19 +237,20 @@ def main():
     parser.add_argument("bundle", type=Path)
     parser.add_argument("revision")
     args = parser.parse_args()
-    if socket.gethostname().split(".", 1)[0] != PRODUCTION_NODE:
-        parser.error(f"Run the installer on {PRODUCTION_NODE}")
+    job = os.environ.get("SLURM_JOB_ID", "")
+    if not re.fullmatch(r"[0-9]+", job):
+        parser.error("Run the installer inside the active infra-pool allocation")
     if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
         parser.error("Expected a full commit SHA")
     signal.signal(signal.SIGHUP, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
-    home = Path.home()
-    site = home / ".config" / f"{PRODUCTION_NODE}-satellite"
-    runtime = Path(f"/tmp/{PRODUCTION_NODE}-satellite-{os.getuid()}")
+    service_home = Path.home()
     try:
-        if not (site / "active").is_file():
-            raise RuntimeError(f"The Satellite site on {PRODUCTION_NODE} is inactive")
-        activate(args.bundle, args.revision, site, home / ".local/opt/satellite-data/releases", runtime)
+        site = pool_site(service_home, job)
+        ctl = pool_supervisor(job)
+        runtime = satellite_runtime(ctl, job)
+        activate(args.bundle, args.revision, site, service_home / ".config" / site.name,
+                 service_home / ".local/opt/satellite-data/releases", runtime, ctl)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit("deploy: " + str(error))
 

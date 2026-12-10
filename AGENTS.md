@@ -13,7 +13,7 @@
 
 ## 开发、测试与 CI/CD
 
-- **在本机工作区编辑源码并运行测试。** `c2ln7` 生产节点只安装 GitHub Actions 发布并经校验的静态产物（`CGO_ENABLED=0`、`GOOS=linux`、`GOARCH=amd64`、`GOAMD64=v1`）。
+- **在本机工作区编辑源码并运行测试。** 生产应用池安装 GitHub Actions 发布并经校验的静态产物（`CGO_ENABLED=0`、`GOOS=linux`、`GOARCH=amd64`、`GOAMD64=v1`）。
 - **本仓库为公开仓库，CI/CD 固定使用 GitHub 托管的 `ubuntu-latest` Runner**（不要切到仅用于私有仓库的 `c2ln1-org` ghpool）。流水线按 `deploy/ci/plan.py` 的局部依赖图增量触发模块测试、构建与 `ci-latest` / `ci-pr-<num>-<sha12>` 发布，详见 `docs/ci-cd.md`。
 - 提交前按改动范围执行本地验证：
   - 修改 Go 代码后运行 `gofmt`、`go vet`、`go test`。涉及 `internal/state`、`internal/downloadcoord`、`internal/httpapi`、`internal/central`、`internal/egress`、`internal/dataplane/{access,store,server,transfer,pipeline}` 时补充 `go test -race`。
@@ -21,18 +21,18 @@
   - 部署、维护和迁移脚本以 Python 3.11 为最低支持版本。改动 `deploy/` 后运行 `PYTHONDONTWRITEBYTECODE=1 python3.11 -m unittest discover -s deploy/ci/tests -v`、`python3.11 -m unittest discover -s deploy/tests -p 'test_*.py'` 与 `bash -n deploy/publish-ci-release.sh`。
 - 保持 Go 纯静态可编译（无 CGO 依赖）与目录职责清晰，不引入与目标无关的框架或外部构建链。
 
-## `c2ln7` 生产部署与运维
+## 生产应用池部署与运维
 
-- **单主与进程管理。** 集群家目录共享 GPFS，生产应用使用 `SATELLITE_REQUIRE_HOST=c2ln7` 和站点 `active` 标记。应用的 Process Compose 配置在 `~/.config/c2ln7-satellite/`，数据库配置在 `~/.config/c2ln7-postgresql/`。分别使用站点的 `ctl process list -o json` 查看状态，通过 `ctl process restart <name>` 重启指定进程。三个应用进程为 `satellited`、`satellite-data-downloader` 和 `satellite-checksum-sidecar`，应用站点还管理网页入口和下载出口隧道。`c2ln6` 的两个站点已停用。
-- **运行目录与状态。** 应用的私有 Unix Socket 位于节点本地 `/tmp/c2ln7-satellite-3012/`，该目录用作 `$XDG_RUNTIME_DIR`，权限为 `0700`。控制面使用 `satellite-data/central.sock` 和 `satellite-data/archive-events.sock`，下载器使用 `satellite-data-downloader/downloader.sock`，应用 Process Compose 使用 `control.sock`。`satellited` 在 `127.0.0.1:8787` 提供 HTTP 服务。PostgreSQL 使用同一运行目录下的 `nsmc-postgresql/` 套接字目录，数据目录仍位于 `nuist_data1`。下载器状态库位于共享 GPFS 上的 `~/.local/state/satellite-data-downloader/downloader.sqlite3`。
+- **单主与进程管理。** Slurm 的 `infra-pool` 运行生产服务。分配记录和运行配置在共享 GPFS 的 `~/.local/state/infra-pool/jobs/<作业 ID>/`，其中 `stack/active` 标记启用的配置。Process Compose 通过计算节点本地的 `/tmp/infra-pool-<UID>/control.sock` 管理 `satellited`、下载器、校验进程及网络服务。`~/.config/c2ln7-satellite/` 是 Satellite 站点模板。
+- **运行目录与状态。** 控制面的私有套接字为 `$XDG_RUNTIME_DIR/satellite-data/central.sock` 和 `$XDG_RUNTIME_DIR/satellite-data/archive-events.sock`，下载器为 `$XDG_RUNTIME_DIR/satellite-data-downloader/downloader.sock`。`satellited` 在 `127.0.0.1:8787` 提供 HTTP 服务。PostgreSQL 使用同一运行目录下的 `nsmc-postgresql/` 套接字，数据目录位于 `nuist_data1`。下载器状态库位于共享 GPFS 上的 `~/.local/state/satellite-data-downloader/downloader.sqlite3`。
 - **归档与暂存。** 通用归档为 `/misc/nuist_data1/public_sharing/Satellite_DATA`。下载器启用 `SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY`，按 `goes/GOES-*` 与 `himawari/Himawari-*` 归档。EarthCARE 按 `earthcare/<产品代码>/<YYYYMMDD>/` 归档，日期取文件名中的观测起始时间。Himawari-9 历史资料归档于 `himawari/Himawari-9/AHI/historical`，保留产品及分段目录。ERA5 逐小时资料按变量和 UTC 日期写入 `Satellite_DATA/era5` 的 `SingleLayer` 或 `PressureLayer`，详细配置见 [集中访问](docs/central-access.md)。`public_sharing/ERA5` 存放历史资料及 CDS 原始结果。下载默认暂存于 `~/.local/state/satellite-data-downloader/delivery`，另配置 `SATDOWN_DATA1_DOWNLOAD_ROOT` 用于 `nuist_data1` 上的暂存。
 - **内存目标。** `satellited`、下载器与校验进程的 Go `GOMEMLIMIT` 分别为 `256MiB`、`96MiB` 和 `32MiB`。这是运行时内存软目标。核查内存时以节点实测为准。
 
 ### 发布与回滚
 
 - GitHub Actions 发布并读回校验产物。生产安装与重启单独执行。安装前核对发布目标提交、`build-manifest.json` 和 `SHA256SUMS`。
-- 从工作站运行 `./deploy.sh [--dry-run] <CI 发布标签> <完整提交 SHA>` 安装二进制。预检在本地下载并校验产物。执行安装时通过 `c2ln1` 连接 `c2ln7`，按二进制变化重启进程，验收失败时尝试恢复上一个发布。
-- 生产版本安装到 `~/.local/opt/satellite-data/releases/` 下的独立目录，通过 `~/.config/c2ln7-satellite/release` 原子切换，保留原链接目标和配置以供回滚。以节点主机名和实际链接为准，迁移前的产物目录可以带旧节点编号。共享的 `~/.local/opt/satellite-data/current` 属于旧部署。
+- 生产二进制发布统一使用 `./deploy.sh [--dry-run] <CI 发布标签> <完整提交 SHA>`。脚本经 Slurm 登录节点发现当前 `infra-pool` 分配并进入作业执行安装。归档索引由服务启动后在后台更新。
+- 生产版本安装到 `~/.local/opt/satellite-data/releases/` 下的独立目录，先原子切换运行站点的 `release` 链接，验收通过后同步站点模板的 `release` 链接。保留上一版本以供回滚。
 - 按变更范围重启进程。出口策略和监控由 `satellited` 加载，可单独重启控制面。控制面与数据面协议有变更时，部署匹配版本，按 `satellited`、下载器、校验进程的顺序重启。切换后核对 Process Compose 状态、控制面 `/healthz`、下载器私有 Socket 及相关功能读回。
 - 涉及数据库、凭据或归档目录迁移时，先停受影响的进程并备份。保留历史数据、主密钥和队列状态。
 

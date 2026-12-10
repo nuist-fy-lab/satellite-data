@@ -109,26 +109,23 @@ or restart production services.
 
 ## Production install / 生产安装
 
-Run from the workstation with Bash, Python 3.11 or newer, GitHub CLI and SSH
-access via `c2ln1` to `c2ln7`. Use the full commit SHA of the CI release.
-Set `SATELLITE_DEPLOY_PYTHON` if the workstation interpreter is outside
-`PATH`. On `c2ln7`, the installer uses `python3.11` and loads the cluster's
-`python/3.11.12` module when needed. The production site's
-`~/.config/c2ln7-satellite/active` marker must be present.
-For maintenance and migration tools that import `sqlite3`, use a Python
-3.11 environment with that module available, such as the site's `fzr`
-Conda environment.
+Run `deploy.sh` from the workstation with Bash, GitHub CLI, Python 3.11
+or newer, and SSH access to the Slurm login host. Use the full commit SHA
+of the CI release. The script discovers the running `infra-pool` allocation
+with an active stack and uses `srun` to reach its compute node.
+`SATELLITE_DEPLOY_GATEWAY` overrides the default login host `c2ln1`.
+`SATELLITE_DEPLOY_PYTHON` selects the local interpreter if needed.
 
 ```sh
 ./deploy.sh --dry-run ci-latest <full-commit-sha>
 ./deploy.sh ci-latest <full-commit-sha>
 ```
 
-校验 GitHub 发布目标、资产 SHA-256、构建清单和 `SHA256SUMS` 后，脚本在
-`c2ln7` 安装服务二进制并原子切换 `~/.config/c2ln7-satellite/release`。仅重启
-内容变化的服务，按控制面、下载器、校验进程的顺序执行。检查运行中的二进制、
-控制面 HTTP 和下载器 Unix Socket。激活失败时尝试切回上一个版本并恢复已尝试
-重启的服务。`--dry-run` 只下载和校验，适用于部署前核对提交和产物来源。
+脚本校验发布目标、资产 SHA-256、构建清单和 `SHA256SUMS`，然后在当前应用池
+原子切换 `release` 链接。仅重启二进制有变化的服务，顺序为控制面、下载器、
+校验进程。运行版本和健康检查通过后，同步站点模板的 `release` 链接，供后续分配
+使用。激活失败时恢复上一版本。再次部署相同版本会校验运行状态并跳过重启。
+`--dry-run` 只在本地下载和校验制品。
 
 也可以指定 `ci-pr-<number>-<sha12>`。部分发布沿用当前版本中未提供的服务
 二进制，安装前须核对其与发布基线的兼容性。使用此脚本执行二进制更新，
@@ -159,4 +156,4 @@ python3.11 deploy/ci/plan.py --base <published-or-merge-base-sha> --head HEAD
 ```
 
 Builds and service integration tests run in GitHub Actions. Production
-installations on `c2ln7` consume the verified CI artifacts.
+installations in `infra-pool` consume the verified CI artifacts.
