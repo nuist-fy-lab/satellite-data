@@ -49,15 +49,26 @@ type ReservedCapacity struct {
 	UnsizedFiles int64 `json:"unsized_files"`
 }
 
+type ArchiveProofQuery struct {
+	Path         string `json:"path"`
+	Size         int64  `json:"size"`
+	MtimeNS      int64  `json:"mtime_ns"`
+	CollectionID string `json:"collection_id"`
+	GranuleID    string `json:"granule_id"`
+	AssetID      string `json:"asset_id"`
+	URL          string `json:"url"`
+}
+
 type ProviderStatus struct {
-	SourceID            string         `json:"source_id"`
-	Enabled             bool           `json:"enabled"`
-	TransferConcurrency int            `json:"transfer_concurrency"`
-	VerifyConcurrency   int            `json:"verify_concurrency"`
-	AdaptiveConcurrency int            `json:"adaptive_concurrency"`
-	ActiveTransfers     int            `json:"active_transfers"`
-	BytesPerSecond      float64        `json:"bytes_per_second"`
-	AuthRef             string         `json:"auth_ref,omitempty"`
-	AuthConfigured      bool           `json:"auth_configured"`
-	States              map[string]int `json:"states"`
+	SourceID                   string         `json:"source_id"`
+	Enabled                    bool           `json:"enabled"`
+	TransferConcurrency        int            `json:"transfer_concurrency"`
+	VerifyConcurrency          int            `json:"verify_concurrency"`
+	AdaptiveConcurrency        int            `json:"adaptive_concurrency"`
+	ActiveTransfers            int            `json:"active_transfers"`
+	BytesPerSecond             float64        `json:"bytes_per_second"`
+	ArchiveCheckBytesPerSecond *float64       `json:"archive_check_bytes_per_second,omitempty"`
+	AuthRef                    string         `json:"auth_ref,omitempty"`
+	AuthConfigured             bool           `json:"auth_configured"`
+	States                     map[string]int `json:"states"`
 }

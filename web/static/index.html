@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=49">
+  <link rel="stylesheet" href="/styles.css?v=50">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -610,6 +610,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=70"></script>
+  <script type="module" src="/app.js?v=71"></script>
 </body>
 </html>

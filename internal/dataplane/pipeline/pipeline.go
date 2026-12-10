@@ -75,8 +75,9 @@ type providerFlow struct {
 	sync.Mutex
 	limit, initial, active, successes int
 	bytes, lastBytes                  int64
+	archiveBytes, lastArchiveBytes    int64
 	lastSample                        time.Time
-	rate                              float64
+	rate, archiveRate                 float64
 	gap                               time.Duration
 	nextStart                         time.Time
 	errorRate                         float64
@@ -214,6 +215,12 @@ func (f *providerFlow) addBytes(n int64) {
 	f.Unlock()
 }
 
+func (f *providerFlow) addArchiveBytes(n int64) {
+	f.Lock()
+	f.archiveBytes += n
+	f.Unlock()
+}
+
 // probeProgress performs additive concurrency exploration without waiting for
 // whole-file completion. It observes *aggregate useful bytes*, is capped by
 // configured concurrency and backs off after real upstream congestion.
@@ -293,15 +300,17 @@ func (f *providerFlow) lowThroughputThreshold(policy config.LowThroughputPolicy)
 	return threshold
 }
 
-func (f *providerFlow) snapshot() (limit, active int, rate float64) {
+func (f *providerFlow) snapshot() (limit, active int, rate, archiveRate float64) {
 	f.Lock()
 	defer f.Unlock()
-	now := time.Now()
-	if !f.lastSample.IsZero() && now.Sub(f.lastSample) >= time.Second {
-		f.rate = float64(f.bytes-f.lastBytes) / now.Sub(f.lastSample).Seconds()
+	now := f.clock()
+	if elapsed := now.Sub(f.lastSample); !f.lastSample.IsZero() && elapsed >= time.Second {
+		f.rate = float64(f.bytes-f.lastBytes) / elapsed.Seconds()
+		f.archiveRate = float64(f.archiveBytes-f.lastArchiveBytes) / elapsed.Seconds()
 		f.lastSample, f.lastBytes = now, f.bytes
+		f.lastArchiveBytes = f.archiveBytes
 	}
-	return f.limit, f.active, f.rate
+	return f.limit, f.active, f.rate, f.archiveRate
 }
 
 func New(cfg config.Config, state *store.Store, accessManager *access.Manager) (*Runtime, error) {
@@ -399,14 +408,18 @@ func (r *Runtime) ProviderStatuses(ctx context.Context) ([]model.ProviderStatus,
 		if counts == nil {
 			counts = map[string]int{}
 		}
-		limit, _, rate := r.flows[item.SourceID].snapshot()
+		limit, _, rate, archiveRate := r.flows[item.SourceID].snapshot()
 		active := providerActiveTransfers(counts)
-		out = append(out, model.ProviderStatus{
+		status := model.ProviderStatus{
 			SourceID: item.SourceID, Enabled: item.Enabled,
 			TransferConcurrency: item.TransferConcurrency, VerifyConcurrency: item.VerifyConcurrency,
 			AdaptiveConcurrency: limit, ActiveTransfers: active, BytesPerSecond: rate,
 			AuthRef: item.AuthRef, AuthConfigured: configured[item.SourceID], States: counts,
-		})
+		}
+		if counts["archive_check"]+counts["archive_checking"] > 0 {
+			status.ArchiveCheckBytesPerSecond = &archiveRate
+		}
+		out = append(out, status)
 	}
 	return out, nil
 }

@@ -3,15 +3,19 @@ package access
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/auth"
+	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/transfer"
 )
 
@@ -87,6 +91,45 @@ func (m *Manager) Resolve(ctx context.Context, source, _ string, timeout time.Du
 	}
 	client := &http.Client{Transport: &centralTransport{manager: m, source: source}}
 	return Route{Transfer: transfer.NewHTTP(client, timeout)}, nil
+}
+
+func (m *Manager) EarthCAREArchiveSHA256(ctx context.Context, query model.ArchiveProofQuery) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	payload, err := json.Marshal(query)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://central/v1/earthcare/archive-proof", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("%w: archive proof lookup", ErrCentralUnavailable)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", nil // Compatibility with a centre predating the proof endpoint.
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("archive proof lookup: HTTP %d", resp.StatusCode)
+	}
+	var proof struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&proof); err != nil {
+		return "", errors.New("invalid archive proof response")
+	}
+	if proof.SHA256 == "" {
+		return "", nil
+	}
+	digest, err := hex.DecodeString(proof.SHA256)
+	if err != nil || len(digest) != sha256.Size {
+		return "", errors.New("invalid archive proof SHA-256")
+	}
+	return hex.EncodeToString(digest), nil
 }
 
 func (m *Manager) HasUsableRoute(ctx context.Context, source, _ string, _ time.Duration) bool {

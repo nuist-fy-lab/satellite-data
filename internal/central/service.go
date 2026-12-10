@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/egress"
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
@@ -29,6 +30,7 @@ var ErrChangedCredential = errors.New("Copernicus job credential changed; restor
 type Service struct {
 	Store         *Store
 	DailyArchive  *era5daily.Runtime
+	ArchiveSHA256 func(context.Context, dataplanemodel.ArchiveProofQuery) (string, error)
 	clientFactory func(*url.URL) *http.Client
 	egress        *egress.Pool
 	cdsEgress     *egress.Pool

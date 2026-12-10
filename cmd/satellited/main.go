@@ -177,6 +177,7 @@ func main() {
 	}
 	defer authStore.Close()
 	centralService := central.NewService(centralStore)
+	centralService.ArchiveSHA256 = store.EarthCAREArchiveSHA256
 	centralService.DailyArchive = &era5daily.Runtime{
 		Root:   envOr("SATELLITE_ERA5_DAILY_ROOT", filepath.Join(*archiveRoot, "era5")),
 		Legacy: os.Getenv("SATELLITED_ERA5_ARCHIVE"),

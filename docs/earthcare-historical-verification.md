@@ -1,14 +1,18 @@
 # EarthCARE historical archive verification
 
 An EarthCARE order held during the shared archive move enters archive
-reconciliation when the downloader restarts. A worker streams the listed
-ESA asset through the centre and compares its full SHA-256 with the file in
-the task's archive directory. A match completes the original task and
-enqueues the usual archive-index notification in the same transaction.
-An interrupted check resumes from the queue, and an integrity conflict stays
-in `archive_review` for inspection. Retrying that task repeats the check.
-This process uses the existing EarthCARE transfer limit and writes no staging
-copy. The historical verifier below also covers files without an order.
+reconciliation when the downloader restarts. New EarthCARE tasks with a known
+asset size and an existing target file enter reconciliation on submission.
+The worker rehashes the file
+against an existing proof for the same archive path, file metadata and
+official asset when available. Otherwise it compares each chunk of the ESA
+stream with the archived file, computing one SHA-256 and stopping at the
+first mismatch. A match completes the original task and enqueues the archive
+index notification in the same transaction. An interrupted check returns to
+the queue, and an integrity conflict stays in `archive_review` for inspection.
+This process uses the EarthCARE transfer limit and reads the archive in place.
+The download page's reconciliation badge shows the queue count and upstream
+read rate. The historical verifier below also covers files without an order.
 
 The existing shared archive is read-only to this job. Verification does not
 move, rename or delete files. The centre SQLite index and a separate `0600`

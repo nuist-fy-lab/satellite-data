@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	"golang.org/x/net/publicsuffix"
@@ -106,7 +107,31 @@ func (s *Service) Gateway() http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]any{"providers": status})
 	})
 	mux.HandleFunc("POST /v1/fetch", s.fetch)
+	mux.HandleFunc("POST /v1/earthcare/archive-proof", s.earthCAREArchiveProof)
 	return mux
+}
+
+func (s *Service) earthCAREArchiveProof(w http.ResponseWriter, r *http.Request) {
+	if s.ArchiveSHA256 == nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	defer r.Body.Close()
+	var query dataplanemodel.ArchiveProofQuery
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&query); err != nil ||
+		query.Path == "" || query.Size <= 0 || query.GranuleID == "" || query.URL == "" ||
+		!strings.HasPrefix(query.CollectionID, "earthcare:") {
+		http.Error(w, "invalid EarthCARE archive proof query", http.StatusBadRequest)
+		return
+	}
+	digest, err := s.ArchiveSHA256(r.Context(), query)
+	if err != nil {
+		http.Error(w, "archive proof query unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"sha256": digest})
 }
 
 func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {

@@ -195,7 +195,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err)
 		return
 	}
-	task, created, err := s.store.Enqueue(r.Context(), spec)
+	task, created, err := s.pipeline.Enqueue(r.Context(), spec)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return

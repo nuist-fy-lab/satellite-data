@@ -124,6 +124,18 @@ test('satellite transfer monitoring excludes ERA5 and CAMS from totals, charts a
   assert.doesNotMatch(h.element('#download-providers').innerHTML, /ERA5|CAMS/i);
 });
 
+test('archive reconciliation reports upstream throughput separately', () => {
+  const h = harness();
+  h.run(`renderDownloadProviders([{
+    source_id:'earthcare', enabled:true, bytes_per_second:0,
+    archive_check_bytes_per_second:2*1024*1024, states:{archive_check:11, archive_checking:2},
+  }]);`);
+  const html = h.element('#download-providers').innerHTML;
+  assert.match(html, /<b>速度<\/b><span>0 B\/s<\/span>/);
+  assert.match(html, /<b>归档核销<\/b><span>13 · 2\.0 MiB\/s<\/span>/);
+  assert.equal(h.element('#download-kpi-rate').textContent, '0 B/s');
+});
+
 test('timestamps handle offsets and date rollover without using the browser timezone', () => {
   const h = harness();
   assert.equal(h.context.downloadTimestamp('2026-10-06T00:30:00+08:00', 'UTC'), '2026-10-05 16:30 UTC');

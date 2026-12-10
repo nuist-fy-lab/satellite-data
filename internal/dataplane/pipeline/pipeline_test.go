@@ -93,7 +93,7 @@ func TestProviderFlowAdaptsWithinCeiling(t *testing.T) {
 		t.Fatal("flow exceeded concurrency limit")
 	}
 	flow.finish(false, true, 4)
-	limit, active, _ := flow.snapshot()
+	limit, active, _, _ := flow.snapshot()
 	if limit != 2 || active != 3 || flow.gap != 400*time.Millisecond {
 		t.Fatalf("after throttle: limit=%d active=%d", limit, active)
 	}
@@ -109,7 +109,7 @@ func TestProviderFlowAdaptsWithinCeiling(t *testing.T) {
 		}
 		flow.finish(true, false, 4)
 	}
-	limit, _, _ = flow.snapshot()
+	limit, _, _, _ = flow.snapshot()
 	if limit != 3 {
 		t.Fatalf("expected additive recovery, got %d", limit)
 	}
@@ -126,6 +126,61 @@ func TestProviderFlowAdaptsWithinCeiling(t *testing.T) {
 	}
 	if flow.limit != 4 || flow.gap != 100*time.Millisecond {
 		t.Fatalf("success recovery not bounded: limit=%d gap=%s", flow.limit, flow.gap)
+	}
+}
+
+func TestArchiveReadbackRateIsSeparateFromDownloadRate(t *testing.T) {
+	now := time.Now()
+	flow := &providerFlow{lastSample: now, now: func() time.Time { return now }}
+	flow.addBytes(400)
+	flow.addArchiveBytes(3000)
+	now = now.Add(2 * time.Second)
+	_, _, download, archive := flow.snapshot()
+	if download != 200 || archive != 1500 {
+		t.Fatalf("download=%v archive=%v", download, archive)
+	}
+	now = now.Add(time.Second)
+	_, _, download, archive = flow.snapshot()
+	if download != 0 || archive != 0 {
+		t.Fatalf("idle download=%v archive=%v", download, archive)
+	}
+}
+
+func TestEarthCAREEnqueueChecksExistingFileBeforeTransfer(t *testing.T) {
+	root := t.TempDir()
+	state, err := store.Open(filepath.Join(t.TempDir(), "tasks.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	runtime := &Runtime{store: state, cfg: config.Config{ArchiveRoot: root}, provider: map[string]config.Provider{
+		"earthcare": {Enabled: true},
+	}}
+	ctx := t.Context()
+	spec := model.TaskSpec{SourceID: "earthcare", CollectionID: "earthcare:collection", GranuleID: "earthcare:item",
+		AssetID: "h5", Name: "asset.h5", URL: "https://catalog.maap.eo.esa.int/asset.h5", RelativeDir: "ACM_CAP_2B/20261210", Size: 42}
+	path := filepath.Join(root, spec.RelativeDir, spec.Name)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, spec.Size), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec.Key = "existing"
+	checked, created, err := runtime.Enqueue(ctx, spec)
+	if err != nil || !created || checked.State != "archive_check" {
+		t.Fatalf("existing file entered regular download: %+v created=%v err=%v", checked, created, err)
+	}
+	duplicate := spec
+	duplicate.Key, duplicate.CollectionID = "alias", "earthcare:another-collection"
+	same, created, err := runtime.Enqueue(ctx, duplicate)
+	if err != nil || created || same.ID != checked.ID {
+		t.Fatalf("equivalent asset received a second task: %+v created=%v err=%v", same, created, err)
+	}
+	spec.Key, spec.Name = "missing", "missing.h5"
+	queued, created, err := runtime.Enqueue(ctx, spec)
+	if err != nil || !created || queued.State != "queued" {
+		t.Fatalf("missing file was not queued: %+v created=%v err=%v", queued, created, err)
 	}
 }
 

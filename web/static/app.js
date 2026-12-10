@@ -4888,6 +4888,8 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
     const verifyLimit = item.verify_concurrency || 0;
     const transferLimit = item.adaptive_concurrency || item.transfer_concurrency || 0;
     const archiveChecks = (states.archive_check || 0) + (states.archive_checking || 0);
+    const archiveRate = item.archive_check_bytes_per_second;
+    const archiveCheckValue = archiveChecks + (archiveRate == null ? '' : ' · ' + downloadRate(archiveRate));
     const archiveReview = states.archive_review || 0;
     const chip = (label, value, kind = '') =>
       '<span class="download-provider-chip ' + kind + '"><b>' + esc(label) + '</b><span>' + esc(value) + '</span></span>';
@@ -4898,7 +4900,7 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
       chip('校验', verifyActive + ' / ' + verifyLimit, verifyActive > 0 ? 'info' : '') +
       chip('排队', waiting, waiting > 0 ? 'wait' : '') +
       chip('待校验', verifyPending, verifyPending > 0 ? 'wait' : '') +
-      (archiveChecks ? chip('归档核销', archiveChecks, 'info') : '') +
+      (archiveChecks ? chip('归档核销', archiveCheckValue, 'info archive-check') : '') +
       (archiveReview ? chip('归档待复核', archiveReview, 'bad') : '') +
       chip('完成', states.done || 0, (states.done || 0) > 0 ? 'good' : '') +
       chip('失败', states.failed || 0, (states.failed || 0) > 0 ? 'bad' : '') +

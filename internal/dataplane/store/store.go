@@ -210,6 +210,14 @@ func (s *Store) Recover(ctx context.Context) error {
 }
 
 func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, bool, error) {
+	return s.enqueue(ctx, spec, "queued")
+}
+
+func (s *Store) EnqueueArchiveCheck(ctx context.Context, spec model.TaskSpec) (model.Task, bool, error) {
+	return s.enqueue(ctx, spec, "archive_check")
+}
+
+func (s *Store) enqueue(ctx context.Context, spec model.TaskSpec, initialState string) (model.Task, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return model.Task{}, false, err
@@ -225,10 +233,10 @@ func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, b
 		INSERT INTO tasks(
 		 task_key,source_id,collection_id,granule_id,asset_id,filename,url,auth_ref,relative_dir,
 		 expected_size,etag,media_type,state,requested_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(task_key) DO NOTHING`,
 		spec.Key, spec.SourceID, spec.CollectionID, spec.GranuleID, spec.AssetID, spec.Name, spec.URL,
-		spec.AuthRef, spec.RelativeDir, spec.Size, spec.ETag, spec.MediaType, stamp(now), stamp(now))
+		spec.AuthRef, spec.RelativeDir, spec.Size, spec.ETag, spec.MediaType, initialState, stamp(now), stamp(now))
 	if err != nil {
 		return model.Task{}, false, err
 	}

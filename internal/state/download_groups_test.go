@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 )
@@ -149,6 +150,58 @@ func TestVerifiedArchiveAliasNeedsIdentityOfTheOfficialObject(t *testing.T) {
 	if _, found, err := s.FindVerifiedArchiveAlias(ctx, "earthcare", second, "earthcare:item", "record.h5", locator+"?another"); err != nil || found {
 		t.Fatalf("same filename alone must not reuse a proof: %t %v", found, err)
 	}
+}
+
+func TestEarthCAREArchiveSHA256RequiresMatchingFileAndOfficialIdentity(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "archive.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	const collection = "earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B"
+	const alias = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
+	const url = "https://example.invalid/record.h5"
+	file := recordVerifiedArchiveFixture(t, s, "record.h5", "earthcare", collection, "earthcare:item", "h5")
+	info, err := os.Stat(file.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `INSERT INTO official_assets(product_key,slot_ts,granule_id,filename,url,size)
+		VALUES(?,?,?,?,?,?)`, collection, "2026-07-12T17:01:09Z", "earthcare:item", "record.h5", url, file.Size); err != nil {
+		t.Fatal(err)
+	}
+	query := dataplanemodel.ArchiveProofQuery{
+		Path: file.Path, Size: file.Size, MtimeNS: info.ModTime().UnixNano(), CollectionID: collection,
+		GranuleID: "earthcare:item", AssetID: "h5", URL: url,
+	}
+	assertDigest := func(q dataplanemodel.ArchiveProofQuery, want string) {
+		t.Helper()
+		if hash, err := s.EarthCAREArchiveSHA256(ctx, q); err != nil || hash != want {
+			t.Fatalf("archive proof=%q want=%q err=%v", hash, want, err)
+		}
+	}
+	assertDigest(query, file.SHA256)
+	query.MtimeNS++
+	assertDigest(query, "")
+	query.MtimeNS--
+	query.CollectionID = alias
+	assertDigest(query, file.SHA256)
+	query.URL += "?different"
+	assertDigest(query, "")
+	if err := s.RecordVerifiedArchiveFile(ctx, file.Path, file.Size, query.MtimeNS, file.SHA256, "earthcare", collection, query.GranuleID, "record.h5"); err != nil {
+		t.Fatal(err)
+	}
+	query.CollectionID, query.URL = collection, url
+	assertDigest(query, file.SHA256)
+	query.CollectionID = alias
+	if err := s.RecordVerifiedArchiveFile(ctx, file.Path, file.Size, query.MtimeNS, file.SHA256, "earthcare", collection, query.GranuleID, url); err != nil {
+		t.Fatal(err)
+	}
+	query.URL = url
+	assertDigest(query, file.SHA256)
+	query.GranuleID = "earthcare:other"
+	assertDigest(query, "")
 }
 
 func recordVerifiedArchiveFixture(t *testing.T, s *Store, filename, source, collection, item, asset string) ArchiveReuseCandidate {

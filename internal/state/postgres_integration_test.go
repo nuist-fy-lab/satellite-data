@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 )
@@ -27,6 +29,21 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	defer s.Close()
 	if !s.postgres {
 		t.Fatal("expected PostgreSQL, not SQLite")
+	}
+	const earthCARECollection = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
+	const earthCAREItem = "earthcare:archive-proof-fixture"
+	const earthCAREName = "archive-proof-fixture.h5"
+	const earthCAREURL = "https://catalog.maap.eo.esa.int/fixtures/" + earthCAREName
+	archiveProof := dataplanemodel.ArchiveProofQuery{
+		Path: filepath.Join(t.TempDir(), earthCAREName), Size: 192, MtimeNS: 1,
+		CollectionID: earthCARECollection, GranuleID: earthCAREItem, AssetID: "h5", URL: earthCAREURL,
+	}
+	if err := s.RecordVerifiedArchiveFile(ctx, archiveProof.Path, archiveProof.Size, archiveProof.MtimeNS,
+		strings.Repeat("ab", 32), "earthcare", earthCARECollection, earthCAREItem, "h5"); err != nil {
+		t.Fatal(err)
+	}
+	if digest, err := s.EarthCAREArchiveSHA256(ctx, archiveProof); err != nil || digest != strings.Repeat("ab", 32) {
+		t.Fatalf("PostgreSQL archive proof=%q, err=%v", digest, err)
 	}
 	product := model.Product{ProductKey: "modis:Ctest", SourceID: "modis", DataType: "MYD021KM", Cadence: "5m"}
 	if err := s.UpsertProducts(ctx, "modis", []model.Product{product}); err != nil {

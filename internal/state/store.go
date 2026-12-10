@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	_ "github.com/nuist-fy-lab/satellite-data/internal/pgcompat"
@@ -425,6 +426,26 @@ func (s *Store) FindVerifiedArchiveAlias(ctx context.Context, source, collection
 		return ArchiveReuseCandidate{}, false, nil
 	}
 	return found, err == nil, err
+}
+
+// EarthCAREArchiveSHA256 returns evidence for the exact file being reconciled.
+// The caller must hash the open file before relying on the recorded digest.
+func (s *Store) EarthCAREArchiveSHA256(ctx context.Context, q dataplanemodel.ArchiveProofQuery) (string, error) {
+	var digest string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT sha256 FROM verified_archive_files v
+		WHERE v.path=? AND v.size=? AND v.mtime_ns=? AND v.source_id='earthcare' AND v.official_item=?
+		AND (v.official_asset=? OR (v.official_collection=? AND v.official_asset=? AND v.official_asset<>'') OR EXISTS (
+			SELECT 1 FROM official_assets a
+			WHERE a.product_key=v.official_collection AND a.granule_id=v.official_item
+			AND a.filename=? AND a.url=? AND a.size=v.size
+			AND (v.official_collection<>? OR v.official_asset=a.filename)))`,
+		q.Path, q.Size, q.MtimeNS, q.GranuleID, q.URL, q.CollectionID, q.AssetID, filepath.Base(q.Path), q.URL, q.CollectionID).
+		Scan(&digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return strings.ToLower(digest), err
 }
 
 type ArchiveScanStatus struct {
