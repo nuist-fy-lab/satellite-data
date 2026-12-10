@@ -124,16 +124,27 @@ test('satellite transfer monitoring excludes ERA5 and CAMS from totals, charts a
   assert.doesNotMatch(h.element('#download-providers').innerHTML, /ERA5|CAMS/i);
 });
 
-test('archive reconciliation reports upstream throughput separately', () => {
+test('transfer monitor reports archive throughput while provider rows share the same capsules', () => {
   const h = harness();
-  h.run(`renderDownloadProviders([{
-    source_id:'earthcare', enabled:true, bytes_per_second:0,
-    archive_check_bytes_per_second:2*1024*1024, states:{archive_check:11, archive_checking:2},
-  }]);`);
-  const html = h.element('#download-providers').innerHTML;
-  assert.match(html, /<b>速度<\/b><span>0 B\/s<\/span>/);
-  assert.match(html, /<b>归档核销<\/b><span>13 · 2\.0 MiB\/s<\/span>/);
-  assert.equal(h.element('#download-kpi-rate').textContent, '0 B/s');
+  h.run(`const providers = [
+    {source_id:'goes', enabled:true, bytes_per_second:1024, states:{}},
+    {source_id:'earthcare', enabled:true, bytes_per_second:0, archive_check_bytes_per_second:2*1024*1024,
+     states:{archive_check:11, archive_checking:2, archive_review:1}},
+    {source_id:'era5', enabled:true, archive_check_bytes_per_second:8*1024*1024, states:{}},
+  ];renderDownloadProviders(providers);`);
+  const rows = h.element('#download-providers').innerHTML.split('<div class="download-provider satellite-provider">').slice(1);
+  assert.equal(rows.length, 2);
+  const labels = row => [...row.matchAll(/<b>([^<]+)<\/b>/g)].map(match => match[1]);
+  assert.deepEqual(labels(rows[0]), labels(rows[1]));
+  assert.match(rows[0], /<b>归档核销<\/b><span>0<\/span>/);
+  assert.match(rows[1], /<b>归档核销<\/b><span>13<\/span>/);
+  assert.doesNotMatch(rows[1], /2\.0 MiB\/s/);
+  assert.equal(h.element('#download-kpi-rate').textContent, '1.0 KiB/s');
+  assert.equal(h.element('#download-kpi-archive-rate').textContent, '2.0 MiB/s');
+  h.run("state.downloads.history.selected='goes';renderDownloadMonitor(providers,true)");
+  assert.equal(h.element('#download-kpi-archive-rate').textContent, '0 B/s');
+  h.run('renderDownloadMonitor(providers,false)');
+  assert.equal(h.element('#download-kpi-archive-rate').textContent, '—');
 });
 
 test('timestamps handle offsets and date rollover without using the browser timezone', () => {

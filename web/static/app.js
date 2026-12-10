@@ -4810,6 +4810,7 @@ function renderDownloadMonitor(statuses, liveAvailable) {
   const queued = selected.reduce((sum, item) => sum + (Number(item.states?.queued || 0) + Number(item.states?.retry_wait || 0)), 0);
   const hasLive = liveAvailable && selected.length > 0;
   $('#download-kpi-rate').textContent = hasLive ? downloadRate(rate) : '—';
+  $('#download-kpi-archive-rate').textContent = hasLive ? downloadRate(total('archive_check_bytes_per_second')) : '—';
   $('#download-kpi-active').textContent = hasLive ? `${active} / ${allowed}` : '—';
   $('#download-kpi-queued').textContent = hasLive ? String(queued) : '—';
   $('#download-chart-rate-now').textContent = hasLive ? downloadRate(rate) : '—';
@@ -4880,33 +4881,36 @@ function mergeLinkHistory(previous, incoming, windowName) {
 
 function renderDownloadProviders(statuses, liveAvailable = true) {
   renderDownloadMonitor(statuses, liveAvailable);
-  $('#download-providers').innerHTML = satelliteDownloadProviders(statuses).map(item => {
+  const providers = satelliteDownloadProviders(statuses);
+  const list = $('#download-providers');
+  const html = providers.map(item => {
     const states = item.states || {};
+    const transferLimit = item.adaptive_concurrency || item.transfer_concurrency || 0;
+    const active = item.active_transfers || 0;
+    const verifying = states.promoting || 0;
     const waiting = (states.queued || 0) + (states.retry_wait || 0);
     const verifyPending = (states.verifying || 0) + (states.verify_wait || 0);
-    const verifyActive = states.promoting || 0;
-    const verifyLimit = item.verify_concurrency || 0;
-    const transferLimit = item.adaptive_concurrency || item.transfer_concurrency || 0;
     const archiveChecks = (states.archive_check || 0) + (states.archive_checking || 0);
-    const archiveRate = item.archive_check_bytes_per_second;
-    const archiveCheckValue = archiveChecks + (archiveRate == null ? '' : ' · ' + downloadRate(archiveRate));
     const archiveReview = states.archive_review || 0;
-    const chip = (label, value, kind = '') =>
-      '<span class="download-provider-chip ' + kind + '"><b>' + esc(label) + '</b><span>' + esc(value) + '</span></span>';
-    return '<div class="download-provider"><strong class="download-provider-name">' + esc(accessSourceName(item.source_id)) + '</strong>' +
-      '<div class="download-provider-chips">' +
+    const chip = (label, value, tone = '') =>
+      '<span class="download-provider-chip ' + tone + '"><b>' + esc(label) + '</b><span>' + esc(value) + '</span></span>';
+    return '<div class="download-provider satellite-provider"><strong class="download-provider-name">' + esc(accessSourceName(item.source_id)) + '</strong>' +
       chip('速度', downloadRate(item.bytes_per_second), item.bytes_per_second > 0 ? 'info' : '') +
-      chip('下载', (item.active_transfers || 0) + ' / ' + transferLimit, (item.active_transfers || 0) > 0 ? 'info' : '') +
-      chip('校验', verifyActive + ' / ' + verifyLimit, verifyActive > 0 ? 'info' : '') +
+      chip('下载', active + ' / ' + transferLimit, active > 0 ? 'info' : '') +
+      chip('校验', verifying + ' / ' + (item.verify_concurrency || 0), verifying > 0 ? 'info' : '') +
       chip('排队', waiting, waiting > 0 ? 'wait' : '') +
       chip('待校验', verifyPending, verifyPending > 0 ? 'wait' : '') +
-      (archiveChecks ? chip('归档核销', archiveCheckValue, 'info archive-check') : '') +
-      (archiveReview ? chip('归档待复核', archiveReview, 'bad') : '') +
-      chip('完成', states.done || 0, (states.done || 0) > 0 ? 'good' : '') +
-      chip('失败', states.failed || 0, (states.failed || 0) > 0 ? 'bad' : '') +
-      chip('待授权', states.waiting_auth || 0, (states.waiting_auth || 0) > 0 ? 'bad' : '') +
-      '</div></div>';
+      chip('归档核销', archiveChecks, archiveChecks > 0 ? 'info' : '') +
+      chip('待复核', archiveReview, archiveReview > 0 ? 'bad' : '') +
+      chip('完成', states.done || 0, states.done > 0 ? 'good' : '') +
+      chip('失败', states.failed || 0, states.failed > 0 ? 'bad' : '') +
+      chip('待授权', states.waiting_auth || 0, states.waiting_auth > 0 ? 'bad' : '') + '</div>';
   }).join('') || '<div class="pool-empty">暂无数据源状态</div>';
+  if (list.innerHTML !== html) {
+    const offset = list.scrollLeft;
+    list.innerHTML = html;
+    list.scrollLeft = offset;
+  }
 }
 
 function renderDownloadTasks(items) {

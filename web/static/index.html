@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=50">
+  <link rel="stylesheet" href="/styles.css?v=51">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -405,6 +405,7 @@
         <div id="download-monitor-error" class="form-error" role="status"></div>
         <div class="download-monitor-kpis">
           <div><span>下载速度</span><strong id="download-kpi-rate">—</strong></div>
+          <div><span>核销速度</span><strong id="download-kpi-archive-rate">—</strong></div>
           <div><span>活动传输 / 上限</span><strong id="download-kpi-active">—</strong></div>
           <div><span>排队</span><strong id="download-kpi-queued">—</strong></div>
           <div><span>最近采样</span><strong id="download-kpi-sampled">—</strong></div>
@@ -414,7 +415,7 @@
           <div class="download-monitor-plot"><div class="download-plot-head"><strong>活动传输</strong><span id="download-chart-active-now">—</span></div><div class="download-plot-legend"><span><i class="transfer-active"></i>活动传输</span><span><i class="transfer-limit"></i>动态上限</span></div><div class="download-plot-canvas" id="download-chart-active"></div></div>
         </div>
       </section>
-      <section class="download-section"><h2>数据源传输</h2><div id="download-providers" class="download-list"></div></section>
+      <section class="download-section"><h2 id="download-providers-title">数据源传输</h2><div id="download-providers" class="download-list" role="region" aria-labelledby="download-providers-title" tabindex="0"></div></section>
       <section class="download-section"><h2>下载任务</h2><div id="download-tasks" class="download-queue-list"></div>
         <nav id="download-pages" class="download-pagination hidden" aria-label="下载任务分页">
           <span id="download-page-summary" aria-live="polite"></span>
@@ -610,6 +611,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=71"></script>
+  <script type="module" src="/app.js?v=72"></script>
 </body>
 </html>

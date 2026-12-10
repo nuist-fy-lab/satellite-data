@@ -82,7 +82,11 @@ window.styleFixture = async function(view, mode, wide) {
     id:1,collection_id:'goes18:ABI-L1b-RadF',satellite:'GOES-18',product_code:'ABI-L1b-RadF',product_name:'Full disk radiance',state:'done',files_done:720,assets_queued:720,
     start:'2026-12-31T20:00:00Z',end:'2027-01-01T02:00:00Z',selection:{band:6,times:['00:00','12:00']}}]}];
   const transferPoints = Array.from({length:24}, (_, i) => ({sampled_at:new Date(Date.now()-(23-i)*150000).toISOString(),bytes_per_second:1048576,active_transfers:2,adaptive_concurrency:4}));
-  state.downloads.providers = [{source_id:'goes',enabled:true,bytes_per_second:1048576,active_transfers:2,adaptive_concurrency:4,states:{done:720}}];
+  state.downloads.providers = [
+    {source_id:'goes',enabled:true,bytes_per_second:1048576,active_transfers:2,adaptive_concurrency:4,states:{done:720}},
+    {source_id:'earthcare',enabled:true,bytes_per_second:0,active_transfers:0,adaptive_concurrency:22,
+     verify_concurrency:10,archive_check_bytes_per_second:2097152,states:{archive_check:3656,archive_checking:14,archive_review:1,done:45345}},
+  ];
   state.downloads.history.payload = {window:'1h',generated_at:new Date().toISOString(),bucket_seconds:15,
     providers:[{source_id:'goes',latest:transferPoints.at(-1),points:transferPoints}]};
   syncDownloadTimezones();
@@ -752,6 +756,36 @@ try {
       assert.ok(metrics.scroll<=metrics.width+1,view+' '+mode+' overflows: '+JSON.stringify(metrics));
       assert.deepEqual(metrics.bad,[],view+' has collapsed controls');
       if (view === 'downloads-view') {
+        const transfers = await driver.executeScript(`
+          const list = document.querySelector('#download-providers');
+          const rows = [...list.querySelectorAll('.satellite-provider')];
+          const measure = row => {
+            const cells = [...row.children];
+            return {labels:cells.slice(1).map(cell=>cell.querySelector('b').textContent),
+              centers:cells.map(cell=>cell.getBoundingClientRect().left),
+              oneLine:cells.every(cell=>cell.getBoundingClientRect().height < 26),
+              clipped:cells.some(cell=>cell.scrollWidth > cell.clientWidth+1)};
+          };
+          const layout = rows.map(measure);
+          const narrow = list.scrollWidth > list.clientWidth;
+          if (narrow) list.scrollLeft = 75;
+          const before = list.scrollLeft;
+          state.downloads.providers[1].archive_check_bytes_per_second = 3*1024*1024;
+          state.downloads.providers[1].states.archive_check = 3655;
+          renderDownloadProviders(state.downloads.providers, true);
+          const after = list.scrollLeft;
+          list.scrollLeft = 0;
+          return {layout,narrow,before,after,rate:document.querySelector('#download-kpi-archive-rate').textContent,
+                  archiveCapsule:[...list.querySelectorAll('.satellite-provider:last-child .download-provider-chip')][5].textContent};
+        `);
+        assert.equal(transfers.layout.length,2);
+        assert.deepEqual(transfers.layout[0].labels,transfers.layout[1].labels);
+        assert.deepEqual(transfers.layout[0].centers,transfers.layout[1].centers);
+        assert.ok(transfers.layout.every(row=>row.oneLine&&!row.clipped),JSON.stringify(transfers));
+        assert.equal(transfers.rate,'3.0 MiB/s');
+        assert.equal(transfers.archiveCapsule,'归档核销3669');
+        if (width<550) assert.ok(transfers.narrow&&transfers.before>0);
+        assert.equal(transfers.after,transfers.before);
         const filterLayout=await driver.executeScript('return window.downloadFilterLayoutFixture()');
         const expectedColumns=filterLayout.width<=290?1:filterLayout.width<=480?2:filterLayout.width<=780?3:5;
         assert.equal(filterLayout.columns,expectedColumns,'responsive product facets: '+JSON.stringify(filterLayout));
