@@ -83,7 +83,9 @@ func TestCentralIPCStreamsRangesWithoutAnyCredential(t *testing.T) {
 	}
 	server.Close()
 	manager.client.CloseIdleConnections()
-	manager.invalidate()
+	if _, err := (&centralTransport{manager: manager, source: "modis"}).RoundTrip(r); !errors.Is(err, ErrCentralUnavailable) {
+		t.Fatalf("transport after central stopped: %v", err)
+	}
 	if manager.Configured(context.Background(), "modis", "laads") {
 		t.Fatal("offline centre fell back to a credential")
 	}

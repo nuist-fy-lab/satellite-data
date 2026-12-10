@@ -43,7 +43,7 @@ func TestHeldArchiveCheckRetainsTaskAndSurvivesRestart(t *testing.T) {
 	assertShared("archive_check")
 	claim := func() model.Task {
 		t.Helper()
-		got, ok, err := s.ClaimTransfer(ctx, "earthcare")
+		got, ok, err := s.ClaimEarthCAREArchiveCheck(ctx)
 		if err != nil || !ok || got.ID != task.ID || got.State != "archive_checking" || got.Attempts != 0 {
 			t.Fatalf("archive check claim=%+v ok=%t err=%v", got, ok, err)
 		}

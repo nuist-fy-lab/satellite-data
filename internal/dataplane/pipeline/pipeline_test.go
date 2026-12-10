@@ -2,8 +2,15 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -494,5 +501,127 @@ func TestPausedTransfersStillPromoteStagedFiles(t *testing.T) {
 	task, err := db.Task(ctx, queued.ID)
 	if err != nil || task.State != "queued" || task.Attempts != 0 {
 		t.Fatalf("paused transfer was claimed: %+v, %v", task, err)
+	}
+}
+
+func TestTransfersWaitForCentralAndResumePartialFile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	db, err := store.Open(filepath.Join(root, "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Keep the pathname within the Unix socket limit on macOS as well as Linux.
+	socketDir, err := os.MkdirTemp("/tmp", "sat-pipeline-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	socket := filepath.Join(socketDir, "central.sock")
+	manager, err := access.NewManager(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		DownloadRoot: root,
+		Providers:    []config.Provider{{SourceID: "modis", Enabled: true, TransferConcurrency: 1}},
+	}
+	runtime, err := New(cfg, db, manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const etag = `"fixture"`
+	spec := model.TaskSpec{Key: "resume", SourceID: "modis", Name: "scene.hdf", Size: 6, ETag: etag,
+		URL: "https://ladsweb.modaps.eosdis.nasa.gov/scene.hdf"}
+	queued, _, err := db.Enqueue(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := filepath.Join(root, "staging", spec.SourceID, fmt.Sprint(queued.ID), spec.Name+".part")
+	if err := os.MkdirAll(filepath.Dir(part), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(part, []byte("abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := json.Marshal(map[string]any{"url_hash": fmt.Sprintf("%x", sha256.Sum256([]byte(spec.URL))), "etag": etag, "size": spec.Size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(part+".json", identity, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ready atomic.Bool
+	unreadyProbes := make(chan struct{}, 2)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/access/status", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			select {
+			case unreadyProbes <- struct{}{}:
+			default:
+			}
+			return
+		}
+		_, _ = io.WriteString(w, `{"providers":{"modis":true}}`)
+	})
+	mux.HandleFunc("POST /v1/fetch", func(w http.ResponseWriter, req *http.Request) {
+		var payload map[string]string
+		if !ready.Load() || json.NewDecoder(req.Body).Decode(&payload) != nil ||
+			payload["range"] != "bytes=3-" || payload["if_range"] != etag {
+			t.Error("transfer did not resume the saved part after central recovered")
+			http.Error(w, "unexpected fetch", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Range", "bytes 3-5/6")
+		w.Header().Set("Content-Length", "3")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "def")
+	})
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	defer server.Close()
+	runtime.Run(ctx)
+	defer func() { cancel(); runtime.Wait() }()
+	// A second probe guarantees the transfer worker has processed the first failure.
+	for range 2 {
+		select {
+		case <-unreadyProbes:
+		case <-ctx.Done():
+			t.Fatal("central was not probed again after becoming unavailable")
+		}
+	}
+	task, err := db.Task(ctx, queued.ID)
+	if err != nil || task.State != "queued" || task.Attempts != 0 || task.LastError != "" {
+		t.Fatalf("unavailable central changed the task: %+v, %v", task, err)
+	}
+	ready.Store(true)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		task, err = db.Task(ctx, queued.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if task.State == "verifying" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("transfer stayed in %s: %s", task.State, task.LastError)
+		case <-ticker.C:
+		}
+	}
+	got, err := os.ReadFile(task.StagingPath)
+	if err != nil || string(got) != "abcdef" || task.Attempts != 1 || task.LastError != "" {
+		t.Fatalf("incorrect resumed transfer: %+v, content=%q, err=%v", task, got, err)
 	}
 }

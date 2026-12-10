@@ -95,6 +95,7 @@ const (
 	progressProbeInterval = 45 * time.Second
 	progressProbeMinBytes = 512 << 10
 	congestionCutEpoch    = 10 * time.Second
+	centralRetryDelay     = 2 * time.Second
 )
 
 func (f *providerFlow) clock() time.Time {
@@ -484,7 +485,22 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			poll.Reset(150 * time.Millisecond)
 			continue
 		}
-		task, ok, err := r.store.ClaimTransfer(ctx, provider.SourceID)
+		_, statusErr := r.access.ProviderConfigured(ctx, provider.SourceID)
+		centralUnavailable := errors.Is(statusErr, access.ErrCentralUnavailable)
+		if centralUnavailable && provider.SourceID != "earthcare" {
+			flow.finish(false, false, provider.TransferConcurrency)
+			poll.Reset(centralRetryDelay)
+			continue
+		}
+
+		var task model.Task
+		var ok bool
+		var err error
+		if centralUnavailable {
+			task, ok, err = r.store.ClaimEarthCAREArchiveCheck(ctx)
+		} else {
+			task, ok, err = r.store.ClaimTransfer(ctx, provider.SourceID)
+		}
 		if err != nil {
 			flow.finish(false, false, provider.TransferConcurrency)
 			slog.Warn("claim provider transfer", "provider", provider.SourceID, "worker", worker, "error", err)
@@ -493,7 +509,11 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 		}
 		if !ok {
 			flow.finish(false, false, provider.TransferConcurrency)
-			poll.Reset(150 * time.Millisecond)
+			delay := 150 * time.Millisecond
+			if centralUnavailable {
+				delay = centralRetryDelay
+			}
+			poll.Reset(delay)
 			continue
 		}
 		if task.State == "archive_checking" {
@@ -511,7 +531,7 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			if errors.Is(err, access.ErrNoRoute) {
 				_ = r.store.WaitForAuth(context.WithoutCancel(ctx), task.ID, fmt.Errorf("%s access route is not configured", provider.SourceID))
 			} else {
-				r.scheduleTransferRetry(ctx, provider.SourceID, task, err)
+				r.handleTransferError(ctx, provider, task, route, err)
 			}
 			poll.Reset(25 * time.Millisecond)
 			continue
@@ -544,7 +564,7 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 				return
 			}
 			if errors.Is(err, spoolbudget.ErrFull) {
-				if deferErr := r.store.DeferTransferForSpace(context.WithoutCancel(ctx), task, err); deferErr != nil {
+				if deferErr := r.store.DeferTransfer(context.WithoutCancel(ctx), task, err, 30*time.Second); deferErr != nil {
 					slog.Warn("defer transfer for shared staging budget", "provider", provider.SourceID, "task", task.ID, "error", deferErr)
 				}
 				poll.Reset(time.Second)
@@ -581,26 +601,23 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 }
 
 func (r *Runtime) handleTransferError(ctx context.Context, provider config.Provider, task model.Task, route access.Route, cause error) {
-	if isCredentialFailure(cause) {
+	if errors.Is(cause, access.ErrCentralUnavailable) {
+		if err := r.store.DeferTransfer(context.WithoutCancel(ctx), task, access.ErrCentralUnavailable, centralRetryDelay); err != nil {
+			slog.Warn("defer transfer after central connection failure", "provider", provider.SourceID, "task", task.ID, "error", err)
+		}
+		return
+	}
+	var httpErr *transfer.HTTPError
+	if isCredentialFailure(cause) || (provider.AuthRef != "" && errors.As(cause, &httpErr) &&
+		(httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden)) {
 		r.access.MarkAuthFailure(context.WithoutCancel(ctx), route, cause.Error())
-		if r.access.HasUsableRoute(ctx, provider.SourceID, provider.AuthRef, provider.RequestTimeout) {
+		configured, statusErr := r.access.ProviderConfigured(ctx, provider.SourceID)
+		if configured || statusErr != nil {
 			r.scheduleTransferRetry(ctx, provider.SourceID, task, cause)
 		} else {
 			_ = r.store.WaitForAuth(context.WithoutCancel(ctx), task.ID, cause)
 		}
 		return
-	}
-	var httpErr *transfer.HTTPError
-	if errors.As(cause, &httpErr) {
-		if provider.AuthRef != "" && (httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden) {
-			r.access.MarkAuthFailure(context.WithoutCancel(ctx), route, cause.Error())
-			if r.access.HasUsableRoute(ctx, provider.SourceID, provider.AuthRef, provider.RequestTimeout) {
-				r.scheduleTransferRetry(ctx, provider.SourceID, task, cause)
-			} else {
-				_ = r.store.WaitForAuth(context.WithoutCancel(ctx), task.ID, cause)
-			}
-			return
-		}
 	}
 	if route.ProxyID != nil {
 		r.access.MarkProxyFailure(context.WithoutCancel(ctx), route, cause.Error())

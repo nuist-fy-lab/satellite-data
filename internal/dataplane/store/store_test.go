@@ -164,7 +164,10 @@ func TestRecoverPrioritizesInterruptedDownloadsOverNewTasks(t *testing.T) {
 	fresh := enqueue("fresh.nc")
 	legacy := enqueue("previous-restart.nc")
 	active := enqueue("downloading.nc")
+	central := enqueue("central-restart.nc")
+	upstream := enqueue("upstream-retry.nc")
 	staged := enqueue("promoting.nc")
+	const upstreamError = "upstream returned HTTP 503"
 	future := time.Now().Add(time.Hour).UnixNano()
 	for _, setup := range []struct {
 		id    int64
@@ -175,6 +178,8 @@ func TestRecoverPrioritizesInterruptedDownloadsOverNewTasks(t *testing.T) {
 	}{
 		{legacy, "queued", "recovered after downloader restart", "", 0},
 		{active, "downloading", "", "", 0},
+		{central, "retry_wait", `central access service unavailable: dial unix: no such file or directory`, "", 0},
+		{upstream, "retry_wait", upstreamError, "", 0},
 		{staged, "promoting", "", "/tmp/staged.nc", 123},
 	} {
 		if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET next_attempt_ns=?,attempts=2,
@@ -188,12 +193,17 @@ func TestRecoverPrioritizesInterruptedDownloadsOverNewTasks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, want := range []int64{legacy, active, fresh} {
+	for _, want := range []int64{legacy, active, central, fresh} {
 		task, ok, err := s.ClaimTransfer(ctx, "viirs")
 		if !ok || err != nil || task.ID != want || task.LastError != "" || !task.NextAttemptAt.IsZero() ||
 			(want != fresh && task.Attempts != 3) {
 			t.Fatalf("recovered claim=%+v ok=%t err=%v, want %d", task, ok, err, want)
 		}
+	}
+	upstreamTask, err := s.Task(ctx, upstream)
+	if err != nil || upstreamTask.State != "retry_wait" || upstreamTask.LastError != upstreamError ||
+		upstreamTask.NextAttemptAt.UnixNano() != future || upstreamTask.Attempts != 2 {
+		t.Fatalf("unrelated upstream retry changed during recovery: %+v, %v", upstreamTask, err)
 	}
 	task, ok, err := s.ClaimVerify(ctx, "viirs")
 	if !ok || err != nil || task.ID != staged || task.LastError != "" || task.StagingPath != "/tmp/staged.nc" || task.ObservedSize != 123 {

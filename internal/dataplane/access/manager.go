@@ -33,6 +33,7 @@ type Manager struct {
 	client    *http.Client
 	mu        sync.Mutex
 	providers map[string]bool
+	statusErr error
 	checked   time.Time
 }
 
@@ -46,7 +47,7 @@ func NewManager(socket string) (*Manager, error) {
 	return &Manager{client: &http.Client{Transport: transport}}, nil
 }
 
-func (m *Manager) status(ctx context.Context, source string) (bool, error) {
+func (m *Manager) ProviderConfigured(ctx context.Context, source string) (bool, error) {
 	providers, err := m.providerStatus(ctx)
 	return providers[source], err
 }
@@ -54,9 +55,22 @@ func (m *Manager) status(ctx context.Context, source string) (bool, error) {
 func (m *Manager) providerStatus(ctx context.Context) (map[string]bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if time.Since(m.checked) < 5*time.Second {
-		return m.providers, nil
+	ttl := 5 * time.Second
+	if m.statusErr != nil {
+		// Share a failed probe across workers while the socket is restarting.
+		ttl = time.Second
 	}
+	if time.Since(m.checked) < ttl {
+		return m.providers, m.statusErr
+	}
+	providers, err := m.fetchProviderStatus(ctx)
+	if ctx.Err() == nil {
+		m.providers, m.statusErr, m.checked = providers, err, time.Now()
+	}
+	return providers, err
+}
+
+func (m *Manager) fetchProviderStatus(ctx context.Context) (map[string]bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://central/v1/access/status", nil)
@@ -77,12 +91,14 @@ func (m *Manager) providerStatus(ctx context.Context) (map[string]bool, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		return nil, fmt.Errorf("%w: invalid status response: %v", ErrCentralUnavailable, err)
 	}
-	m.providers, m.checked = status.Providers, time.Now()
-	return m.providers, nil
+	if status.Providers == nil {
+		return nil, fmt.Errorf("%w: missing provider status", ErrCentralUnavailable)
+	}
+	return status.Providers, nil
 }
 
 func (m *Manager) Resolve(ctx context.Context, source, _ string, timeout time.Duration) (Route, error) {
-	configured, err := m.status(ctx, source)
+	configured, err := m.ProviderConfigured(ctx, source)
 	if err != nil {
 		return Route{}, err
 	}
@@ -132,13 +148,8 @@ func (m *Manager) EarthCAREArchiveSHA256(ctx context.Context, query model.Archiv
 	return hex.EncodeToString(digest), nil
 }
 
-func (m *Manager) HasUsableRoute(ctx context.Context, source, _ string, _ time.Duration) bool {
-	configured, _ := m.status(ctx, source)
-	return configured
-}
-
 func (m *Manager) Configured(ctx context.Context, source, _ string) bool {
-	configured, _ := m.status(ctx, source)
+	configured, _ := m.ProviderConfigured(ctx, source)
 	return configured
 }
 
@@ -177,6 +188,9 @@ func (t *centralTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	forward.Header.Set("Content-Type", "application/json")
 	resp, err := t.manager.client.Do(forward)
 	if err != nil {
+		if req.Context().Err() == nil {
+			t.manager.invalidate()
+		}
 		return nil, fmt.Errorf("%w: fetch: %v", ErrCentralUnavailable, err)
 	}
 	resp.Request = req

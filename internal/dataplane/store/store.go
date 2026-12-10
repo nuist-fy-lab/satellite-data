@@ -203,7 +203,8 @@ func (s *Store) Recover(ctx context.Context) error {
 		UPDATE tasks
 		SET state='retry_wait',started_at='',next_attempt_ns=0,last_error='',updated_at=?
 		WHERE state='downloading'
-		   OR (state='queued' AND last_error='recovered after downloader restart')`, now); err != nil {
+		   OR (state='queued' AND last_error='recovered after downloader restart')
+		   OR (state='retry_wait' AND last_error LIKE 'central access service unavailable%')`, now); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `
@@ -379,6 +380,14 @@ func (s *Store) AdoptVerified(ctx context.Context, spec model.TaskSpec, path, di
 }
 
 func (s *Store) ClaimTransfer(ctx context.Context, sourceID string) (model.Task, bool, error) {
+	return s.claimTransfer(ctx, sourceID, false)
+}
+
+func (s *Store) ClaimEarthCAREArchiveCheck(ctx context.Context) (model.Task, bool, error) {
+	return s.claimTransfer(ctx, "earthcare", true)
+}
+
+func (s *Store) claimTransfer(ctx context.Context, sourceID string, archiveOnly bool) (model.Task, bool, error) {
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -386,11 +395,14 @@ func (s *Store) ClaimTransfer(ctx context.Context, sourceID string) (model.Task,
 	}
 	defer tx.Rollback()
 	var id int64
-	err = tx.QueryRowContext(ctx, `
-		SELECT id FROM tasks
-		WHERE source_id=? AND state IN ('queued','retry_wait') AND next_attempt_ns<=?
-		ORDER BY CASE state WHEN 'retry_wait' THEN 0 ELSE 1 END, next_attempt_ns, id
-		LIMIT 1`, sourceID, now.UnixNano()).Scan(&id)
+	err = sql.ErrNoRows
+	if !archiveOnly {
+		err = tx.QueryRowContext(ctx, `
+			SELECT id FROM tasks
+			WHERE source_id=? AND state IN ('queued','retry_wait') AND next_attempt_ns<=?
+			ORDER BY CASE state WHEN 'retry_wait' THEN 0 ELSE 1 END, next_attempt_ns, id
+			LIMIT 1`, sourceID, now.UnixNano()).Scan(&id)
+	}
 	if errors.Is(err, sql.ErrNoRows) && sourceID == "earthcare" {
 		err = tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE source_id=? AND state='archive_check' AND next_attempt_ns<=?
 			ORDER BY next_attempt_ns,id LIMIT 1`, sourceID, now.UnixNano()).Scan(&id)
@@ -485,13 +497,13 @@ func (s *Store) RetryTransfer(ctx context.Context, id int64, cause error, delay 
 	return err
 }
 
-// DeferTransferForSpace releases a claim without consuming an upstream attempt.
-func (s *Store) DeferTransferForSpace(ctx context.Context, task model.Task, cause error) error {
+// DeferTransfer releases a claim without consuming an upstream attempt.
+func (s *Store) DeferTransfer(ctx context.Context, task model.Task, cause error, delay time.Duration) error {
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE tasks SET state='retry_wait',attempts=attempts-1,next_attempt_ns=?,last_error=?,updated_at=?
 		WHERE id=? AND state='downloading' AND attempts=? AND attempts>0`,
-		now.Add(30*time.Second).UnixNano(), safeError(cause), stamp(now), task.ID, task.Attempts)
+		now.Add(delay).UnixNano(), safeError(cause), stamp(now), task.ID, task.Attempts)
 	return err
 }
 
