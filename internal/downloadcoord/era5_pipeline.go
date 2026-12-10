@@ -123,7 +123,7 @@ func (c *Coordinator) fetchERA5BatchWithGEE(ctx context.Context, part *state.ERA
 		}
 		batch.Hours = missing
 	}
-	part.Stage = "pending"
+	part.Stage = "cds_wait"
 	part.Submission.Inputs = era5CDSInputs(batch)
 	return 0, nil
 }
@@ -141,23 +141,23 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 	}) {
 		return 0, errors.New("ERA5 CDS transfer worker is disabled")
 	}
+	end := part.End
 	if _, normalized := part.Submission.Inputs["day"]; !normalized {
 		process, err := c.onDemand.Process(ctx, part.Order.CollectionID)
 		if err != nil {
 			return 0, err
 		}
-		submission, end, err := copernicus.PlanOrderPart(copernicus.ERA5, part.Order.CollectionID, part.Start, part.End, part.Submission.Inputs, process)
+		submission, next, err := copernicus.PlanOrderPart(copernicus.ERA5, part.Order.CollectionID, part.Start, part.End, part.Submission.Inputs, process)
 		if err != nil {
 			return 0, err
 		}
-		if !end.Equal(part.End) {
-			return 0, fmt.Errorf("%w: unexpected ERA5 fallback batch size", copernicus.ErrInvalidRequest)
-		}
+		end = next
 		part.Submission = submission
 	}
-	if err := c.store.CheckpointERA5Submission(ctx, part.ID); err != nil {
+	if err := c.store.CheckpointERA5Submission(ctx, *part, end); err != nil {
 		return 0, err
 	}
+	part.End = end
 	job, err := c.onDemand.Submit(ctx, part.Submission)
 	if job.ID != "" {
 		part.Stage, part.JobID = "submitted", job.ID

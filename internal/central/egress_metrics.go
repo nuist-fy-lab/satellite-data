@@ -42,7 +42,7 @@ func (s *Service) ConfigureProxyEgressMetrics(socket string) {
 		return
 	}
 	s.proxyEgress = &http.Client{
-		Timeout: time.Second,
+		Timeout: 3 * time.Second,
 		Transport: &http.Transport{
 			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -53,11 +53,43 @@ func (s *Service) ConfigureProxyEgressMetrics(socket string) {
 	}
 }
 
-// DownloadProxyEgressStatus is optional and only used by the admin dashboard.
-func (s *Service) DownloadProxyEgressStatus(ctx context.Context) *ProxyEgressStatus {
+func (s *Service) RunProxyEgressMonitor(ctx context.Context) {
 	if s.proxyEgress == nil {
+		return
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		s.refreshProxyEgressStatus(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) refreshProxyEgressStatus(ctx context.Context) {
+	if snapshot := s.readProxyEgressStatus(ctx); snapshot != nil {
+		s.proxySnapshot.Store(snapshot)
+	}
+}
+
+// DownloadProxyEgressStatus is optional and only used by the admin dashboard.
+func (s *Service) DownloadProxyEgressStatus() *ProxyEgressStatus {
+	snapshot := s.proxySnapshot.Load()
+	if snapshot == nil || !freshProxySnapshot(snapshot.SampledAt) {
 		return nil
 	}
+	return snapshot
+}
+
+func freshProxySnapshot(sampledAt time.Time) bool {
+	age := time.Since(sampledAt)
+	return age >= -5*time.Second && age <= 15*time.Second
+}
+
+func (s *Service) readProxyEgressStatus(ctx context.Context) *ProxyEgressStatus {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://metrics/snapshot", nil)
 	if err != nil {
 		return nil
@@ -71,8 +103,7 @@ func (s *Service) DownloadProxyEgressStatus(ctx context.Context) *ProxyEgressSta
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&snapshot) != nil {
 		return nil
 	}
-	age := time.Since(snapshot.SampledAt)
-	if age < -5*time.Second || age > 15*time.Second || len(snapshot.Nodes) == 0 || len(snapshot.Nodes) > 3 {
+	if !freshProxySnapshot(snapshot.SampledAt) || len(snapshot.Nodes) == 0 || len(snapshot.Nodes) > 3 {
 		return nil
 	}
 	seen := make(map[string]bool, len(snapshot.Nodes))

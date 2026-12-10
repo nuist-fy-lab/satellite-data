@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS era5_daily_plans(
  request_id INTEGER PRIMARY KEY REFERENCES era5_daily_requests(request_id) ON DELETE CASCADE,
  through_ts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS era5_daily_gee_plans(
+ request_id INTEGER PRIMARY KEY REFERENCES era5_daily_requests(request_id) ON DELETE CASCADE,
+ through_ts TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS era5_daily_batches(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  request_id INTEGER NOT NULL REFERENCES era5_daily_requests(request_id) ON DELETE CASCADE,

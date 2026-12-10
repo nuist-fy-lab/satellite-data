@@ -380,7 +380,7 @@ func (s *Server) accessDownloadEgressStream(w http.ResponseWriter, r *http.Reque
 	}
 
 	routes := s.central.DownloadEgressStatus()
-	proxy := s.central.DownloadProxyEgressStatus(r.Context())
+	proxy := s.central.DownloadProxyEgressStatus()
 	hash := monitorStateHash(struct {
 		Routes any `json:"routes"`
 		Proxy  any `json:"proxy"`
@@ -407,7 +407,7 @@ func (s *Server) accessDownloadEgressStream(w http.ResponseWriter, r *http.Reque
 			return
 		case <-updates.C:
 			nextRoutes := s.central.DownloadEgressStatus()
-			nextProxy := s.central.DownloadProxyEgressStatus(r.Context())
+			nextProxy := s.central.DownloadProxyEgressStatus()
 			nextHash := monitorStateHash(struct {
 				Routes any `json:"routes"`
 				Proxy  any `json:"proxy"`

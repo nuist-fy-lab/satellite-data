@@ -58,7 +58,7 @@ func (s *Store) reanalysisOrderPage(ctx context.Context, owner string, page int,
 		LEFT JOIN era5_daily_batches b ON b.id=(SELECT bb.id FROM era5_daily_batches bb
 			WHERE bb.request_id=r.id AND bb.stage NOT IN ('done','failed')
 			ORDER BY CASE WHEN bb.stage IN ('downloading','verifying','archiving') THEN 0
-			 WHEN bb.stage IN ('pending','gee_pending') THEN 2 ELSE 1 END,bb.start_ts,bb.id LIMIT 1)
+			 WHEN bb.stage IN ('pending','gee_pending','cds_wait') THEN 2 ELSE 1 END,bb.start_ts,bb.id LIMIT 1)
 		LEFT JOIN era5_daily_requests d ON d.request_id=r.id`+where+`
 		ORDER BY CASE WHEN r.state IN ('done','failed','cancelled','canceled') THEN 1 ELSE 0 END,
 		 r.id DESC LIMIT ? OFFSET ?`, owner, owner, reanalysisOrderPageSize, (page-1)*reanalysisOrderPageSize)

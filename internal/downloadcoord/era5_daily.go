@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"slices"
 	"strconv"
 	"time"
 
@@ -32,71 +31,108 @@ func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.Downlo
 	if err != nil {
 		return err
 	}
-	if plan.Through.Equal(request.End) || plan.Active >= state.ERA5BatchLimit {
-		return c.store.AdvanceERA5Plan(ctx, request, plan.Through, len(selection.Variables), 2*time.Second)
+	if _, ok := c.onDemand.(era5GEESource); !ok {
+		for i := range selection.Variables {
+			selection.Variables[i].Band = ""
+		}
+		plan.GEEThrough = request.End
 	}
-	start := plan.Through
+	cds, gee := plan.CDSThrough, plan.GEEThrough
+	delay := 2 * time.Second
+	var planErr error
+	for _, lane := range []struct {
+		provider  string
+		cursor    *time.Time
+		available bool
+	}{
+		{"gee", &gee, plan.GEEActive < state.ERA5GEEBatchLimit},
+		{"cds", &cds, plan.CDSActive < state.ERA5BatchLimit && !plan.CDSWaiting},
+	} {
+		if !lane.available || !lane.cursor.Before(request.End) {
+			continue
+		}
+		next, reserved, err := c.planERA5Lane(ctx, request, *lane.cursor, selection, plan.Parts, lane.provider)
+		if err != nil {
+			planErr = errors.Join(planErr, err)
+			continue
+		}
+		if reserved || next.After(*lane.cursor) {
+			delay = 0
+		}
+		*lane.cursor = next
+	}
+	if err := c.store.AdvanceERA5Plan(ctx, request, cds, gee, len(selection.Variables), delay); err != nil {
+		return err
+	}
+	if planErr != nil {
+		slog.Warn("plan ERA5 archive batches", "order", request.ID, "error", planErr)
+	}
+	return nil
+}
+
+func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRequest, start time.Time, selection era5daily.Selection, parts []state.ERA5Batch, provider string) (time.Time, bool, error) {
 	end := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 	if request.End.Before(end) {
 		end = request.End
 	}
-	var reserved []era5daily.ReservedBatch
-	for _, part := range plan.Parts {
-		if !part.End.After(start) || !part.Start.Before(end) {
-			continue
-		}
-		batch, err := era5BatchSelection(request.CollectionID, part.OnDemandPart)
-		if err != nil {
-			return err
-		}
-		reserved = append(reserved, era5daily.ReservedBatch{
-			Start: batch.Start, End: batch.End, Variable: batch.Variable.ID, Hours: batch.Hours, Levels: batch.Levels,
-		})
-	}
-	batch, err := c.daily.Plan(ctx, start, end, selection, reserved)
+	overlapping, err := c.store.ERA5OverlappingBatches(ctx, request, start, end)
 	if err != nil {
-		return err
+		return start, false, err
+	}
+	var reserved []era5daily.ReservedBatch
+	for _, group := range []struct {
+		batches  []state.ERA5Batch
+		external bool
+	}{{parts, false}, {overlapping, true}} {
+		for _, part := range group.batches {
+			if !part.End.After(start) || !part.Start.Before(end) {
+				continue
+			}
+			batch, err := era5BatchSelection(request.CollectionID, part.OnDemandPart)
+			if err != nil {
+				return start, false, err
+			}
+			reserved = append(reserved, era5daily.ReservedBatch{
+				Start: batch.Start, End: batch.End, Variable: batch.Variable.ID, Hours: batch.Hours, Levels: batch.Levels, External: group.external,
+			})
+		}
+	}
+	batch, err := c.daily.Plan(ctx, start, end, selection, reserved, provider)
+	if err != nil {
+		return start, false, err
 	}
 	first, err := time.Parse(time.DateOnly, batch.Start)
 	if err != nil || first.Before(start) || first.After(end) {
-		return errors.New("daily archive returned an invalid planning date")
+		return start, false, errors.New("daily archive returned an invalid planning date")
 	}
-	if first.After(start) {
-		return c.store.AdvanceERA5Plan(ctx, request, first, len(selection.Variables), 0)
+	through := first
+	if batch.Through != "" {
+		through, err = time.Parse(time.DateOnly, batch.Through)
+		if err != nil || through.Before(start) || through.After(first) {
+			return start, false, errors.New("daily archive returned an invalid coverage date")
+		}
+	}
+	if first.Equal(end) {
+		return through, false, nil
 	}
 	last, err := time.Parse(time.DateOnly, batch.End)
 	if err != nil || !last.After(first) || last.After(end) || len(batch.Hours) == 0 || len(batch.Levels) == 0 {
-		return errors.New("daily archive returned an invalid download batch")
+		return start, false, errors.New("daily archive returned an invalid download batch")
 	}
-	stage := "pending"
-	if _, ok := c.onDemand.(era5GEESource); ok && batch.Variable.Band != "" &&
-		!slices.ContainsFunc(batch.Levels, func(level int) bool { return level != 0 && level != 500 && level != 850 }) {
-		stage, last = "gee_pending", first.AddDate(0, 0, 1)
-	}
-	submission := copernicus.Submission{CollectionID: request.CollectionID, Inputs: era5CDSInputs(batch)}
-	if stage == "pending" {
-		process, err := c.onDemand.Process(ctx, request.CollectionID)
+	inputs := era5CDSInputs(batch)
+	stage := "gee_pending"
+	if provider == "cds" {
+		stage = "pending"
+		last, err = copernicus.ERA5ArchivePartEnd(request.CollectionID, first, last, inputs)
 		if err != nil {
-			return err
-		}
-		submission, last, err = copernicus.PlanOrderPart(copernicus.ERA5, request.CollectionID, first, last, submission.Inputs, process)
-		if err != nil {
-			return err
+			return start, false, err
 		}
 	}
-	reservedPart, err := c.store.ReserveERA5Batch(ctx, request, state.OnDemandPart{
-		Start: first, End: last, Stage: stage, Submission: submission,
+	admitted, err := c.store.ReserveERA5Batch(ctx, request, state.OnDemandPart{
+		Start: first, End: last, Stage: stage,
+		Submission: copernicus.Submission{CollectionID: request.CollectionID, Inputs: inputs},
 	})
-	if err != nil {
-		return err
-	}
-	var delay time.Duration
-	if !reservedPart {
-		delay = 2 * time.Second
-	}
-	// Replan this date: other variables or a different combination of
-	// missing levels may still need a batch.
-	return c.store.AdvanceERA5Plan(ctx, request, first, len(selection.Variables), delay)
+	return through, admitted, err
 }
 
 func era5BatchSelection(collection string, part state.OnDemandPart) (era5daily.Batch, error) {

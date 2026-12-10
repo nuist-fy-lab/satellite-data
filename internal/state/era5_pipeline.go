@@ -9,6 +9,10 @@ import (
 )
 
 const ERA5BatchLimit = 64
+const ERA5GEEBatchLimit = 64
+
+const activeERA5CDS = "stage NOT IN ('done','failed','gee_pending','cds_wait')"
+const waitingERA5CDS = "stage='cds_wait' AND next_attempt_ns<=?"
 
 const activeERA5Batch = "stage NOT IN ('done','failed')"
 const liveERA5BatchOrder = "state NOT IN ('done','cancelled','canceled')"
@@ -22,9 +26,12 @@ type ERA5Batch struct {
 }
 
 type ERA5Plan struct {
-	Through time.Time
-	Parts   []ERA5Batch
-	Active  int
+	CDSThrough time.Time
+	GEEThrough time.Time
+	Parts      []ERA5Batch
+	CDSActive  int
+	GEEActive  int
+	CDSWaiting bool
 }
 
 // Move the former one-batch checkpoint without resubmitting its CDS job.
@@ -57,26 +64,29 @@ func recoverERA5Batches(ctx context.Context, tx *sql.Tx) error {
 }
 
 func (s *Store) ERA5Plan(ctx context.Context, order DownloadRequest) (ERA5Plan, error) {
-	through, err := s.era5PlannedThrough(ctx, order)
-	plan := ERA5Plan{Through: through}
+	cds, gee, err := s.era5PlannedThrough(ctx, order)
+	plan := ERA5Plan{CDSThrough: cds, GEEThrough: gee}
 	if err != nil {
 		return plan, err
 	}
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM era5_daily_batches b
-		WHERE b.`+activeERA5Batch).Scan(&plan.Active); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		COUNT(CASE WHEN `+activeERA5CDS+` THEN 1 END),
+		COUNT(CASE WHEN stage='gee_pending' THEN 1 END),
+		COUNT(CASE WHEN `+waitingERA5CDS+` THEN 1 END) > 0
+		FROM era5_daily_batches`, time.Now().UnixNano()).Scan(&plan.CDSActive, &plan.GEEActive, &plan.CDSWaiting); err != nil {
 		return plan, err
 	}
 	plan.Parts, err = s.ERA5OrderBatches(ctx, order)
 	return plan, err
 }
 
-func (s *Store) era5PlannedThrough(ctx context.Context, order DownloadRequest) (time.Time, error) {
-	var stamp string
-	err := s.db.QueryRowContext(ctx, `SELECT through_ts FROM era5_daily_plans WHERE request_id=?`, order.ID).Scan(&stamp)
-	if errors.Is(err, sql.ErrNoRows) {
-		return order.Cursor, nil
-	}
-	return parseDownloadTime(stamp), err
+func (s *Store) era5PlannedThrough(ctx context.Context, order DownloadRequest) (time.Time, time.Time, error) {
+	var cds, gee string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(c.through_ts,r.cursor_ts),
+		COALESCE(g.through_ts,c.through_ts,r.cursor_ts) FROM download_requests r
+		LEFT JOIN era5_daily_plans c ON c.request_id=r.id
+		LEFT JOIN era5_daily_gee_plans g ON g.request_id=r.id WHERE r.id=?`, order.ID).Scan(&cds, &gee)
+	return parseDownloadTime(cds), parseDownloadTime(gee), err
 }
 
 type ERA5BatchSummary struct {
@@ -84,20 +94,26 @@ type ERA5BatchSummary struct {
 	Active  int       `json:"active"`
 	Done    int       `json:"done"`
 	Failed  int       `json:"failed"`
+	Waiting int       `json:"waiting"`
 }
 
 func (s *Store) ERA5BatchSummary(ctx context.Context, order DownloadRequest) (ERA5BatchSummary, error) {
-	through, err := s.era5PlannedThrough(ctx, order)
+	cds, gee, err := s.era5PlannedThrough(ctx, order)
+	through := cds
+	if gee.Before(through) {
+		through = gee
+	}
 	summary := ERA5BatchSummary{Through: through}
 	if err != nil {
 		return summary, err
 	}
 	err = s.db.QueryRowContext(ctx, `SELECT
-		COUNT(CASE WHEN `+activeERA5Batch+` THEN 1 END),
+		COUNT(CASE WHEN `+activeERA5Batch+` AND stage<>'cds_wait' THEN 1 END),
 		COUNT(CASE WHEN stage='done' THEN 1 END),
-		COUNT(CASE WHEN stage='failed' THEN 1 END)
+		COUNT(CASE WHEN stage='failed' THEN 1 END),
+		COUNT(CASE WHEN stage='cds_wait' THEN 1 END)
 		FROM era5_daily_batches WHERE request_id=?`, order.ID).
-		Scan(&summary.Active, &summary.Done, &summary.Failed)
+		Scan(&summary.Active, &summary.Done, &summary.Failed, &summary.Waiting)
 	return summary, err
 }
 
@@ -134,6 +150,36 @@ func (s *Store) ERA5OrderBatches(ctx context.Context, order DownloadRequest) ([]
 	return batches, rows.Err()
 }
 
+// ERA5OverlappingBatches provides the exact fields already reserved for other
+// orders. The planner keeps these dates incomplete until the fields land.
+func (s *Store) ERA5OverlappingBatches(ctx context.Context, order DownloadRequest, start, end time.Time) ([]ERA5Batch, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+era5BatchColumns+` FROM era5_daily_batches
+		WHERE request_id<>? AND start_ts<? AND end_ts>? AND `+activeERA5Batch+`
+		AND request_id IN (SELECT id FROM download_requests WHERE collection_id=? AND `+liveERA5BatchOrder+`)`,
+		order.ID, formatTime(end), formatTime(start), order.CollectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batches []ERA5Batch
+	for rows.Next() {
+		batch, err := scanERA5Batch(rows, order)
+		if err != nil {
+			return nil, err
+		}
+		batches = append(batches, batch)
+	}
+	return batches, rows.Err()
+}
+
+func (s *Store) lockERA5Admission(ctx context.Context, tx *sql.Tx) error {
+	if !s.postgres {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `LOCK TABLE era5_daily_batches IN SHARE ROW EXCLUSIVE MODE`)
+	return err
+}
+
 func (s *Store) ReserveERA5Batch(ctx context.Context, order DownloadRequest, part OnDemandPart) (bool, error) {
 	encoded, err := json.Marshal(part.Submission.Inputs)
 	if err != nil {
@@ -144,16 +190,17 @@ func (s *Store) ReserveERA5Batch(ctx context.Context, order DownloadRequest, par
 		return false, err
 	}
 	defer tx.Rollback()
-	if s.postgres {
-		// Serialize admission across the single-level and pressure planners.
-		if _, err := tx.ExecContext(ctx, `LOCK TABLE era5_daily_batches IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-			return false, err
-		}
+	if err := s.lockERA5Admission(ctx, tx); err != nil {
+		return false, err
+	}
+	filter, limit := activeERA5CDS, ERA5BatchLimit
+	if part.Stage == "gee_pending" {
+		filter, limit = "stage='gee_pending'", ERA5GEEBatchLimit
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage)
 		SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM download_requests WHERE id=? AND state='discovering')
-		AND (SELECT count(*) FROM era5_daily_batches b WHERE b.`+activeERA5Batch+`)< ?`,
-		order.ID, formatTime(part.Start), formatTime(part.End), string(encoded), part.Stage, order.ID, ERA5BatchLimit)
+		AND (SELECT count(*) FROM era5_daily_batches WHERE `+filter+`)< ?`,
+		order.ID, formatTime(part.Start), formatTime(part.End), string(encoded), part.Stage, order.ID, limit)
 	if err != nil {
 		return false, err
 	}
@@ -167,7 +214,7 @@ func (s *Store) ReserveERA5Batch(ctx context.Context, order DownloadRequest, par
 func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bool, error) {
 	stages := map[string]string{
 		"gee":      "'gee_pending'",
-		"submit":   "'pending','submitting'",
+		"submit":   "'pending','submitting','cds_wait'",
 		"poll":     "'submitted','upstream_queued','upstream_running'",
 		"result":   "'result_ready'",
 		"transfer": "'transfer_queued','downloading','waiting_auth','verifying'",
@@ -177,10 +224,13 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 		return ERA5Batch{}, false, errors.New("invalid ERA5 batch phase")
 	}
 	var id, orderID int64
+	var stage string
 	now := time.Now().UnixNano()
-	err := s.db.QueryRowContext(ctx, `SELECT b.id,b.request_id FROM era5_daily_batches b
+	err := s.db.QueryRowContext(ctx, `SELECT b.id,b.request_id,b.stage FROM era5_daily_batches b
 		JOIN download_requests r ON r.id=b.request_id WHERE b.claimed=0 AND r.`+liveERA5BatchOrder+`
-		AND b.stage IN (`+stages+`) AND b.next_attempt_ns<=? ORDER BY b.next_attempt_ns,b.id LIMIT 1`, now).Scan(&id, &orderID)
+		AND b.stage IN (`+stages+`) AND b.next_attempt_ns<=?
+		AND (b.stage<>'cds_wait' OR (SELECT count(*) FROM era5_daily_batches WHERE `+activeERA5CDS+`)< ?)
+		ORDER BY b.next_attempt_ns,b.id LIMIT 1`, now, ERA5BatchLimit).Scan(&id, &orderID, &stage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ERA5Batch{}, false, nil
 	}
@@ -190,6 +240,29 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 	order, err := s.DownloadRequest(ctx, orderID)
 	if err != nil {
 		return ERA5Batch{}, false, err
+	}
+	if stage == "cds_wait" {
+		tx, err := s.writer.BeginTx(ctx, nil)
+		if err != nil {
+			return ERA5Batch{}, false, err
+		}
+		defer tx.Rollback()
+		if err := s.lockERA5Admission(ctx, tx); err != nil {
+			return ERA5Batch{}, false, err
+		}
+		batch, err := scanERA5Batch(tx.QueryRowContext(ctx, `UPDATE era5_daily_batches SET claimed=1,stage='pending'
+			WHERE id=? AND claimed=0 AND stage='cds_wait' AND next_attempt_ns<=?
+			AND EXISTS (SELECT 1 FROM download_requests r WHERE r.id=era5_daily_batches.request_id AND r.`+liveERA5BatchOrder+`)
+			AND (SELECT count(*) FROM era5_daily_batches WHERE `+activeERA5CDS+`)< ?
+			RETURNING `+era5BatchColumns, id, now, ERA5BatchLimit), order)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ERA5Batch{}, false, nil
+		}
+		if err != nil {
+			return ERA5Batch{}, false, err
+		}
+		err = tx.Commit()
+		return batch, err == nil, err
 	}
 	batch, err := scanERA5Batch(s.writer.QueryRowContext(ctx, `UPDATE era5_daily_batches SET claimed=1
 		WHERE id=? AND claimed=0 AND stage IN (`+stages+`) AND next_attempt_ns<=?
@@ -201,8 +274,32 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 	return batch, err == nil, err
 }
 
-func (s *Store) CheckpointERA5Submission(ctx context.Context, id int64) error {
-	result, err := s.writer.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='submitting' WHERE id=? AND claimed=1 AND stage='pending'`, id)
+func (s *Store) CheckpointERA5Submission(ctx context.Context, batch ERA5Batch, end time.Time) error {
+	if end.Equal(batch.End) {
+		result, err := s.writer.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='submitting'
+			WHERE id=? AND claimed=1 AND stage='pending'`, batch.ID)
+		return checkERA5Submission(result, err)
+	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage)
+		SELECT request_id,?,end_ts,inputs_json,'cds_wait' FROM era5_daily_batches
+		WHERE id=? AND claimed=1 AND stage='pending' AND start_ts<? AND end_ts>?`,
+		formatTime(end), batch.ID, formatTime(end), formatTime(end))
+	if err := checkERA5Submission(result, err); err != nil {
+		return err
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='submitting',end_ts=? WHERE id=?`, formatTime(end), batch.ID)
+	if err := checkERA5Submission(result, err); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func checkERA5Submission(result sql.Result, err error) error {
 	if err != nil {
 		return err
 	}
@@ -232,15 +329,23 @@ func (s *Store) UpdateERA5Batch(ctx context.Context, batch ERA5Batch, delay time
 
 // Through is the range already planned. Count a variable-day only after
 // every one of its required batches has completed.
-func (s *Store) AdvanceERA5Plan(ctx context.Context, order DownloadRequest, through time.Time, variables int, delay time.Duration) error {
+func (s *Store) AdvanceERA5Plan(ctx context.Context, order DownloadRequest, cds, gee time.Time, variables int, delay time.Duration) error {
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO era5_daily_plans(request_id,through_ts) VALUES(?,?)
-		ON CONFLICT(request_id) DO UPDATE SET through_ts=excluded.through_ts`, order.ID, formatTime(through)); err != nil {
+		ON CONFLICT(request_id) DO UPDATE SET through_ts=excluded.through_ts`, order.ID, formatTime(cds)); err != nil {
 		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO era5_daily_gee_plans(request_id,through_ts) VALUES(?,?)
+		ON CONFLICT(request_id) DO UPDATE SET through_ts=excluded.through_ts`, order.ID, formatTime(gee)); err != nil {
+		return err
+	}
+	through := cds
+	if gee.Before(through) {
+		through = gee
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT start_ts,end_ts,inputs_json,stage,last_error
 		FROM era5_daily_batches WHERE request_id=? AND stage<>'done'`, order.ID)
@@ -312,10 +417,15 @@ type ERA5PipelineStatus struct {
 	Downloading int `json:"downloading"`
 	Archiving   int `json:"archiving"`
 	Limit       int `json:"limit"`
+	CDSInFlight int `json:"cds_in_flight"`
+	CDSLimit    int `json:"cds_limit"`
+	CDSWaiting  int `json:"cds_waiting"`
+	GEEInFlight int `json:"gee_in_flight"`
+	GEELimit    int `json:"gee_limit"`
 }
 
 func (s *Store) ERA5PipelineStatus(ctx context.Context, owner string) (ERA5PipelineStatus, error) {
-	status := ERA5PipelineStatus{Limit: ERA5BatchLimit}
+	status := ERA5PipelineStatus{Limit: ERA5BatchLimit + ERA5GEEBatchLimit, CDSLimit: ERA5BatchLimit, GEELimit: ERA5GEEBatchLimit}
 	err := s.db.QueryRowContext(ctx, `SELECT
 		COUNT(CASE WHEN b.stage='gee_pending' AND b.claimed=0 THEN 1 END),
 		COUNT(CASE WHEN b.stage IN ('pending','submitting') THEN 1 END),
@@ -323,16 +433,20 @@ func (s *Store) ERA5PipelineStatus(ctx context.Context, owner string) (ERA5Pipel
 		COUNT(CASE WHEN b.stage='result_ready' THEN 1 END),
 		COUNT(CASE WHEN b.stage IN ('transfer_queued','waiting_auth') THEN 1 END),
 		COUNT(CASE WHEN b.stage='downloading' OR (b.stage='gee_pending' AND b.claimed=1) THEN 1 END),
-		COUNT(CASE WHEN b.stage IN ('verifying','archiving') THEN 1 END)
+		COUNT(CASE WHEN b.stage IN ('verifying','archiving') THEN 1 END),
+		COUNT(CASE WHEN b.stage='cds_wait' THEN 1 END),
+		COUNT(CASE WHEN b.stage='gee_pending' THEN 1 END)
 		FROM era5_daily_batches b JOIN download_requests r ON r.id=b.request_id
 		WHERE r.`+liveERA5BatchOrder+` AND (?='' OR r.owner_user_id=?)`, owner, owner).
-		Scan(&status.GEE, &status.Submit, &status.Preparing, &status.Ready, &status.Transfer, &status.Downloading, &status.Archiving)
+		Scan(&status.GEE, &status.Submit, &status.Preparing, &status.Ready, &status.Transfer, &status.Downloading, &status.Archiving, &status.CDSWaiting, &status.GEEInFlight)
 	if err != nil {
 		return status, err
 	}
 	status.InFlight = status.GEE + status.Submit + status.Preparing + status.Ready + status.Transfer + status.Downloading + status.Archiving
+	status.CDSInFlight = status.InFlight - status.GEEInFlight
 	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM era5_daily_requests d JOIN download_requests r ON r.id=d.request_id
-		WHERE r.`+liveERA5Order+` AND NOT EXISTS (SELECT 1 FROM era5_daily_plans p WHERE p.request_id=r.id AND p.through_ts=r.end_ts)
+		WHERE r.`+liveERA5Order+` AND NOT EXISTS (SELECT 1 FROM era5_daily_plans p JOIN era5_daily_gee_plans g ON g.request_id=p.request_id
+			 WHERE p.request_id=r.id AND p.through_ts=r.end_ts AND g.through_ts=r.end_ts)
 		AND (?='' OR r.owner_user_id=?)`, owner, owner).Scan(&status.Dedup)
 	return status, err
 }

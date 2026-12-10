@@ -401,7 +401,7 @@ func (s *Server) accessDownloadEgress(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"routes": s.central.DownloadEgressStatus(),
-		"proxy":  s.central.DownloadProxyEgressStatus(r.Context()),
+		"proxy":  s.central.DownloadProxyEgressStatus(),
 	})
 }
 

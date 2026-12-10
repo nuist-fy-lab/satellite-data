@@ -220,18 +220,9 @@ func PlanOrderPart(source, collection string, start, end time.Time, base map[str
 		put(key, value)
 	}
 
-	next := minDate(end, time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC))
-	if !monthly {
-		fields := selection.fieldsPerDay(item.fieldsPerJob)
-		if fields > item.fieldsPerJob {
-			return Submission{}, time.Time{}, fmt.Errorf("%w: %s allows at most %d fields per request; reduce variables, levels or times", ErrInvalidRequest, item.id, item.fieldsPerJob)
-		}
-		volumeDays := int(targetBatchBytes / 4 / int64(item.gridPoints(selection.area)) / int64(fields))
-		days := max(1, min(item.fieldsPerJob/fields, volumeDays))
-		if source == ERA5 && schemaFor(process, "day").Type == "string" {
-			days = 1
-		}
-		next = minDate(next, start.AddDate(0, 0, days))
+	next, err := orderPartEnd(item, selection, start, end, source == ERA5 && schemaFor(process, "day").Type == "string")
+	if err != nil {
+		return Submission{}, time.Time{}, err
 	}
 	if source == CAMS {
 		put("date", []string{start.Format(time.DateOnly) + "/" + next.AddDate(0, 0, -1).Format(time.DateOnly)})
@@ -254,6 +245,33 @@ func PlanOrderPart(source, collection string, start, end time.Time, base map[str
 		}
 	}
 	return Submission{CollectionID: collection, Inputs: inputs}, next, nil
+}
+
+// ERA5ArchivePartEnd sizes a CDS batch without waiting for the live process schema.
+// The submitter still validates the schema before sending the request.
+func ERA5ArchivePartEnd(collection string, start, end time.Time, inputs map[string]json.RawMessage) (time.Time, error) {
+	item, selection, err := parseOrder(ERA5, collection, start, end, inputs)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return orderPartEnd(item, selection, start, end, false)
+}
+
+func orderPartEnd(item dataset, selection orderSelection, start, end time.Time, singleDay bool) (time.Time, error) {
+	next := minDate(end, time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC))
+	if item.cadence != "monthly" {
+		fields := selection.fieldsPerDay(item.fieldsPerJob)
+		if fields > item.fieldsPerJob {
+			return time.Time{}, fmt.Errorf("%w: %s allows at most %d fields per request; reduce variables, levels or times", ErrInvalidRequest, item.id, item.fieldsPerJob)
+		}
+		volumeDays := int(targetBatchBytes / 4 / int64(item.gridPoints(selection.area)) / int64(fields))
+		days := max(1, min(item.fieldsPerJob/fields, volumeDays))
+		if singleDay {
+			days = 1
+		}
+		next = minDate(next, start.AddDate(0, 0, days))
+	}
+	return next, nil
 }
 
 func (s orderSelection) fieldsPerDay(limit int) int {

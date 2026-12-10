@@ -128,7 +128,7 @@ window.styleFixture = async function(view, mode, wide) {
     if (monitor) {
       renderERA5Activity({
         gee:[{order_id:100,variable:'BLH',day:'2024-01-01',stage:'downloading',hours:24,received:12,active:4,bytes:21600000,started_at:new Date(Date.now()-10000).toISOString()}],
-        pipeline:{in_flight:4,limit:64,dedup:1,gee:1,submit:0,preparing:1,ready:0,transfer:1,downloading:1,archiving:0},
+        pipeline:{gee_in_flight:2,gee_limit:64,cds_in_flight:2,cds_limit:64,cds_waiting:1,dedup:1,gee:1,submit:0,preparing:1,ready:0,transfer:1,downloading:1,archiving:0},
         cds:{enabled:true,active_transfers:2,bytes_per_second:1048576,states:{queued:1,verifying:1}},
         ads:{enabled:true,active_transfers:0,bytes_per_second:0,states:{}},page:1,pages:2,
         orders:[{id:100,stage:'discovering',variables:['boundary_layer_height'],cursor:'2024-01-01T00:00:00Z',daily:true},
@@ -796,7 +796,7 @@ try {
           const monitor=await driver.executeScript('return [...document.querySelectorAll("#era5-monitor-panel li span, #era5-monitor-panel p")].filter(n=>n.getClientRects().length).map(n=>({text:n.textContent,size:parseFloat(getComputedStyle(n).fontSize)}))');
           assert.ok(monitor.some(node=>node.text.includes('CDS 排队')) && monitor.some(node=>node.text.includes('GEE 取数中')));
           assert.ok(monitor.some(node=>node.text.includes('ADS 排队')));
-          assert.ok(monitor.some(node=>node.text.includes('4 / 64 批在途')));
+          assert.ok(monitor.some(node=>node.text.includes('GEE 2 / 64 批在途 · CDS 2 / 64 批在途')));
           const pages = await driver.executeScript('return {visible:!document.querySelector("#reanalysis-pages").hidden,prev:document.querySelector("#reanalysis-page-prev").disabled,next:document.querySelector("#reanalysis-page-next").disabled}');
           assert.deepEqual(pages, {visible:true,prev:true,next:false});
           assert.ok(monitor.every(node=>node.size===13),'ERA5 queue typography differs from the portal');

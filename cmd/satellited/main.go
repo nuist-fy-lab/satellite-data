@@ -186,6 +186,7 @@ func main() {
 	centralService.DailyArchive.StartCalendarIndex(ctx, filepath.Join(filepath.Dir(runtimeConfig.AuthDB), "era5-calendar.json"))
 	centralService.ConfigureDownloadEgress(egressConfig)
 	centralService.ConfigureProxyEgressMetrics(os.Getenv("SATELLITE_PROXY_EGRESS_METRICS_SOCKET"))
+	go centralService.RunProxyEgressMonitor(ctx)
 	go centralService.RunGoogleServiceMonitor(ctx)
 	go func() {
 		if err := central.RunGateway(ctx, runtimeConfig.CentralSocket, centralService); err != nil && ctx.Err() == nil {

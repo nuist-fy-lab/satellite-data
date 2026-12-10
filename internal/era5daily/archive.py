@@ -228,42 +228,58 @@ def plan(request, root):
     start, end = date.fromisoformat(request["start"]), date.fromisoformat(request["end"])
     selected = request["selection"]
     legacy = Path(request["legacy"]) if request.get("legacy") else None
-    reserved = {}
+    provider = request["provider"]
+    reserved, external = {}, {}
     for batch in request.get("reserved", []):
-        day = date.fromisoformat(batch["start"])
-        until = date.fromisoformat(batch["end"])
+        day = max(start, date.fromisoformat(batch["start"]))
+        until = min(end, date.fromisoformat(batch["end"]))
         slots = {(hour, level) for hour in batch["hours"] for level in batch["levels"]}
+        destination = external if batch.get("external") else reserved
         while day < until:
-            reserved.setdefault((batch["variable"], day), set()).update(slots)
+            destination.setdefault((batch["variable"], day), set()).update(slots)
             day += timedelta(days=1)
     required = {(hour, level) for hour in selected["hours"] for level in selected["levels"]}
 
     def missing(var, day):
+        gee_levels = {0, 500, 850} if var["band"] else set()
+        expected = {cell for cell in required if (cell[1] in gee_levels) == (provider == "gee")}
+        requested = expected - reserved.get((var["id"], day), set())
+        if not requested:
+            return set(), set()
         path = daily_path(root, var, day)
-        requested = required - reserved.get((var["id"], day), set())
         need = requested - read_coverage(path, var, day)
         if need and legacy and not var["pressure"]:
-            reuse_hourly(legacy, path, var, day, [hour for hour, _ in sorted(need)])
+            reuse_hourly(legacy, path, var, day, sorted(hour for hour, _ in need))
             need = requested - read_coverage(path, var, day)
-        return need
+        held = need & external.get((var["id"], day), set())
+        return need - held, held
 
+    first_held = None
     for offset in range((end - start).days):
         day = start + timedelta(days=offset)
         for var in selected["variables"]:
-            todo = missing(var, day)
+            todo, held = missing(var, day)
+            if held and first_held is None:
+                first_held = day
             if not todo:
                 continue
             first_hour = min(todo)[0]
-            levels = sorted(level for hour, level in todo if hour == first_hour)
-            hours = [h for h in selected["hours"] if {lev for at, lev in todo if at == h} == set(levels)]
+            by_hour = {}
+            for hour, level in todo:
+                by_hour.setdefault(hour, set()).add(level)
+            group = by_hour[first_hour]
+            levels = sorted(group)
+            hours = [hour for hour in selected["hours"] if by_hour.get(hour) == group]
             block_end = day + timedelta(days=1)
-            # Extend one CDS rectangle with exactly the same unresolved cells.
-            gee = var["band"] and set(levels) <= {0, 500, 850}
-            while not gee and block_end < end and missing(var, block_end) == todo:
+            while provider == "cds" and block_end < end and missing(var, block_end)[0] == todo:
                 block_end += timedelta(days=1)
-            return {"start": day.isoformat(), "end": block_end.isoformat(), "variable": var,
-                    "hours": hours, "levels": levels}
-    return {"start": end.isoformat()}
+            result = {"start": day.isoformat(), "end": block_end.isoformat(), "variable": var,
+                      "hours": hours, "levels": levels}
+            if first_held is not None:
+                result["through"] = first_held.isoformat()
+            return result
+    return {"start": end.isoformat(), **({"through": first_held.isoformat()} if first_held is not None else {})}
+
 
 def missing_hours(request, root):
     var = request["variable"]

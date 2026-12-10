@@ -27,6 +27,7 @@ type Runtime struct {
 }
 
 type Batch struct {
+	Through  string   `json:"through,omitempty"`
 	Start    string   `json:"start"`
 	End      string   `json:"end"`
 	Variable Variable `json:"variable"`
@@ -62,6 +63,7 @@ func (r *Runtime) run(ctx context.Context, action string, input any, result any)
 }
 
 type ReservedBatch struct {
+	External bool   `json:"external,omitempty"`
 	Start    string `json:"start"`
 	End      string `json:"end"`
 	Variable string `json:"variable"`
@@ -69,7 +71,7 @@ type ReservedBatch struct {
 	Levels   []int  `json:"levels"`
 }
 
-func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection, reserved []ReservedBatch) (Batch, error) {
+func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection, reserved []ReservedBatch, provider string) (Batch, error) {
 	var batch Batch
 	err := r.run(ctx, "plan", struct {
 		Start     string          `json:"start"`
@@ -77,7 +79,8 @@ func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Sele
 		Legacy    string          `json:"legacy"`
 		Selection Selection       `json:"selection"`
 		Reserved  []ReservedBatch `json:"reserved,omitempty"`
-	}{start.Format(time.DateOnly), end.Format(time.DateOnly), r.Legacy, selection, reserved}, &batch)
+		Provider  string          `json:"provider"`
+	}{start.Format(time.DateOnly), end.Format(time.DateOnly), r.Legacy, selection, reserved, provider}, &batch)
 	return batch, err
 }
 

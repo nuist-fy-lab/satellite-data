@@ -14,6 +14,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
@@ -36,6 +37,7 @@ type Service struct {
 	cdsEgress     *egress.Pool
 	geeRequests   chan struct{}
 	proxyEgress   *http.Client
+	proxySnapshot atomic.Pointer[ProxyEgressStatus]
 	mu            sync.Mutex
 	authorizers   map[string]Authorizer
 	dataStores    map[string]*copernicus.Provider

@@ -31,7 +31,7 @@ class DailyERA5Test(unittest.TestCase):
         return archive.merge_day(path, var, DAY, {(DAY, hour, level): (lambda: slab, source)})
 
     def plan(self, var, hours, levels, end="2024-03-01"):
-        return archive.plan({"selection": {"variables": [var], "hours": hours, "levels": levels},
+        return archive.plan({"provider": "gee", "selection": {"variables": [var], "hours": hours, "levels": levels},
                              "start": DAY.isoformat(), "end": end}, self.root)
 
     def test_add_hour_and_preserve_earlier_values_on_duplicate(self):
@@ -79,7 +79,7 @@ class DailyERA5Test(unittest.TestCase):
 
     def test_plan_skips_reserved_cells_and_finds_later_gaps(self):
         start = DAY.isoformat()
-        request = {"start": start, "end": "2024-03-02",
+        request = {"provider": "gee", "start": start, "end": "2024-03-02",
                    "selection": {"variables": [Q], "hours": [0, 12], "levels": [500, 850]},
                    "reserved": [{"start": start, "end": "2024-03-01", "variable": Q["id"],
                                  "hours": [0], "levels": [500, 850]}]}
@@ -88,6 +88,26 @@ class DailyERA5Test(unittest.TestCase):
         request["reserved"][0]["hours"].append(12)
         batch = archive.plan(request, self.root)
         self.assertEqual((batch["start"], batch["hours"]), ("2024-03-01", [0, 12]))
+
+    def test_independent_plans_split_layers_and_wait_for_shared_fields(self):
+        start = DAY.isoformat()
+        request = {"start": start, "end": "2024-03-02", "provider": "gee",
+                   "selection": {"variables": [Q], "hours": [0, 12], "levels": [100, 500, 850, 1000]}}
+        self.assertEqual(archive.plan(request, self.root)["levels"], [500, 850])
+        request["provider"] = "cds"
+        self.assertEqual(archive.plan(request, self.root)["levels"], [100, 1000])
+        # An old full-depth CDS batch reserves both kinds of fields.
+        request["reserved"] = [{"start": start, "end": "2024-03-01", "variable": Q["id"],
+                                "hours": [0, 12], "levels": [100, 500, 850, 1000]}]
+        request["provider"] = "gee"
+        batch = archive.plan(request, self.root)
+        self.assertEqual((batch["start"], batch["levels"]), ("2024-03-01", [500, 850]))
+        self.assertNotIn("through", batch)
+        request["reserved"][0]["external"] = True
+        batch = archive.plan(request, self.root)
+        self.assertEqual((batch["start"], batch["through"]), ("2024-03-01", start))
+        request["reserved"][0]["end"] = "2024-03-02"
+        self.assertEqual(archive.plan(request, self.root), {"start": "2024-03-02", "through": start})
 
     def test_mask_and_pressure_grid_survive_gee_conversion(self):
         array = np.empty(self.field.shape, dtype=[("specific_humidity_500hPa", "f4"),

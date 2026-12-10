@@ -1451,7 +1451,7 @@ function changeReanalysisOrderPage(page) {
 }
 
 const era5Stages = {
-  pending: '等待调度', gee_pending: '等待 GEE', discovering: '检查归档', retry_wait: '等待重试',
+  pending: '等待调度', gee_pending: '等待 GEE', cds_wait: '等待 CDS 名额', discovering: '检查归档', retry_wait: '等待重试',
   submitting: '提交 CDS', submitted: '已提交 CDS', upstream_queued: 'CDS 排队',
   upstream_running: 'CDS 处理中', result_ready: '准备下载', transfer_queued: '下载排队',
   waiting_auth: '等待授权', downloading: '下载中', transferring: '等待传输完成',
@@ -1499,8 +1499,8 @@ function renderERA5Activity({orders = [], gee = [], cds, ads, pipeline, page = 1
     ['已就绪', pipeline.ready, '批'], ['待下载', pipeline.transfer + pipeline.gee, '批'],
     ['下载与归档', pipeline.downloading + pipeline.archiving, '批'],
   ] : [];
-  const pipelineSummary = pipeline ? `<p><strong>${pipeline.in_flight} / ${pipeline.limit}</strong> 批在途</p>
-    <p>${stages.map(([label, count, unit]) => `${label} ${count} ${unit}`).join(' · ')}</p>` : '';
+  const pipelineSummary = pipeline ? `<p>GEE <strong>${pipeline.gee_in_flight} / ${pipeline.gee_limit}</strong> 批在途 · CDS <strong>${pipeline.cds_in_flight} / ${pipeline.cds_limit}</strong> 批在途</p>
+    <p>${stages.map(([label, count, unit]) => `${label} ${count} ${unit}`).join(' · ')}${pipeline.cds_waiting ? ` · 等待 CDS 名额 ${pipeline.cds_waiting} 批` : ''}</p>` : '';
   $('#reanalysis-ads-provider').hidden = !ads;
   const queue = orders.map(order => {
     const batch = gee.find(item => item.order_id === order.id);
@@ -1577,7 +1577,8 @@ async function openERA5Order(id, stage) {
       const counts = document.createElement('p');
       const pendingRange = Date.parse(summary.planned_until) < Date.parse(download.end) ?
         ' · 待规划 ' + era5OrderRange(summary.planned_until, download.end) : ' · 规划完成';
-      counts.textContent = `${summary.active} 批在途 · ${summary.done} 批已归档 · ${summary.failed} 批失败${pendingRange}`;
+      const waiting = summary.waiting ? ` · ${summary.waiting} 批等待 CDS 名额` : '';
+      counts.textContent = `${summary.active} 批在途 · ${summary.done} 批已归档 · ${summary.failed} 批失败${waiting}${pendingRange}`;
       section.append(title, counts);
       if (parts.length) {
         const list = document.createElement('ul');

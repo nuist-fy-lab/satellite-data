@@ -13,7 +13,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
-func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
+func TestERA5DailyOrdersScheduleAlongsideOverlappingOrders(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +45,7 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 		t.Fatalf("ordinary ERA5 worker claimed a daily request: %v, %v", ok, err)
 	}
 	claim(first.CollectionID, first.ID)
+	claim(second.CollectionID, second.ID)
 	claim(disjoint.CollectionID, disjoint.ID)
 	claim(first.CollectionID, 0)
 	claim(pressure.CollectionID, pressure.ID)
@@ -62,6 +63,7 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 		t.Fatalf("legacy CDS job was not recovered: %+v %v", plan, err)
 	}
 	claim(first.CollectionID, first.ID)
+	claim(second.CollectionID, second.ID)
 	claim(disjoint.CollectionID, disjoint.ID)
 	claim(pressure.CollectionID, pressure.ID)
 	reserve := func(order DownloadRequest) {
@@ -89,7 +91,7 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 	if err != nil || len(status) != 4 || status[1].ID != pressure.ID || status[1].Stage != "upstream_queued" {
 		t.Fatalf("ERA5 queue lost upstream state: %+v, %v", status, err)
 	}
-	if err := s.AdvanceERA5Plan(ctx, first, first.End, 1, 0); err != nil {
+	if err := s.AdvanceERA5Plan(ctx, first, first.End, first.End, 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	incomplete, err := s.DownloadRequest(ctx, first.ID)
@@ -100,10 +102,9 @@ func TestERA5DailyOrdersWaitForOverlappingArchiveWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim(first.CollectionID, first.ID)
-	if err := s.AdvanceERA5Plan(ctx, first, first.End, 1, 0); err != nil {
+	if err := s.AdvanceERA5Plan(ctx, first, first.End, first.End, 1, 0); err != nil {
 		t.Fatal(err)
 	}
-	claim(second.CollectionID, second.ID)
 	complete, err := s.DownloadRequest(ctx, first.ID)
 	if err != nil || complete.State != "done" || complete.FilesDone != 2 {
 		t.Fatalf("daily order lost archive progress: %+v, %v", complete, err)
@@ -211,7 +212,7 @@ func TestERA5ResultManifestLinksOfficialJobToDownloaderTask(t *testing.T) {
 	}
 }
 
-func TestERA5PipelineSharedCapacityAndRecovery(t *testing.T) {
+func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 	for _, name := range []string{"SQLite", "PostgreSQL"} {
 		t.Run(name, func(t *testing.T) {
 			if name == "PostgreSQL" {
@@ -283,6 +284,23 @@ func TestERA5PipelineSharedCapacityAndRecovery(t *testing.T) {
 			if got := admitted.Load(); got != ERA5BatchLimit {
 				t.Fatalf("admitted %d batches, want %d", got, ERA5BatchLimit)
 			}
+			pressure := orders[1]
+			inputs, err := s.OnDemandInputs(ctx, pressure.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range ERA5GEEBatchLimit + 1 {
+				at := start.Add(time.Duration(i) * time.Hour)
+				part := OnDemandPart{Start: at, End: at.AddDate(0, 0, 1), Stage: "gee_pending",
+					Submission: copernicus.Submission{CollectionID: pressure.CollectionID, Inputs: inputs}}
+				if ok, err := s.ReserveERA5Batch(ctx, pressure, part); err != nil || ok != (i < ERA5GEEBatchLimit) {
+					t.Fatalf("GEE admission %d with full CDS: %t %v", i+1, ok, err)
+				}
+			}
+			pipeline, err := s.ERA5PipelineStatus(ctx, "")
+			if err != nil || pipeline.CDSInFlight != ERA5BatchLimit || pipeline.GEEInFlight != ERA5GEEBatchLimit {
+				t.Fatalf("pipeline status %+v: %v", pipeline, err)
+			}
 
 			claim := func(phase string) ERA5Batch {
 				t.Helper()
@@ -292,8 +310,13 @@ func TestERA5PipelineSharedCapacityAndRecovery(t *testing.T) {
 				}
 				return batch
 			}
+			fallback := claim("gee")
+			fallback.Stage = "cds_wait"
+			if err := s.UpdateERA5Batch(ctx, fallback, 0); err != nil {
+				t.Fatal(err)
+			}
 			queued := claim("submit")
-			if err := s.CheckpointERA5Submission(ctx, queued.ID); err != nil {
+			if err := s.CheckpointERA5Submission(ctx, queued, queued.End); err != nil {
 				t.Fatal(err)
 			}
 			queued.Stage, queued.JobID = "upstream_queued", "accepted-job"
@@ -301,7 +324,7 @@ func TestERA5PipelineSharedCapacityAndRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			uncertain := claim("submit")
-			if err := s.CheckpointERA5Submission(ctx, uncertain.ID); err != nil {
+			if err := s.CheckpointERA5Submission(ctx, uncertain, uncertain.End); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.RecoverDownloadRequests(ctx); err != nil {
@@ -315,9 +338,25 @@ func TestERA5PipelineSharedCapacityAndRecovery(t *testing.T) {
 			if restored.ID != uncertain.ID || restored.Stage != "submitting" {
 				t.Fatalf("lost uncertain submission checkpoint: %+v", restored)
 			}
-			pipeline, err := s.ERA5PipelineStatus(ctx, "")
-			if err != nil || pipeline.InFlight != ERA5BatchLimit || pipeline.Preparing != 1 {
+			pipeline, err = s.ERA5PipelineStatus(ctx, "")
+			if err != nil || pipeline.CDSInFlight != ERA5BatchLimit || pipeline.GEEInFlight != ERA5GEEBatchLimit-1 ||
+				pipeline.CDSWaiting != 1 || pipeline.Preparing != 1 {
 				t.Fatalf("pipeline status %+v: %v", pipeline, err)
+			}
+			for range ERA5BatchLimit - 2 {
+				if batch := claim("submit"); batch.ID == fallback.ID {
+					t.Fatal("GEE fallback entered full CDS capacity")
+				}
+			}
+			if _, ok, err := s.ClaimERA5Batch(ctx, "submit"); ok || err != nil {
+				t.Fatalf("GEE fallback entered full CDS capacity: %t %v", ok, err)
+			}
+			queued.Stage = "done"
+			if err := s.UpdateERA5Batch(ctx, queued, 0); err != nil {
+				t.Fatal(err)
+			}
+			if batch := claim("submit"); batch.ID != fallback.ID || batch.Stage != "pending" {
+				t.Fatalf("fallback did not take free CDS slot: %+v", batch)
 			}
 		})
 	}
