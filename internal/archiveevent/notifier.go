@@ -9,19 +9,21 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/store"
 )
 
 type Notifier struct {
-	socket string
-	store  *store.Store
-	wake   chan struct{}
+	socket        string
+	store         *store.Store
+	wake          chan struct{}
+	reconcileWake chan struct{}
 }
 
 func New(socket string, state *store.Store) *Notifier {
-	return &Notifier{socket: strings.TrimSpace(socket), store: state, wake: make(chan struct{}, 1)}
+	return &Notifier{socket: strings.TrimSpace(socket), store: state, wake: make(chan struct{}, 1), reconcileWake: make(chan struct{}, 1)}
 }
 
 func (n *Notifier) Run(ctx context.Context) {
@@ -36,10 +38,24 @@ func (n *Notifier) Run(ctx context.Context) {
 		},
 		Timeout: 10 * time.Minute,
 	}
+	defer client.CloseIdleConnections()
+	var reconcile sync.WaitGroup
+	reconcile.Go(func() { n.run(ctx, client, true) })
+	n.run(ctx, client, false)
+	reconcile.Wait()
+}
+
+func (n *Notifier) run(ctx context.Context, client *http.Client, reconciled bool) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
+	pendingEvents := n.store.PendingArchiveEvents
+	wake := n.wake
+	if reconciled {
+		pendingEvents = n.store.PendingReconciledArchiveEvents
+		wake = n.reconcileWake
+	}
 	for {
-		pending, err := n.store.PendingArchiveEvents(ctx, 16)
+		pending, err := pendingEvents(ctx, 16)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("load pending archive notifications", "error", err)
 		}
@@ -83,21 +99,28 @@ func (n *Notifier) Run(ctx context.Context) {
 				slog.Warn("acknowledge archive verification", "task", task.ID, "error", err)
 			}
 		}
+		if reconciled && err == nil && len(pending) == 16 && ctx.Err() == nil {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-n.wake:
+		case <-wake:
 		case <-ticker.C:
 		}
 	}
 }
 
-func (n *Notifier) Notify() {
+func (n *Notifier) Notify(reconciled bool) {
 	if n == nil || n.socket == "" {
 		return
 	}
+	wake := n.wake
+	if reconciled {
+		wake = n.reconcileWake
+	}
 	select {
-	case n.wake <- struct{}{}:
+	case wake <- struct{}{}:
 	default:
 		// The outbox holds the event until the centre acknowledges verification.
 	}

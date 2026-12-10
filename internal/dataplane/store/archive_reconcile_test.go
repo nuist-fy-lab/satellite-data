@@ -73,8 +73,12 @@ func TestHeldArchiveCheckRetainsTaskAndSurvivesRestart(t *testing.T) {
 	if err != nil || done.State != "done" || done.SHA256 != digest || done.OfficialChecksumStatus != "verified" || done.LastError != "" {
 		t.Fatalf("completed archive=%+v err=%v", done, err)
 	}
-	events, err := s.PendingArchiveEvents(ctx, 10)
+	events, err := s.PendingReconciledArchiveEvents(ctx, 10)
 	if err != nil || len(events) != 1 || events[0].ID != task.ID {
 		t.Fatalf("archive event not committed with original task: %+v err=%v", events, err)
+	}
+	legacy, err := s.PendingArchiveEvents(ctx, 10)
+	if err != nil || len(legacy) != 0 {
+		t.Fatalf("reconciled task also queued behind legacy events: %+v err=%v", legacy, err)
 	}
 }

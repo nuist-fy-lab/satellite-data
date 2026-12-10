@@ -607,9 +607,21 @@ func (s *Store) RecordArchiveAudit(ctx context.Context, id int64, archivePath, d
 }
 
 func (s *Store) PendingArchiveEvents(ctx context.Context, limit int) ([]model.Task, error) {
+	return s.pendingArchiveEvents(ctx, limit, false)
+}
+
+// Reconciled files get their own notification lane so a slow legacy catalogue
+// lookup cannot hold up freshly checked archive proofs and vice versa.
+func (s *Store) PendingReconciledArchiveEvents(ctx context.Context, limit int) ([]model.Task, error) {
+	return s.pendingArchiveEvents(ctx, limit, true)
+}
+
+func (s *Store) pendingArchiveEvents(ctx context.Context, limit int, reconciled bool) ([]model.Task, error) {
 	rows, err := s.db.QueryContext(ctx, taskSelect+`
 		WHERE state='done' AND id IN (SELECT task_id FROM archive_event_outbox WHERE next_attempt_ns<=?)
-		ORDER BY id LIMIT ?`, time.Now().UnixNano(), limit)
+		  AND (source_id='earthcare' AND official_checksum_status='verified' AND
+		       official_checksum_algorithm='SHA256' AND official_checksum_value=sha256)=?
+		ORDER BY id LIMIT ?`, time.Now().UnixNano(), reconciled, limit)
 	if err != nil {
 		return nil, err
 	}

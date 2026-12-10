@@ -689,7 +689,7 @@ func (r *Runtime) verifyLoop(ctx context.Context, provider config.Provider, work
 				archivepublish.Forget(task.StagingPath)
 				_ = transfer.RemoveStaging(task.ID, task.StagingPath)
 			}
-			r.events.Notify()
+			r.events.Notify(false)
 		}
 		poll.Reset(10 * time.Millisecond)
 	}

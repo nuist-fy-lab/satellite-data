@@ -23,7 +23,7 @@ func (r *Runtime) reconcileArchive(ctx context.Context, provider config.Provider
 			slog.Warn("checkpoint verified archive", "task", task.ID, "error", err)
 			_ = r.store.DeferArchiveCheck(ctx, task, err, time.Now().Add(time.Minute))
 		} else {
-			r.events.Notify()
+			r.events.Notify(true)
 		}
 		return
 	}
