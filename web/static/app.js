@@ -4887,8 +4887,6 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
     const verifyActive = states.promoting || 0;
     const verifyLimit = item.verify_concurrency || 0;
     const transferLimit = item.adaptive_concurrency || item.transfer_concurrency || 0;
-    const archiveChecks = (states.archive_check || 0) + (states.archive_checking || 0);
-    const archiveReview = states.archive_review || 0;
     const chip = (label, value, kind = '') =>
       '<span class="download-provider-chip ' + kind + '"><b>' + esc(label) + '</b><span>' + esc(value) + '</span></span>';
     return '<div class="download-provider"><strong class="download-provider-name">' + esc(accessSourceName(item.source_id)) + '</strong>' +
@@ -4898,8 +4896,6 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
       chip('校验', verifyActive + ' / ' + verifyLimit, verifyActive > 0 ? 'info' : '') +
       chip('排队', waiting, waiting > 0 ? 'wait' : '') +
       chip('待校验', verifyPending, verifyPending > 0 ? 'wait' : '') +
-      (archiveChecks ? chip('归档核销', archiveChecks, 'info') : '') +
-      (archiveReview ? chip('归档待复核', archiveReview, 'bad') : '') +
       chip('完成', states.done || 0, (states.done || 0) > 0 ? 'good' : '') +
       chip('失败', states.failed || 0, (states.failed || 0) > 0 ? 'bad' : '') +
       chip('待授权', states.waiting_auth || 0, (states.waiting_auth || 0) > 0 ? 'bad' : '') +
