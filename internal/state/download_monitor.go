@@ -11,14 +11,16 @@ import (
 )
 
 type DownloadMonitorPoint struct {
-	SampledAt           time.Time `json:"sampled_at"`
-	BytesPerSecond      float64   `json:"bytes_per_second"`
-	ActiveTransfers     int       `json:"active_transfers"`
-	AdaptiveConcurrency int       `json:"adaptive_concurrency"`
-	Queued              int       `json:"queued"`
-	Verifying           int       `json:"verifying"`
-	VerifyWait          int       `json:"verify_wait"`
-	Promoting           int       `json:"promoting"`
+	SampledAt              time.Time `json:"sampled_at"`
+	BytesPerSecond         float64   `json:"bytes_per_second"`
+	TransferBytesPerSecond float64   `json:"transfer_bytes_per_second"`
+	ActiveTransfers        int       `json:"active_transfers"`
+	ActiveTransferTasks    int       `json:"active_transfer_tasks"`
+	AdaptiveConcurrency    int       `json:"adaptive_concurrency"`
+	Queued                 int       `json:"queued"`
+	Verifying              int       `json:"verifying"`
+	VerifyWait             int       `json:"verify_wait"`
+	Promoting              int       `json:"promoting"`
 }
 
 type DownloadMonitorLatest struct {
@@ -47,11 +49,14 @@ func initDownloadMonitorSchema(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	for _, column := range []string{"verify_wait", "promoting"} {
-		if found[column] {
+	for _, column := range []struct{ name, kind string }{
+		{"verify_wait", "INTEGER"}, {"promoting", "INTEGER"},
+		{"archive_check_bytes_per_second", "REAL"}, {"active_archive_checks", "INTEGER"},
+	} {
+		if found[column.name] {
 			continue
 		}
-		if _, err := db.Exec(`ALTER TABLE download_monitor_samples ADD COLUMN ` + column + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if _, err := db.Exec(`ALTER TABLE download_monitor_samples ADD COLUMN ` + column.name + ` ` + column.kind + ` NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}
@@ -71,24 +76,26 @@ func (s *Store) RecordDownloadSamples(ctx context.Context, at time.Time, provide
 		if provider.SourceID == "" {
 			continue
 		}
-		rate := provider.BytesPerSecond
-		if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
-			rate = 0
+		rate, archiveRate := monitorRate(provider.BytesPerSecond), 0.0
+		if provider.ArchiveCheckBytesPerSecond != nil {
+			archiveRate = monitorRate(*provider.ArchiveCheckBytesPerSecond)
 		}
 		active, limit := max(0, provider.ActiveTransfers), max(0, provider.AdaptiveConcurrency)
+		archiveActive := max(0, provider.States["archive_checking"])
 		if !provider.Enabled {
-			rate, active, limit = 0, 0, 0
+			rate, archiveRate, active, archiveActive, limit = 0, 0, 0, 0, 0
 		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO download_monitor_samples(
-			 provider_id,sampled_at_ns,bytes_per_second,active_transfers,adaptive_concurrency,
-			 queued,verifying,verify_wait,promoting)
-			VALUES(?,?,?,?,?,?,?,?,?)
+			 provider_id,sampled_at_ns,bytes_per_second,archive_check_bytes_per_second,
+			 active_transfers,active_archive_checks,adaptive_concurrency,queued,verifying,verify_wait,promoting)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(provider_id,sampled_at_ns) DO UPDATE SET
-			 bytes_per_second=excluded.bytes_per_second,active_transfers=excluded.active_transfers,
+			 bytes_per_second=excluded.bytes_per_second,archive_check_bytes_per_second=excluded.archive_check_bytes_per_second,
+			 active_transfers=excluded.active_transfers,active_archive_checks=excluded.active_archive_checks,
 			 adaptive_concurrency=excluded.adaptive_concurrency,queued=excluded.queued,
 			 verifying=excluded.verifying,verify_wait=excluded.verify_wait,promoting=excluded.promoting`,
-			provider.SourceID, at.UTC().UnixNano(), rate, active,
+			provider.SourceID, at.UTC().UnixNano(), rate, archiveRate, active, archiveActive,
 			limit, max(0, provider.States["queued"]+provider.States["retry_wait"]),
 			max(0, provider.States["verifying"]), max(0, provider.States["verify_wait"]),
 			max(0, provider.States["promoting"]))
@@ -99,6 +106,13 @@ func (s *Store) RecordDownloadSamples(ctx context.Context, at time.Time, provide
 	return tx.Commit()
 }
 
+func monitorRate(rate float64) float64 {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
+		return 0
+	}
+	return rate
+}
+
 func (s *Store) DeleteDownloadSamplesBefore(ctx context.Context, cutoff time.Time) error {
 	_, err := s.writer.ExecContext(ctx, `DELETE FROM download_monitor_samples WHERE sampled_at_ns<?`, cutoff.UTC().UnixNano())
 	return err
@@ -106,7 +120,8 @@ func (s *Store) DeleteDownloadSamplesBefore(ctx context.Context, cutoff time.Tim
 
 func (s *Store) LatestDownloadSamples(ctx context.Context) ([]DownloadMonitorLatest, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.provider_id,m.sampled_at_ns,m.bytes_per_second,m.active_transfers,m.adaptive_concurrency,
+		SELECT m.provider_id,m.sampled_at_ns,m.bytes_per_second,m.bytes_per_second+m.archive_check_bytes_per_second,
+		       m.active_transfers,m.active_transfers+m.active_archive_checks,m.adaptive_concurrency,
 		       m.queued,m.verifying,m.verify_wait,m.promoting
 		FROM download_monitor_samples m
 		JOIN (SELECT provider_id,max(sampled_at_ns) sampled_at_ns FROM download_monitor_samples GROUP BY provider_id) latest
@@ -120,7 +135,8 @@ func (s *Store) LatestDownloadSamples(ctx context.Context) ([]DownloadMonitorLat
 	for rows.Next() {
 		var item DownloadMonitorLatest
 		var ns int64
-		if err := rows.Scan(&item.SourceID, &ns, &item.BytesPerSecond, &item.ActiveTransfers,
+		if err := rows.Scan(&item.SourceID, &ns, &item.BytesPerSecond, &item.TransferBytesPerSecond,
+			&item.ActiveTransfers, &item.ActiveTransferTasks,
 			&item.AdaptiveConcurrency, &item.Queued, &item.Verifying, &item.VerifyWait, &item.Promoting); err != nil {
 			return nil, err
 		}
@@ -137,7 +153,8 @@ func (s *Store) DownloadSeries(ctx context.Context, since time.Time, bucket time
 	width := bucket.Nanoseconds()
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT provider_id,(sampled_at_ns / ?) * ? bucket_ns,
-		       avg(bytes_per_second),max(active_transfers),max(adaptive_concurrency),max(queued),
+		       avg(bytes_per_second),avg(bytes_per_second+archive_check_bytes_per_second),
+		       max(active_transfers),max(active_transfers+active_archive_checks),max(adaptive_concurrency),max(queued),
 		       max(verifying),max(verify_wait),max(promoting)
 		FROM download_monitor_samples WHERE sampled_at_ns>=?
 		GROUP BY provider_id,bucket_ns ORDER BY provider_id,bucket_ns`,
@@ -151,7 +168,8 @@ func (s *Store) DownloadSeries(ctx context.Context, since time.Time, bucket time
 		var point DownloadMonitorPoint
 		var source string
 		var ns int64
-		if err := rows.Scan(&source, &ns, &point.BytesPerSecond, &point.ActiveTransfers,
+		if err := rows.Scan(&source, &ns, &point.BytesPerSecond, &point.TransferBytesPerSecond,
+			&point.ActiveTransfers, &point.ActiveTransferTasks,
 			&point.AdaptiveConcurrency, &point.Queued, &point.Verifying, &point.VerifyWait, &point.Promoting); err != nil {
 			return nil, err
 		}

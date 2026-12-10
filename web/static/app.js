@@ -4709,16 +4709,19 @@ const downloadWindowSeconds = {realtime: 300, '1h': 3600, '3h': 10800, '6h': 216
 
 const satelliteDownloadProviders = items => (items || []).filter(item => !onDemandSource(item.source_id));
 
+const satelliteTransferRate = item => (Number(item.bytes_per_second) || 0) + (Number(item.archive_check_bytes_per_second) || 0);
+const satelliteActiveTransfers = item => (Number(item.active_transfers) || 0) + (Number(item.states?.archive_checking) || 0);
+const satelliteQueuedTransfers = item => (Number(item.states?.queued) || 0) + (Number(item.states?.retry_wait) || 0) + (Number(item.states?.archive_check) || 0);
+
 function downloadHistoryPoints(providers, source) {
   const sources = providers.filter(item => source === 'all' || item.source_id === source);
-  if (source !== 'all') return sources[0]?.points || [];
   const buckets = new Map();
   for (const provider of sources) for (const point of provider.points || []) {
     const key = point.sampled_at;
     if (!buckets.has(key)) buckets.set(key, {sampled_at: key, bytes_per_second: 0, active_transfers: 0, adaptive_concurrency: 0});
     const bucket = buckets.get(key);
-    bucket.bytes_per_second += Number(point.bytes_per_second) || 0;
-    bucket.active_transfers += Number(point.active_transfers) || 0;
+    bucket.bytes_per_second += Number(point.transfer_bytes_per_second ?? point.bytes_per_second) || 0;
+    bucket.active_transfers += Number(point.active_transfer_tasks ?? point.active_transfers) || 0;
     bucket.adaptive_concurrency += Number(point.adaptive_concurrency) || 0;
   }
   return [...buckets.values()].sort((a, b) => a.sampled_at.localeCompare(b.sampled_at));
@@ -4768,8 +4771,9 @@ function drawDownloadChart(id, points, metric, bucketSeconds, windowName) {
   const label = metric === 'rate' ? downloadRate(maxValue) : String(Math.ceil(maxValue));
   const line = `<path class="plot-line" d="${path(metric === 'rate' ? 'rate' : 'active')}"/>`;
   const limit = metric === 'active' ? `<path class="plot-limit" d="${path('limit')}"/>` : '';
-  node.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${metric === 'rate' ? '下载速度' : '活动传输与动态上限'}历史趋势">
-    <title>${metric === 'rate' ? '下载速度' : '活动传输与动态上限'}历史趋势</title>${grid}${limit}${line}
+  const chartTitle = metric === 'rate' ? '传输速度历史趋势' : '活动传输与动态上限历史趋势';
+  node.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${chartTitle}">
+    <title>${chartTitle}</title>${grid}${limit}${line}
     <line class="plot-cursor" x1="0" x2="0" y1="${top}" y2="${top + chartHeight}" visibility="hidden"/>
     </svg><span class="plot-max">${esc(label)}</span><div class="plot-time"><span>${esc(downloadMonitorTime(start))}</span><span>${esc(downloadMonitorTime(now))}</span></div><div class="plot-tip hidden"></div>`;
   const svg = node.querySelector('svg'), cursor = node.querySelector('.plot-cursor'), tip = node.querySelector('.plot-tip');
@@ -4803,14 +4807,12 @@ function renderDownloadMonitor(statuses, liveAvailable) {
   selector.value = history.selected;
   document.querySelectorAll('[data-download-window]').forEach(button => button.classList.toggle('active', button.dataset.downloadWindow === history.window));
   const selected = history.selected === 'all' ? live.filter(item => item.enabled) : live.filter(item => item.source_id === history.selected);
-  const total = key => selected.reduce((sum, item) => sum + (Number(item[key]) || 0), 0);
-  const active = total('active_transfers');
+  const active = selected.reduce((sum, item) => sum + satelliteActiveTransfers(item), 0);
   const allowed = selected.reduce((sum, item) => sum + (Number(item.adaptive_concurrency ?? item.transfer_concurrency) || 0), 0);
-  const rate = total('bytes_per_second');
-  const queued = selected.reduce((sum, item) => sum + (Number(item.states?.queued || 0) + Number(item.states?.retry_wait || 0)), 0);
+  const rate = selected.reduce((sum, item) => sum + satelliteTransferRate(item), 0);
+  const queued = selected.reduce((sum, item) => sum + satelliteQueuedTransfers(item), 0);
   const hasLive = liveAvailable && selected.length > 0;
   $('#download-kpi-rate').textContent = hasLive ? downloadRate(rate) : '—';
-  $('#download-kpi-archive-rate').textContent = hasLive ? downloadRate(total('archive_check_bytes_per_second')) : '—';
   $('#download-kpi-active').textContent = hasLive ? `${active} / ${allowed}` : '—';
   $('#download-kpi-queued').textContent = hasLive ? String(queued) : '—';
   $('#download-chart-rate-now').textContent = hasLive ? downloadRate(rate) : '—';
@@ -4886,17 +4888,18 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
   const html = providers.map(item => {
     const states = item.states || {};
     const transferLimit = item.adaptive_concurrency || item.transfer_concurrency || 0;
-    const active = item.active_transfers || 0;
+    const rate = satelliteTransferRate(item);
+    const active = satelliteActiveTransfers(item);
     const verifying = states.promoting || 0;
-    const waiting = (states.queued || 0) + (states.retry_wait || 0);
+    const waiting = satelliteQueuedTransfers(item);
     const verifyPending = (states.verifying || 0) + (states.verify_wait || 0);
     const archiveChecks = (states.archive_check || 0) + (states.archive_checking || 0);
     const archiveReview = states.archive_review || 0;
     const chip = (label, value, tone = '') =>
       '<span class="download-provider-chip ' + tone + '"><b>' + esc(label) + '</b><span>' + esc(value) + '</span></span>';
     return '<div class="download-provider satellite-provider"><strong class="download-provider-name">' + esc(accessSourceName(item.source_id)) + '</strong>' +
-      chip('速度', downloadRate(item.bytes_per_second), item.bytes_per_second > 0 ? 'info' : '') +
-      chip('下载', active + ' / ' + transferLimit, active > 0 ? 'info' : '') +
+      chip('速度', downloadRate(rate), rate > 0 ? 'info' : '') +
+      chip('传输', active + ' / ' + transferLimit, active > 0 ? 'info' : '') +
       chip('校验', verifying + ' / ' + (item.verify_concurrency || 0), verifying > 0 ? 'info' : '') +
       chip('排队', waiting, waiting > 0 ? 'wait' : '') +
       chip('待校验', verifyPending, verifyPending > 0 ? 'wait' : '') +

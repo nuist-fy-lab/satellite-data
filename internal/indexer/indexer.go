@@ -68,6 +68,9 @@ func (i *Indexer) RecordArchiveEvent(ctx context.Context, event archiveevent.Eve
 	if _, err := hex.DecodeString(event.SHA256); err != nil {
 		return err
 	}
+	if event.AdoptedLocal && (event.SourceID != "earthcare" || event.ReferenceURL == "" || event.AssetID == "" || event.Size <= 0) {
+		return errors.New("invalid EarthCARE local archive event")
+	}
 	assetID, err := i.verifyOfficialCorrespondence(ctx, event)
 	if err != nil {
 		return err
@@ -138,6 +141,10 @@ func (i *Indexer) RecordArchiveEvent(ctx context.Context, event archiveevent.Eve
 	}
 	if !os.SameFile(info, current) || info.Size() != current.Size() || info.ModTime() != current.ModTime() {
 		return errors.New("archive file changed during event verification")
+	}
+	if event.AdoptedLocal {
+		return i.store.RecordEarthCARELocalArchiveFile(ctx, path, info.Size(), info.ModTime().UnixNano(), event.SHA256,
+			event.CollectionID, event.GranuleID, assetID)
 	}
 	if err := i.store.RecordVerifiedArchiveFile(ctx, path, info.Size(), info.ModTime().UnixNano(), event.SHA256,
 		event.SourceID, event.CollectionID, event.GranuleID, assetID); err != nil {

@@ -72,6 +72,12 @@ CREATE TABLE IF NOT EXISTS archive_event_outbox (
   next_attempt_ns INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS earthcare_local_archive_outbox (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  next_attempt_ns INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0
+);
 `
 
 type Store struct {
@@ -224,6 +230,12 @@ func (s *Store) enqueue(ctx context.Context, spec model.TaskSpec, initialState s
 	}
 	defer tx.Rollback()
 	if existing, err := equivalentCollectionTask(ctx, tx, spec); err == nil {
+		if initialState == "archive_check" && canReconcileExistingArchive(existing) {
+			if existing, err = queueExistingArchiveCheck(ctx, tx, existing); err != nil {
+				return model.Task{}, false, err
+			}
+			return existing, false, tx.Commit()
+		}
 		return existing, false, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return model.Task{}, false, err
@@ -263,13 +275,24 @@ func (s *Store) enqueue(ctx context.Context, spec model.TaskSpec, initialState s
 	if task.State == "archive_check" || task.State == "archive_checking" || task.State == "archive_review" || isHeldArchive(task) {
 		return task, false, nil
 	}
-	if task.State != "done" && (task.URL != spec.URL || task.AuthRef != spec.AuthRef || task.Size != spec.Size || task.ETag != spec.ETag || task.MediaType != spec.MediaType || task.RelativeDir != spec.RelativeDir) {
+	metadataChanged := task.URL != spec.URL || task.AuthRef != spec.AuthRef || task.Size != spec.Size ||
+		task.ETag != spec.ETag || task.MediaType != spec.MediaType || task.RelativeDir != spec.RelativeDir
+	if !metadataChanged && initialState == "archive_check" && canReconcileExistingArchive(task) {
+		if task, err = queueExistingArchiveCheck(ctx, tx, task); err != nil {
+			return model.Task{}, false, err
+		}
+		return task, false, tx.Commit()
+	}
+	if task.State != "done" && metadataChanged {
 		state := task.State
 		lastError := task.LastError
 		nextAttempt := int64(0)
 		if task.State == "waiting_auth" || task.State == "failed" || task.State == "retry_wait" {
 			state = "queued"
 			lastError = ""
+		}
+		if initialState == "archive_check" && canReconcileExistingArchive(task) {
+			state, lastError = "archive_check", ""
 		}
 		_, updateErr := tx.ExecContext(ctx, `
 			UPDATE tasks
@@ -286,6 +309,14 @@ func (s *Store) enqueue(ctx context.Context, spec model.TaskSpec, initialState s
 		}
 	}
 	return task, false, tx.Commit()
+}
+
+func queueExistingArchiveCheck(ctx context.Context, tx *sql.Tx, task model.Task) (model.Task, error) {
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state='archive_check',next_attempt_ns=0,last_error='',updated_at=? WHERE id=?`,
+		stamp(time.Now()), task.ID); err != nil {
+		return model.Task{}, err
+	}
+	return scanTask(tx.QueryRowContext(ctx, taskSelect+` WHERE id=?`, task.ID))
 }
 
 // Collection records can reference the same immutable asset. Keep its original
@@ -567,7 +598,7 @@ func (s *Store) completeWithOfficial(ctx context.Context, id int64, archivePath,
 	if updated != 1 {
 		return errors.New("completed task not found")
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO archive_event_outbox(task_id) VALUES(?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+archiveEventTable(status == model.ArchiveAdoptedLocal)+`(task_id) VALUES(?)
 		ON CONFLICT(task_id) DO UPDATE SET next_attempt_ns=0,attempts=0`, id); err != nil {
 		return err
 	}
@@ -625,11 +656,13 @@ func (s *Store) PendingReconciledArchiveEvents(ctx context.Context, limit int) (
 }
 
 func (s *Store) pendingArchiveEvents(ctx context.Context, limit int, reconciled bool) ([]model.Task, error) {
+	now := time.Now().UnixNano()
 	rows, err := s.db.QueryContext(ctx, taskSelect+`
-		WHERE state='done' AND id IN (SELECT task_id FROM archive_event_outbox WHERE next_attempt_ns<=?)
-		  AND (source_id='earthcare' AND official_checksum_status='verified' AND
-		       official_checksum_algorithm='SHA256' AND official_checksum_value=sha256)=?
-		ORDER BY id LIMIT ?`, time.Now().UnixNano(), reconciled, limit)
+		WHERE state='done' AND id IN (SELECT task_id FROM archive_event_outbox WHERE next_attempt_ns<=?
+		  UNION ALL SELECT task_id FROM earthcare_local_archive_outbox WHERE next_attempt_ns<=? AND ?)
+		  AND (source_id='earthcare' AND (official_checksum_status=? OR (official_checksum_status='verified' AND
+		       official_checksum_algorithm='SHA256' AND official_checksum_value=sha256)))=?
+		ORDER BY id LIMIT ?`, now, now, reconciled, model.ArchiveAdoptedLocal, reconciled, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -645,14 +678,23 @@ func (s *Store) pendingArchiveEvents(ctx context.Context, limit int, reconciled 
 	return pending, rows.Err()
 }
 
-func (s *Store) RetryArchiveEvent(ctx context.Context, taskID int64, delay time.Duration) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE archive_event_outbox
+// Keep local adoptions out of the legacy queue so rolling back cannot send
+// their digests to a receiver that assumes they were verified against ESA.
+func archiveEventTable(adoptedLocal bool) string {
+	if adoptedLocal {
+		return "earthcare_local_archive_outbox"
+	}
+	return "archive_event_outbox"
+}
+
+func (s *Store) RetryArchiveEvent(ctx context.Context, taskID int64, adoptedLocal bool, delay time.Duration) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE `+archiveEventTable(adoptedLocal)+`
 		SET next_attempt_ns=?,attempts=attempts+1 WHERE task_id=?`, time.Now().Add(delay).UnixNano(), taskID)
 	return err
 }
 
-func (s *Store) AcknowledgeArchiveEvent(ctx context.Context, taskID int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM archive_event_outbox WHERE task_id=?`, taskID)
+func (s *Store) AcknowledgeArchiveEvent(ctx context.Context, taskID int64, adoptedLocal bool) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM `+archiveEventTable(adoptedLocal)+` WHERE task_id=?`, taskID)
 	return err
 }
 

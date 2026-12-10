@@ -124,27 +124,44 @@ test('satellite transfer monitoring excludes ERA5 and CAMS from totals, charts a
   assert.doesNotMatch(h.element('#download-providers').innerHTML, /ERA5|CAMS/i);
 });
 
-test('transfer monitor reports archive throughput while provider rows share the same capsules', () => {
+test('transfer monitor includes archive checks in its summary, history and provider rows', () => {
   const h = harness();
   h.run(`const providers = [
-    {source_id:'goes', enabled:true, bytes_per_second:1024, states:{}},
-    {source_id:'earthcare', enabled:true, bytes_per_second:0, archive_check_bytes_per_second:2*1024*1024,
+    {source_id:'goes', enabled:true, bytes_per_second:1048576, active_transfers:1, adaptive_concurrency:4, states:{}},
+    {source_id:'earthcare', enabled:true, bytes_per_second:1048576, active_transfers:1, adaptive_concurrency:3, archive_check_bytes_per_second:2097152,
      states:{archive_check:11, archive_checking:2, archive_review:1}},
     {source_id:'era5', enabled:true, archive_check_bytes_per_second:8*1024*1024, states:{}},
-  ];renderDownloadProviders(providers);`);
+  ];
+  const sampled_at = '2026-12-01T00:00:00Z';
+  state.downloads.history.payload = {providers:[
+    {source_id:'goes', points:[{sampled_at, bytes_per_second:1048576, active_transfers:1, adaptive_concurrency:4}]},
+    {source_id:'earthcare', points:[{sampled_at, bytes_per_second:1048576, transfer_bytes_per_second:3145728,
+      active_transfers:1, active_transfer_tasks:3, adaptive_concurrency:3}]},
+  ]};
+  drawDownloadChart = (id, points, metric) => {
+    document.querySelector('#' + id).textContent = points[0]?.[metric === 'rate' ? 'bytes_per_second' : 'active_transfers'];
+  };
+  renderDownloadProviders(providers);`);
   const rows = h.element('#download-providers').innerHTML.split('<div class="download-provider satellite-provider">').slice(1);
   assert.equal(rows.length, 2);
   const labels = row => [...row.matchAll(/<b>([^<]+)<\/b>/g)].map(match => match[1]);
   assert.deepEqual(labels(rows[0]), labels(rows[1]));
   assert.match(rows[0], /<b>归档核销<\/b><span>0<\/span>/);
   assert.match(rows[1], /<b>归档核销<\/b><span>13<\/span>/);
-  assert.doesNotMatch(rows[1], /2\.0 MiB\/s/);
-  assert.equal(h.element('#download-kpi-rate').textContent, '1.0 KiB/s');
-  assert.equal(h.element('#download-kpi-archive-rate').textContent, '2.0 MiB/s');
-  h.run("state.downloads.history.selected='goes';renderDownloadMonitor(providers,true)");
-  assert.equal(h.element('#download-kpi-archive-rate').textContent, '0 B/s');
+  assert.match(rows[1], /<b>速度<\/b><span>3\.0 MiB\/s<\/span>/);
+  assert.match(rows[1], /<b>传输<\/b><span>3 \/ 3<\/span>/);
+  assert.equal(h.element('#download-kpi-rate').textContent, '4.0 MiB/s');
+  assert.equal(h.element('#download-kpi-active').textContent, '4 / 7');
+  assert.equal(h.element('#download-kpi-queued').textContent, '11');
+  assert.equal(h.element('#download-chart-rate-now').textContent, '4.0 MiB/s');
+  assert.equal(h.element('#download-chart-rate').textContent, 4194304);
+  assert.equal(h.element('#download-chart-active').textContent, 4);
+  h.run("state.downloads.history.selected='earthcare';renderDownloadMonitor(providers,true)");
+  assert.equal(h.element('#download-kpi-rate').textContent, '3.0 MiB/s');
+  assert.equal(h.element('#download-chart-rate').textContent, 3145728);
+  assert.equal(h.element('#download-chart-active').textContent, 3);
   h.run('renderDownloadMonitor(providers,false)');
-  assert.equal(h.element('#download-kpi-archive-rate').textContent, '—');
+  assert.equal(h.element('#download-kpi-rate').textContent, '—');
 });
 
 test('timestamps handle offsets and date rollover without using the browser timezone', () => {

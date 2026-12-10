@@ -56,7 +56,7 @@ func TestHeldArchiveCheckRetainsTaskAndSurvivesRestart(t *testing.T) {
 	}
 	second := claim()
 	digest := strings.Repeat("ab", 32)
-	if err := s.CompleteArchiveCheck(ctx, first, "/archive/file.h5", digest, spec.Size); err == nil {
+	if err := s.CompleteArchiveCheck(ctx, first, "/archive/file.h5", digest, spec.Size, "verified"); err == nil {
 		t.Fatal("stale claim completed a replacement check")
 	}
 	if err := s.DeferArchiveCheck(ctx, second, errors.New("content differs"), time.Time{}); err != nil {
@@ -66,11 +66,12 @@ func TestHeldArchiveCheckRetainsTaskAndSurvivesRestart(t *testing.T) {
 	if err := s.RetryTask(ctx, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CompleteArchiveCheck(ctx, claim(), "/archive/file.h5", digest, spec.Size); err != nil {
+	if err := s.CompleteArchiveCheck(ctx, claim(), "/archive/file.h5", digest, spec.Size, model.ArchiveAdoptedLocal); err != nil {
 		t.Fatal(err)
 	}
 	done, err := s.Task(ctx, task.ID)
-	if err != nil || done.State != "done" || done.SHA256 != digest || done.OfficialChecksumStatus != "verified" || done.LastError != "" {
+	if err != nil || done.State != "done" || done.SHA256 != digest || done.OfficialChecksumStatus != model.ArchiveAdoptedLocal ||
+		done.OfficialChecksumAlgorithm != "" || done.OfficialChecksumValue != "" || done.LastError != "" {
 		t.Fatalf("completed archive=%+v err=%v", done, err)
 	}
 	events, err := s.PendingReconciledArchiveEvents(ctx, 10)

@@ -517,14 +517,14 @@ func TestArchiveNotificationOutboxSurvivesRestart(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].ID != task.ID || pending[0].ArchivePath != "/archive/PRODUCT/20260928/file.h5" {
 		t.Fatalf("outbox after restart: %+v (%v)", pending, err)
 	}
-	if err := state.RetryArchiveEvent(ctx, task.ID, time.Hour); err != nil {
+	if err := state.RetryArchiveEvent(ctx, task.ID, false, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	pending, err = state.PendingArchiveEvents(ctx, 16)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("retry should defer event: %+v (%v)", pending, err)
 	}
-	if err := state.AcknowledgeArchiveEvent(ctx, task.ID); err != nil {
+	if err := state.AcknowledgeArchiveEvent(ctx, task.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := state.Complete(ctx, task.ID, "/archive/PRODUCT/20260928/file.h5", "digest", 42); err != nil {

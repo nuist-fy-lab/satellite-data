@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"math"
 	"time"
@@ -12,6 +13,15 @@ import (
 // The EarthCARE directory migration held these tasks at the maximum retry
 // timestamp. Promote those holds to archive checks without opening a transfer.
 const legacyArchiveHoldNS = math.MaxInt64
+
+func canReconcileExistingArchive(task model.Task) bool {
+	switch task.State {
+	case "queued", "retry_wait", "waiting_auth", "failed":
+		return task.StagingPath == ""
+	default:
+		return false
+	}
+}
 
 func isHeldArchive(task model.Task) bool {
 	return task.SourceID == "earthcare" && task.State == "retry_wait" &&
@@ -38,9 +48,19 @@ func (s *Store) DeferArchiveCheck(ctx context.Context, task model.Task, cause er
 
 // CompleteArchiveCheck advances the original task and queues the normal
 // archive event in the same transaction. No order references are replaced.
-func (s *Store) CompleteArchiveCheck(ctx context.Context, task model.Task, path, digest string, size int64) error {
-	if task.State != "archive_checking" || size <= 0 || size != task.Size || len(digest) != 64 || path == "" {
+func (s *Store) CompleteArchiveCheck(ctx context.Context, task model.Task, path, digest string, size int64, status string) error {
+	if task.SourceID != "earthcare" || task.State != "archive_checking" || size <= 0 || size != task.Size || len(digest) != 64 || path == "" {
 		return errors.New("invalid archive check result")
 	}
-	return s.completeWithOfficial(ctx, task.ID, path, digest, size, "verified", "SHA256", digest, task.State, stamp(task.StartedAt))
+	if _, err := hex.DecodeString(digest); err != nil {
+		return errors.New("invalid archive SHA-256")
+	}
+	switch status {
+	case model.ArchiveAdoptedLocal:
+		return s.completeWithOfficial(ctx, task.ID, path, digest, size, status, "", "", task.State, stamp(task.StartedAt))
+	case "verified":
+		return s.completeWithOfficial(ctx, task.ID, path, digest, size, status, "SHA256", digest, task.State, stamp(task.StartedAt))
+	default:
+		return errors.New("invalid archive verification method")
+	}
 }

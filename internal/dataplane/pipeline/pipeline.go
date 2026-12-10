@@ -416,7 +416,7 @@ func (r *Runtime) ProviderStatuses(ctx context.Context) ([]model.ProviderStatus,
 			AdaptiveConcurrency: limit, ActiveTransfers: active, BytesPerSecond: rate,
 			AuthRef: item.AuthRef, AuthConfigured: configured[item.SourceID], States: counts,
 		}
-		if counts["archive_check"]+counts["archive_checking"] > 0 {
+		if archiveRate > 0 || counts["archive_check"]+counts["archive_checking"] > 0 {
 			status.ArchiveCheckBytesPerSecond = &archiveRate
 		}
 		out = append(out, status)
@@ -497,7 +497,7 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			continue
 		}
 		if task.State == "archive_checking" {
-			r.reconcileArchive(ctx, provider, task)
+			r.reconcileArchive(ctx, task)
 			flow.finish(false, false, provider.TransferConcurrency)
 			poll.Reset(25 * time.Millisecond)
 			continue

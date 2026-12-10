@@ -215,6 +215,16 @@ CREATE TABLE IF NOT EXISTS verified_archive_files (
 CREATE INDEX IF NOT EXISTS verified_archive_identity_idx
 ON verified_archive_files(source_id,official_collection,official_item,official_asset);
 
+CREATE TABLE IF NOT EXISTS earthcare_local_archive_files (
+  path TEXT PRIMARY KEY,
+  size INTEGER NOT NULL,
+  mtime_ns INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  official_collection TEXT NOT NULL,
+  official_item TEXT NOT NULL,
+  official_asset TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS archive_scan_status (
   id INTEGER PRIMARY KEY CHECK(id=1),
   skipped_paths_json TEXT NOT NULL DEFAULT '[]',
@@ -241,7 +251,9 @@ CREATE TABLE IF NOT EXISTS download_monitor_samples (
   provider_id TEXT NOT NULL,
   sampled_at_ns INTEGER NOT NULL,
   bytes_per_second REAL NOT NULL,
+  archive_check_bytes_per_second REAL NOT NULL DEFAULT 0,
   active_transfers INTEGER NOT NULL,
+  active_archive_checks INTEGER NOT NULL DEFAULT 0,
   adaptive_concurrency INTEGER NOT NULL,
   queued INTEGER NOT NULL,
   verifying INTEGER NOT NULL,
@@ -616,7 +628,9 @@ func openPostgres(dsn, tempTablespace string) (*Store, error) {
 	}
 	if _, err := db.ExecContext(ctx, `ALTER TABLE download_monitor_samples
 		ADD COLUMN IF NOT EXISTS verify_wait BIGINT NOT NULL DEFAULT 0,
-		ADD COLUMN IF NOT EXISTS promoting BIGINT NOT NULL DEFAULT 0`); err != nil {
+		ADD COLUMN IF NOT EXISTS promoting BIGINT NOT NULL DEFAULT 0,
+		ADD COLUMN IF NOT EXISTS archive_check_bytes_per_second DOUBLE PRECISION NOT NULL DEFAULT 0,
+		ADD COLUMN IF NOT EXISTS active_archive_checks BIGINT NOT NULL DEFAULT 0`); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -1728,6 +1742,16 @@ func (s *Store) RecordVerifiedArchiveFile(ctx context.Context, path string, size
 		sha256=excluded.sha256,source_id=excluded.source_id,official_collection=excluded.official_collection,
 		official_item=excluded.official_item,official_asset=excluded.official_asset,verified_at=excluded.verified_at`,
 		path, size, mtimeNS, sha256, sourceID, collection, item, asset, time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *Store) RecordEarthCARELocalArchiveFile(ctx context.Context, path string, size, mtimeNS int64, sha256, collection, item, asset string) error {
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO earthcare_local_archive_files(path,size,mtime_ns,sha256,official_collection,official_item,official_asset)
+		VALUES(?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime_ns=excluded.mtime_ns,
+		sha256=excluded.sha256,official_collection=excluded.official_collection,
+		official_item=excluded.official_item,official_asset=excluded.official_asset`,
+		path, size, mtimeNS, sha256, collection, item, asset)
 	return err
 }
 

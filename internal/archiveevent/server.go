@@ -24,6 +24,7 @@ type Event struct {
 	SHA256       string `json:"sha256"`
 	AssetID      string `json:"asset_id,omitempty"`
 	ReferenceURL string `json:"reference_url,omitempty"`
+	AdoptedLocal bool   `json:"adopted_local,omitempty"`
 }
 
 func Run(ctx context.Context, socket string, record func(context.Context, Event) error) error {
@@ -41,14 +42,15 @@ func Run(ctx context.Context, socket string, record func(context.Context, Event)
 	defer listener.Close()
 	defer os.Remove(socket)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /archive-event", func(w http.ResponseWriter, r *http.Request) {
+	handle := func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		var event Event
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&event); err != nil {
 			http.Error(w, "invalid event", http.StatusBadRequest)
 			return
 		}
-		if event.TaskID <= 0 || strings.TrimSpace(event.Filename) == "" || strings.TrimSpace(event.ArchivePath) == "" {
+		if event.TaskID <= 0 || strings.TrimSpace(event.Filename) == "" || strings.TrimSpace(event.ArchivePath) == "" ||
+			event.AdoptedLocal != (r.URL.Path == "/earthcare-local-archive") {
 			http.Error(w, "invalid event", http.StatusBadRequest)
 			return
 		}
@@ -60,7 +62,9 @@ func Run(ctx context.Context, socket string, record func(context.Context, Event)
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})
+	}
+	mux.HandleFunc("POST /archive-event", handle)
+	mux.HandleFunc("POST /earthcare-local-archive", handle)
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Minute}
 	go func() {
 		<-ctx.Done()

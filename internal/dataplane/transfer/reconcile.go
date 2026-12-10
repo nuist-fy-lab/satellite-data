@@ -1,31 +1,28 @@
 package transfer
 
 import (
-	"bufio"
-	"bytes"
+	"archive/zip"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
-	"errors"
+	"encoding/xml"
 	"io"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
-	"time"
+	"strings"
 
-	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/auth"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 )
 
 type ArchiveCheck struct {
 	LookupSHA256 func(ctx context.Context, path string, mtimeNS int64) (string, error)
-	Resolve      func(context.Context) (*HTTP, auth.Authorizer, error)
 	OnProgress   func(int64)
 }
 
-// ReconcileArchive verifies an existing publication against a recorded
-// official proof or the authoritative asset stream, with no staging file.
+// ReconcileArchive checks and hashes the existing publication in place.
+// A recorded official proof provides stronger evidence when available.
 func ReconcileArchive(ctx context.Context, task model.Task, archiveRoot string, check ArchiveCheck) (PromoteResult, error) {
 	if err := ValidateTaskPaths(task.Name, task.RelativeDir); err != nil {
 		return PromoteResult{}, err
@@ -71,28 +68,25 @@ func ReconcileArchive(ctx context.Context, task model.Task, archiveRoot string, 
 			return PromoteResult{}, err
 		}
 	}
-	digest := sha256.New()
-	buffer := make([]byte, transferBufferSize)
 	if knownSHA256 == "" {
-		if check.Resolve == nil {
-			return PromoteResult{}, errors.New("no route resolver for official archive reference")
-		}
-		client, authorizer, err := check.Resolve(ctx)
-		if err != nil {
+		if err := checkEarthCAREArchiveFormat(local, relative, info.Size()); err != nil {
 			return PromoteResult{}, err
 		}
-		writer := archiveMatchWriter{local: bufio.NewReaderSize(local, len(buffer)), buffer: make([]byte, len(buffer)), digest: digest}
-		if err := client.compareOfficialArchive(ctx, task, authorizer, writer, buffer, check.OnProgress); err != nil {
-			return PromoteResult{}, err
+	}
+	digest := sha256.New()
+	count, err := io.CopyBuffer(progressWriter{digest, func(n int64) {
+		if check.OnProgress != nil && n > 0 {
+			check.OnProgress(n)
 		}
-	} else {
-		count, err := io.CopyBuffer(digest, io.LimitReader(local, info.Size()+1), buffer)
-		if err != nil {
-			return PromoteResult{}, err
-		}
-		if count != info.Size() {
-			return PromoteResult{}, &IntegrityError{Detail: "archive file changed during the check"}
-		}
+	}}, io.LimitReader(local, info.Size()+1), make([]byte, transferBufferSize))
+	if err != nil {
+		return PromoteResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return PromoteResult{}, err
+	}
+	if count != info.Size() {
+		return PromoteResult{}, &IntegrityError{Detail: "archive size changed during the check"}
 	}
 	current, err := root.Lstat(relative)
 	if err != nil {
@@ -102,74 +96,58 @@ func ReconcileArchive(ctx context.Context, task model.Task, archiveRoot string, 
 		return PromoteResult{}, &IntegrityError{Detail: "archive file changed during the check"}
 	}
 	sha := hex.EncodeToString(digest.Sum(nil))
-	if knownSHA256 != "" && sha != knownSHA256 {
+	result := PromoteResult{Path: path, Size: info.Size(), SHA256: sha, OfficialStatus: model.ArchiveAdoptedLocal}
+	if knownSHA256 == "" {
+		return result, nil
+	}
+	if sha != knownSHA256 {
 		return PromoteResult{}, &IntegrityError{Detail: "local archive SHA-256 differs from the verified index"}
 	}
-	return PromoteResult{Path: path, Size: info.Size(), SHA256: sha}, nil
+	result.OfficialStatus, result.OfficialAlgorithm, result.OfficialValue = "verified", "SHA256", sha
+	return result, nil
 }
 
-func (h *HTTP) compareOfficialArchive(ctx context.Context, task model.Task, authorizer auth.Authorizer, writer archiveMatchWriter, buffer []byte, onProgress func(int64)) error {
-	// Allow large assets on a progressing slow link more time than small
-	// assets, while retaining the no-progress watchdog and a hard ceiling.
-	budget := min(30, 10+time.Duration(task.Size/(64<<20))) * time.Minute
-	ctx, deadline := context.WithTimeout(ctx, budget)
-	defer deadline()
-	request, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	watchdog := newIdleWatchdog(h.idleTimeout, cancel)
-	defer watchdog.Stop()
-	resp, err := h.request(request, task.URL, 0, "", authorizer)
-	if err != nil {
-		if cause := context.Cause(request); cause != nil {
-			return cause
+func checkEarthCAREArchiveFormat(file *os.File, name string, size int64) error {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".h5", ".hdf5", ".nc":
+		return checkHDF5Archive(file, size)
+	case ".hdr", ".eof", ".xml":
+		var document struct{ XMLName xml.Name }
+		if err := xml.NewDecoder(io.NewSectionReader(file, 0, size)).Decode(&document); err != nil {
+			return &IntegrityError{Detail: "invalid EarthCARE XML header"}
 		}
-		return errors.New("could not read official archive reference")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return &HTTPError{Status: resp.StatusCode, RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
-	}
-	if resp.ContentLength >= 0 && resp.ContentLength != task.Size {
-		return &IntegrityError{Detail: "official asset size changed"}
-	}
-	count, err := io.CopyBuffer(progressWriter{writer, func(n int64) {
-		watchdog.Pulse()
-		if onProgress != nil && n > 0 {
-			onProgress(n)
+	case ".zip":
+		if bundle, err := zip.NewReader(file, size); err != nil || len(bundle.File) == 0 {
+			return &IntegrityError{Detail: "invalid EarthCARE ZIP directory"}
 		}
-	}}, io.LimitReader(resp.Body, task.Size+1), buffer)
-	if err != nil {
-		var integrity *IntegrityError
-		if errors.As(err, &integrity) || errors.Is(err, os.ErrPermission) {
-			return err
-		}
-		if cause := context.Cause(request); cause != nil {
-			return cause
-		}
-		return errors.New("official archive stream or local file read was interrupted")
-	}
-	if count != task.Size {
-		return errors.New("official archive stream length disagrees with the task")
+	default:
+		return &IntegrityError{Detail: "EarthCARE archive format requires review"}
 	}
 	return nil
 }
 
-type archiveMatchWriter struct {
-	local  io.Reader
-	buffer []byte
-	digest io.Writer
-}
-
-func (w archiveMatchWriter) Write(data []byte) (int, error) {
-	local := w.buffer[:len(data)]
-	if _, err := io.ReadFull(w.local, local); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return len(data), &IntegrityError{Detail: "archive stream lengths differ"}
-		}
-		return len(data), err
+func checkHDF5Archive(file io.ReaderAt, size int64) error {
+	var header [24]byte
+	if _, err := file.ReadAt(header[:], 0); err != nil || string(header[:8]) != "\x89HDF\r\n\x1a\n" {
+		return &IntegrityError{Detail: "invalid EarthCARE HDF5 signature"}
 	}
-	if !bytes.Equal(local, data) {
-		return len(data), &IntegrityError{Detail: "local archive content differs from the official asset"}
+	// The first three addresses are base, free-space or extension, and EOF.
+	version := header[8]
+	var offsetSize, addressStart int
+	switch version {
+	case 0, 1:
+		offsetSize, addressStart = int(header[13]), 24+4*int(version)
+	case 2, 3:
+		offsetSize, addressStart = int(header[9]), 12
+	default:
+		return &IntegrityError{Detail: "unsupported EarthCARE HDF5 superblock version"}
 	}
-	return w.digest.Write(data)
+	if offsetSize != 2 && offsetSize != 4 && offsetSize != 8 {
+		return &IntegrityError{Detail: "invalid EarthCARE HDF5 address size"}
+	}
+	var eof [8]byte
+	if _, err := file.ReadAt(eof[:offsetSize], int64(addressStart+2*offsetSize)); err != nil || binary.LittleEndian.Uint64(eof[:]) != uint64(size) {
+		return &IntegrityError{Detail: "EarthCARE HDF5 end-of-file address differs from the archive size"}
+	}
+	return nil
 }

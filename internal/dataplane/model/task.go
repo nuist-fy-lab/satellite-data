@@ -2,6 +2,8 @@ package model
 
 import "time"
 
+const ArchiveAdoptedLocal = "adopted_local"
+
 type TaskSpec struct {
 	Key          string `json:"key,omitempty"`
 	SourceID     string `json:"source_id"`

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/store"
 )
 
@@ -65,14 +66,18 @@ func (n *Notifier) run(ctx context.Context, client *http.Client, reconciled bool
 				GranuleID: task.GranuleID, Filename: task.Name, ArchivePath: task.ArchivePath,
 				Size: task.ObservedSize, SHA256: task.SHA256,
 			}
-			if task.SourceID == "earthcare" && task.OfficialChecksumStatus == "verified" &&
-				task.OfficialChecksumAlgorithm == "SHA256" && task.OfficialChecksumValue == task.SHA256 {
+			if reconciled {
 				event.AssetID, event.ReferenceURL = task.AssetID, task.URL
+				event.AdoptedLocal = task.OfficialChecksumStatus == model.ArchiveAdoptedLocal
+			}
+			receiver := "http://unix/archive-event"
+			if event.AdoptedLocal {
+				receiver = "http://unix/earthcare-local-archive"
 			}
 			payload, err := json.Marshal(event)
 			if err == nil {
 				var req *http.Request
-				req, err = http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/archive-event", bytes.NewReader(payload))
+				req, err = http.NewRequestWithContext(ctx, http.MethodPost, receiver, bytes.NewReader(payload))
 				if err == nil {
 					req.Header.Set("Content-Type", "application/json")
 					var resp *http.Response
@@ -90,12 +95,12 @@ func (n *Notifier) run(ctx context.Context, client *http.Client, reconciled bool
 					return
 				}
 				slog.Warn("archive event verification pending", "task", task.ID, "error", err)
-				if err := n.store.RetryArchiveEvent(ctx, task.ID, 5*time.Minute); err != nil {
+				if err := n.store.RetryArchiveEvent(ctx, task.ID, event.AdoptedLocal, 5*time.Minute); err != nil {
 					slog.Warn("schedule archive verification retry", "task", task.ID, "error", err)
 				}
 				continue
 			}
-			if err := n.store.AcknowledgeArchiveEvent(ctx, task.ID); err != nil {
+			if err := n.store.AcknowledgeArchiveEvent(ctx, task.ID, event.AdoptedLocal); err != nil {
 				slog.Warn("acknowledge archive verification", "task", task.ID, "error", err)
 			}
 		}

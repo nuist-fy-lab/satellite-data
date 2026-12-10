@@ -58,6 +58,11 @@ func (s *Store) ReplaceLocalFileScan(ctx context.Context, roots []string,
 		AND v.path=n.path AND v.size=n.size AND v.mtime_ns=n.mtime_ns`); err != nil {
 		return false, err
 	}
+	if _, err := conn.ExecContext(ctx, `UPDATE scanned_local_files AS n SET state='ok',detail='sha256_local:' || v.sha256
+		FROM earthcare_local_archive_files v WHERE n.check_verification AND n.state='unverified'
+		AND v.path=n.path AND v.size=n.size AND v.mtime_ns=n.mtime_ns`); err != nil {
+		return false, err
+	}
 	fingerprint, err := s.inspectLocalFileScan(ctx, conn, roots, skipped, observe)
 	if err != nil {
 		return false, err

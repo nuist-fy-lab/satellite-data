@@ -780,14 +780,18 @@ try {
           window.updateArchiveTransferFixture();
           const after = list.scrollLeft;
           list.scrollLeft = 0;
-          return {layout,narrow,before,after,rate:document.querySelector('#download-kpi-archive-rate').textContent,
-                  archiveCapsule:[...list.querySelectorAll('.satellite-provider:last-child .download-provider-chip')][5].textContent};
+          const earthcare = [...list.querySelectorAll('.satellite-provider:last-child .download-provider-chip')];
+          return {layout,narrow,before,after,rate:document.querySelector('#download-kpi-rate').textContent,
+                  chartRate:document.querySelector('#download-chart-rate-now').textContent,
+                  providerRate:earthcare[0].textContent,archiveCapsule:earthcare[5].textContent};
         `);
         assert.equal(transfers.layout.length,2);
         assert.deepEqual(transfers.layout[0].labels,transfers.layout[1].labels);
         assert.deepEqual(transfers.layout[0].columns,transfers.layout[1].columns);
         assert.ok(transfers.layout.every(row=>row.oneLine&&!row.clipped.length),JSON.stringify(transfers));
-        assert.equal(transfers.rate,'3.0 MiB/s');
+        assert.equal(transfers.rate,'4.0 MiB/s');
+        assert.equal(transfers.chartRate,transfers.rate);
+        assert.equal(transfers.providerRate,'速度3.0 MiB/s');
         assert.equal(transfers.archiveCapsule,'归档核销3669');
         if (width<550) assert.ok(transfers.narrow&&transfers.before>0);
         assert.equal(transfers.after,transfers.before);

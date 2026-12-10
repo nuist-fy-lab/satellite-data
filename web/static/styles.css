@@ -410,7 +410,7 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .download-monitor-windows{display:flex;gap:1px;padding:2px;border:1px solid var(--line);border-radius:6px;max-width:100%;overflow-x:auto;background:var(--soft)}
 .download-monitor-windows button{border:0;border-radius:4px;min-width:34px;flex:0 0 auto;font-size:10px;color:var(--muted);padding:5px 8px;background:transparent}
 .download-monitor-windows button.active{background:#fff;color:var(--fg);box-shadow:0 0 0 1px var(--line)}
-.download-monitor-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;margin:12px 0 2px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.download-monitor-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin:12px 0 2px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .download-monitor-kpis>div{padding:10px 12px;min-width:0;border-right:1px solid #eaeef2}
 .download-monitor-kpis>div:last-child{border-right:0}
 .download-monitor-kpis span{display:block;color:var(--muted);font-size:10px}
@@ -439,7 +439,7 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .download-plot-canvas .plot-tip.hidden{display:none}
 .download-plot-empty{height:170px;display:grid;place-items:center;color:var(--muted);font-size:11px}
 @media(max-width:850px){.download-monitor-plots{grid-template-columns:minmax(0,1fr)}.download-monitor-plot+.download-monitor-plot{border-left:0;border-top:1px solid #eaeef2}}
-@media(max-width:550px){.download-monitor-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.download-monitor-kpis>div:nth-child(2n){border-right:0}.download-monitor-kpis>div:nth-child(-n+4){border-bottom:1px solid #eaeef2}.download-monitor-kpis>div:last-child{grid-column:1/-1}.download-monitor-controls{width:100%}.download-monitor-controls label{width:100%}.download-monitor-controls select{flex:1;max-width:none}.download-monitor-plot{padding:12px 4px 9px}}
+@media(max-width:550px){.download-monitor-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.download-monitor-kpis>div:nth-child(2n){border-right:0}.download-monitor-kpis>div:nth-child(-n+2){border-bottom:1px solid #eaeef2}.download-monitor-controls{width:100%}.download-monitor-controls label{width:100%}.download-monitor-controls select{flex:1;max-width:none}.download-monitor-plot{padding:12px 4px 9px}}
 .download-submit-form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px;border-top:1px solid var(--line);padding:12px 0}
 .download-submit-form label{display:grid;align-content:start;gap:6px;min-width:0;color:var(--muted);font-size:13px}
 .download-submit-form select,.download-submit-form input{width:100%;min-width:0;height:34px;color:var(--fg);font-size:13px}

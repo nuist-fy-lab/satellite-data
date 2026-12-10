@@ -143,7 +143,7 @@ func TestSharedRootsRequireChecksumForCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	assets := []model.Asset{{Name: name, Size: int64(len(h5))}}
+	assets := []model.Asset{{ID: "enclosure_h5", Name: name, Size: int64(len(h5)), URL: "https://example.test/" + name}}
 	idx := New(provider.NewRegistry(officialEarthCARE{assets: assets}), store, local, earth, era)
 	idx.scanLocal(t.Context())
 	status, err := store.ArchiveScanStatus(t.Context())
@@ -157,6 +157,16 @@ func TestSharedRootsRequireChecksumForCompletion(t *testing.T) {
 	valid := invalid
 	digest := sha256.Sum256(h5)
 	valid.SHA256 = hex.EncodeToString(digest[:])
+	adopted := valid
+	adopted.AdoptedLocal, adopted.AssetID, adopted.ReferenceURL = true, assets[0].ID, assets[0].URL
+	if err := idx.RecordArchiveEvent(t.Context(), adopted); err != nil {
+		t.Fatal(err)
+	}
+	idx.scanLocal(t.Context())
+	status, err = store.ArchiveScanStatus(t.Context())
+	if err != nil || status.Verified != 0 || status.Unverified != 1 || status.Errors != 1 {
+		t.Fatalf("local EarthCARE adoption must publish coverage without claiming official verification: %+v (%v)", status, err)
+	}
 	roundedMetadataSize := valid
 	roundedMetadataSize.Size++
 	if err := idx.RecordArchiveEvent(context.Background(), roundedMetadataSize); err != nil {

@@ -28,7 +28,7 @@ ORDER = [
     'products', 'catalog_sources', 'official_days', 'official_work',
     'archive_day_cursor', 'local_files', 'local_file_origins', 'local_slots',
     'day_summary', 'coverage_day_cache', 'local_scan_state',
-    'verified_archive_files', 'archive_scan_status', 'link_samples',
+    'verified_archive_files', 'earthcare_local_archive_files', 'archive_scan_status', 'link_samples',
     'download_monitor_samples', 'download_requests', 'download_groups',
     'download_group_members', 'download_request_tasks', 'era5_order_inputs',
     'era5_order_parts', 'era5_result_manifest', 'era5_result_slices',

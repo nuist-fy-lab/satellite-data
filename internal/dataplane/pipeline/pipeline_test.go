@@ -182,6 +182,13 @@ func TestEarthCAREEnqueueChecksExistingFileBeforeTransfer(t *testing.T) {
 	if err != nil || !created || queued.State != "queued" {
 		t.Fatalf("missing file was not queued: %+v created=%v err=%v", queued, created, err)
 	}
+	if err := os.WriteFile(filepath.Join(root, spec.RelativeDir, spec.Name), make([]byte, spec.Size), 0600); err != nil {
+		t.Fatal(err)
+	}
+	converted, created, err := runtime.Enqueue(ctx, spec)
+	if err != nil || created || converted.ID != queued.ID || converted.State != "archive_check" {
+		t.Fatalf("existing queue entry was not converted: %+v created=%v err=%v", converted, created, err)
+	}
 }
 
 func TestProviderFlowCanGrowAboveInitialLimit(t *testing.T) {
