@@ -91,7 +91,8 @@ func TestArchiveRelativeDirNormalizesNumericProcessingLevels(t *testing.T) {
 func TestSharedArchiveRelativeDirs(t *testing.T) {
 	date := time.Date(2026, 9, 24, 1, 2, 3, 0, time.UTC)
 	for _, item := range []struct{ source, dataType, want string }{
-		{"earthcare", "AUX_JSG_1D", "AUX_JSG_1D/20260924"},
+		{"earthcare", "AUX_JSG_1D", "EarthCARE/Auxiliary/L1D/AUX_JSG_1D/2026/09/24"},
+		{"earthcare", "AC__CLP_2B", "EarthCARE/Synergy/L2B/AC__CLP_2B/2026/09/24"},
 		{"era5", "reanalysis-era5-single-levels", "CDS/reanalysis-era5-single-levels/2026/09/24"},
 	} {
 		if got := archiveRelativeDir(item.source, model.Product{DataType: item.dataType}, date); got != item.want {

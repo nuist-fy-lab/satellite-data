@@ -10,6 +10,7 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/transfer"
+	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 )
 
 // Select in-place verification before a new EarthCARE task can claim a download.
@@ -25,6 +26,16 @@ func (r *Runtime) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task,
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return model.Task{}, false, err
+		}
+		if legacy, ok := earthcarearchive.LegacyDayDir(spec.RelativeDir); ok {
+			_, err = os.Lstat(filepath.Join(root, legacy, spec.Name))
+			if err == nil {
+				spec.RelativeDir = legacy
+				return r.store.EnqueueArchiveCheck(ctx, spec)
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return model.Task{}, false, err
+			}
 		}
 	}
 	return r.store.Enqueue(ctx, spec)

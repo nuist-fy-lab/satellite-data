@@ -602,6 +602,7 @@ func TestReservedCapacityCountsOnlyUnarchivedFilesForProductYear(t *testing.T) {
 		{"f", "goes", "goes18:rad", "goes18/ABI/2025/01/01", "downloading", 1000, 0},
 		{"g", "goes", "goes18:other", "goes18/ABI/2024/01/01", "downloading", 1000, 0},
 		{"h", "earthcare", "earthcare:ACM", "ACM/20241231", "promoting", 150, 120},
+		{"i", "earthcare", "earthcare:ACM", "EarthCARE/Synergy/L2B/ACM_CAP_2B/2024/12/31", "queued", 90, 0},
 	} {
 		item, _, err := s.Enqueue(ctx, model.TaskSpec{Key: row.key, SourceID: row.source, CollectionID: row.product,
 			Name: row.key, RelativeDir: row.dir, URL: "https://example.test/" + row.key, Size: row.expected})
@@ -617,7 +618,7 @@ func TestReservedCapacityCountsOnlyUnarchivedFilesForProductYear(t *testing.T) {
 		t.Fatalf("GOES capacity: %+v, %v", got, err)
 	}
 	earthcare, err := s.ReservedCapacity(ctx, "earthcare:ACM", 2024)
-	if err != nil || earthcare.KnownBytes != 120 || earthcare.UnsizedFiles != 0 {
+	if err != nil || earthcare.KnownBytes != 210 || earthcare.UnsizedFiles != 0 {
 		t.Fatalf("EarthCARE capacity: %+v, %v", earthcare, err)
 	}
 }

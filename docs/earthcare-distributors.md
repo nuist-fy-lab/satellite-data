@@ -21,7 +21,9 @@
 
 在 G-Portal 注册账号后，从 **User account services** 生成密钥对并下载私钥。生成时 G-Portal 同步注册对应公钥。进入系统 **数据访问 → 凭据**，新增 **JAXA G-Portal SSH 凭据**，填写 G-Portal 用户名、上传无口令私钥，再绑定到 **EarthCARE** 访问配置。MAAP 的现有 Token 继续绑定到独立的 EarthCARE 访问配置。 [JAXA 公钥认证公告](https://www.gportal.jaxa.jp/notice/notice/view/1502?lang=en) · [MAAP Token 入口](https://portal.maap.eo.esa.int/ini/services/auth/token/90dToken.php)
 
-控制面通过私有套接字向下载器传递文件流，私钥保存在控制面的 Vault。两边沿用 `Satellite_DATA/earthcare/<产品代码>/<YYYYMMDD>/`，日期取 UTC 观测起始日。JAXA SFTP 提供文件长度和修改时间，控制面用官方主机指纹校验连接。传输中断后重新读取该文件，归档时保留本地 SHA-256。 [JAXA SFTP 主机指纹](https://www.gportal.jaxa.jp/notice/notice/view/1514?lang=en)
+控制面通过私有套接字向下载器传递文件流，私钥保存在控制面的 Vault。JAXA SFTP 提供文件长度和修改时间，控制面用官方主机指纹校验连接。传输中断后重新读取该文件，归档时保留本地 SHA-256。 [JAXA SFTP 主机指纹](https://www.gportal.jaxa.jp/notice/notice/view/1514?lang=en)
+
+两个分发渠道共用 `Satellite_DATA/earthcare/EarthCARE/<仪器或系列>/<处理级别>/<产品代码>/YYYY/MM/DD/`。日期取 UTC 观测起始日，文件保留分发平台的原名。索引记录渠道、集合与处理版本。同一观测可以保留来自两个渠道的原件，以校验和判断文件内容是否一致。`AC_CLP` 旧目录暂缓整理。
 
 ## 逐产品对照
 

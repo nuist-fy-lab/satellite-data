@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
+	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/producttime"
@@ -406,7 +407,7 @@ func archiveRelativeDir(sourceID string, product model.Product, at time.Time) st
 		productType = safeComponent(product.ProductKey)
 	}
 	if sourceID == "earthcare" {
-		return path.Join(productType, at.UTC().Format("20060102"))
+		return earthcarearchive.Directory(productType, at)
 	}
 	if sourceID == "era5" {
 		return path.Join("CDS", productType, at.UTC().Format("2006/01/02"))

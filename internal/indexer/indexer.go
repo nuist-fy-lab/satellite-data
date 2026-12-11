@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/archiveevent"
+	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/goes"
@@ -624,21 +625,18 @@ func (i *Indexer) earthCAREArchiveDay(file state.LocalFile) (state.ArchiveProduc
 	if err != nil || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return state.ArchiveProductDay{}, false
 	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	if (len(parts) != 3 && len(parts) != 4) || parts[len(parts)-1] != file.Filename || strings.HasPrefix(parts[0], ".") || strings.HasPrefix(parts[0], "_") {
+	if filepath.Base(rel) != file.Filename {
 		return state.ArchiveProductDay{}, false
 	}
 	day, err := time.Parse("20060102", match[1])
 	if err != nil || day.Format("20060102") != match[1] {
 		return state.ArchiveProductDay{}, false
 	}
-	if len(parts) == 3 && parts[1] != match[1] {
+	product, ok := earthcarearchive.Product(filepath.ToSlash(filepath.Dir(rel)), day)
+	if !ok {
 		return state.ArchiveProductDay{}, false
 	}
-	if len(parts) == 4 && (parts[1] != match[1][:4] || parts[2] != match[1][4:6]) {
-		return state.ArchiveProductDay{}, false
-	}
-	return state.ArchiveProductDay{ProductType: parts[0], Day: day.Format(time.DateOnly)}, true
+	return state.ArchiveProductDay{ProductType: product, Day: day.Format(time.DateOnly)}, true
 }
 
 func (i *Indexer) roots() []string {

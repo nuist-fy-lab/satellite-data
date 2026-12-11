@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/pipeline"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/store"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/transfer"
+	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 )
 
 type Server struct {
@@ -93,6 +95,12 @@ func (s *Server) adoptVerified(w http.ResponseWriter, r *http.Request) {
 	}
 	archiveTask := input.Task
 	archiveTask.RelativeDir = s.pipeline.ArchiveRelativeDir(input.Task.SourceID, input.Task.RelativeDir)
+	if input.Task.SourceID == "earthcare" {
+		if legacy, ok := earthcarearchive.LegacyDayDir(archiveTask.RelativeDir); ok &&
+			filepath.Clean(input.ArchivePath) == filepath.Join(root, legacy, archiveTask.Name) {
+			archiveTask.RelativeDir = legacy
+		}
+	}
 	path, size, err := transfer.VerifiedArchiveReuse(archiveTask, root, input.ArchivePath, input.SHA256)
 	if err != nil {
 		writeError(w, http.StatusConflict, err)

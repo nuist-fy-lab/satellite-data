@@ -108,7 +108,7 @@ def candidates(db, root, cursor, max_file_bytes, limit=128):
 def archive_product_day(path, name, root):
     rel = os.path.relpath(path, root).split(os.sep)
     match = ACQUISITION.search(name)
-    if len(rel) not in (3, 4) or rel[-1] != name or not match or rel[0].startswith((".", "_")):
+    if len(rel) not in (3, 4, 8) or rel[-1] != name or not match or rel[0].startswith((".", "_")):
         return None
     try:
         day = datetime.strptime(match.group(1), "%Y%m%d").strftime("%Y%m%d")
@@ -120,6 +120,10 @@ def archive_product_day(path, name, root):
         return None
     if len(rel) == 4 and rel[1:3] != [day[:4], day[4:6]]:
         return None
+    if len(rel) == 8:
+        if rel[0] != "EarthCARE" or rel[3].startswith((".", "_")) or rel[4:7] != [day[:4], day[4:6], day[6:]]:
+            return None
+        return rel[3], day
     return rel[0], day
 
 

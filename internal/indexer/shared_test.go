@@ -41,7 +41,11 @@ func TestNativeJAXAFilenameUsesObservationDay(t *testing.T) {
 	if !ok || day.Day != "2026-06-20" || day.ProductType != "AUX__3D" {
 		t.Fatalf("unexpected native JAXA archive day: %+v (%t)", day, ok)
 	}
-	record.Path = filepath.Join(root, "AUX__3D", "20260621", name)
+	record.Path = filepath.Join(root, "EarthCARE", "Auxiliary", "AUX", "AUX__3D", "2026", "06", "20", name)
+	if actual, ok := i.earthCAREArchiveDay(record); !ok || actual != day {
+		t.Fatalf("canonical archive day differs from legacy: %+v (%t)", actual, ok)
+	}
+	record.Path = filepath.Join(root, "EarthCARE", "Auxiliary", "AUX", "AUX__3D", "2026", "06", "21", name)
 	if _, ok := i.earthCAREArchiveDay(record); ok {
 		t.Fatal("accepted a native JAXA file under the wrong UTC day")
 	}
