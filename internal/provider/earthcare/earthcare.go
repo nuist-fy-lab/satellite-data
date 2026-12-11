@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 )
@@ -342,11 +343,8 @@ func (p *Provider) searchCollections(ctx context.Context, requested, series stri
 }
 
 func processingBaseline(granule model.Granule) string {
-	// In the MAAP item ID, the two characters after the agency/latency
-	// code identify the processing baseline (e.g. ECA_EXBC or ECA_JXBB).
-	name, ok := strings.CutPrefix(granule.ID, "earthcare:ECA_")
-	if ok && len(name) >= 5 && name[4] == '_' && (name[0] == 'E' || name[0] == 'J') {
-		return name[2:4]
+	if channel, baseline := earthcarearchive.FileEdition(strings.TrimPrefix(granule.ID, "earthcare:")); channel == earthcarearchive.MAAP {
+		return baseline
 	}
 	return granule.Metadata["version"]
 }

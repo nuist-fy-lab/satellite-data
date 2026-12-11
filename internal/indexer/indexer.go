@@ -632,7 +632,7 @@ func (i *Indexer) earthCAREArchiveDay(file state.LocalFile) (state.ArchiveProduc
 	if err != nil || day.Format("20060102") != match[1] {
 		return state.ArchiveProductDay{}, false
 	}
-	product, ok := earthcarearchive.Product(filepath.ToSlash(filepath.Dir(rel)), day)
+	product, ok := earthcarearchive.Product(filepath.ToSlash(filepath.Dir(rel)), file.Filename, day)
 	if !ok {
 		return state.ArchiveProductDay{}, false
 	}

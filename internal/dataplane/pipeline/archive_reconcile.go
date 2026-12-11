@@ -27,7 +27,7 @@ func (r *Runtime) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task,
 		if !errors.Is(err, os.ErrNotExist) {
 			return model.Task{}, false, err
 		}
-		if legacy, ok := earthcarearchive.LegacyDayDir(spec.RelativeDir); ok {
+		for _, legacy := range earthcarearchive.LegacyDayDirs(spec.RelativeDir) {
 			_, err = os.Lstat(filepath.Join(root, legacy, spec.Name))
 			if err == nil {
 				spec.RelativeDir = legacy

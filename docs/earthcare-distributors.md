@@ -23,7 +23,7 @@
 
 控制面通过私有套接字向下载器传递文件流，私钥保存在控制面的 Vault。JAXA SFTP 提供文件长度和修改时间，控制面用官方主机指纹校验连接。传输中断后重新读取该文件，归档时保留本地 SHA-256。 [JAXA SFTP 主机指纹](https://www.gportal.jaxa.jp/notice/notice/view/1514?lang=en)
 
-两个分发渠道共用 `Satellite_DATA/earthcare/EarthCARE/<仪器或系列>/<处理级别>/<产品代码>/YYYY/MM/DD/`。日期取 UTC 观测起始日，文件保留分发平台的原名。索引记录渠道、集合与处理版本。同一观测可以保留来自两个渠道的原件，以校验和判断文件内容是否一致。`AC_CLP` 旧目录暂缓整理。
+归档位于 `Satellite_DATA/earthcare/EarthCARE/<MAAP|JAXA>/<仪器或系列>/<处理级别>/<产品代码>/<处理版本>/YYYY/MM/DD/`。日期取 UTC 观测起始日，文件保留分发平台的原名。MAAP 按文件标识中的处理基线归类，例如 `CB`。JAXA 保留原始版本，例如 `vCb`。渠道由下载记录确定，集合由索引记录。`AC_CLP` 旧目录暂缓整理。
 
 ## 逐产品对照
 

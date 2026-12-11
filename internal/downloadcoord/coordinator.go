@@ -257,7 +257,7 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 				Name:         asset.Name,
 				URL:          asset.URL,
 				AuthRef:      asset.AuthRef,
-				RelativeDir:  archiveRelativeDirForGranule(request.SourceID, product, granule),
+				RelativeDir:  archiveRelativeDirForAsset(request.SourceID, product, granule, asset.Name),
 				Size:         asset.Size,
 				ETag:         asset.ETag,
 				MediaType:    asset.MediaType,
@@ -443,6 +443,21 @@ func archiveRelativeDirForGranule(sourceID string, product model.Product, granul
 		}
 	}
 	return archiveRelativeDir(sourceID, product, granule.Start)
+}
+
+func archiveRelativeDirForAsset(sourceID string, product model.Product, granule model.Granule, filename string) string {
+	if sourceID == "earthcare" {
+		channel := earthcarearchive.MAAP
+		if strings.HasPrefix(granule.CollectionID, sourceaccess.JAXACollectionPrefix) || strings.HasPrefix(granule.ID, "earthcare:gportal:") {
+			channel = earthcarearchive.JAXA
+		}
+		code := safeComponent(product.DataType)
+		if code == "" {
+			code = safeComponent(product.ProductKey)
+		}
+		return earthcarearchive.DistributedDirectory(channel, filename, granule.Metadata["processing_version"], code, granule.Start)
+	}
+	return archiveRelativeDirForGranule(sourceID, product, granule)
 }
 
 func safeComponent(value string) string {
