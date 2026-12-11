@@ -94,8 +94,10 @@ func applySemantics(p model.Product, profile Profile) Profile {
 	}
 	if p.SourceID == "earthcare" {
 		switch code {
-		case "AUX_JSG_1D", "AUX_MET_1D", "AUX_CCOG_B", "MPL_ORBSCT":
+		case "AUX_JSG_1D", "AUX_MET_1D", "AUX_CCOG_B", "AUX__2D", "AUX__3D", "MPL_ORBSCT":
 			set("ancillary", "support", "辅助资料", 0)
+		case "AUX_ORBPRE", "AUX_ORBRES", "GEO_ATTOBS", "GEO_ORBOBS":
+			set("ancillary", "orbit_support", "轨道辅助资料", 0)
 		}
 	}
 	if p.SourceID == "cloudsat" {

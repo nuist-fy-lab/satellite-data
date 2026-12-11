@@ -27,6 +27,7 @@ type Secret struct {
 	ConsumerKey        string `json:"consumer_key,omitempty"`
 	ConsumerSecret     string `json:"consumer_secret,omitempty"`
 	ServiceAccountJSON string `json:"service_account_json,omitempty"`
+	SSHPrivateKey      string `json:"ssh_private_key,omitempty"`
 }
 
 func Build(kind string, secret Secret, client *http.Client) (Authorizer, error) {

@@ -32,6 +32,21 @@ func TestSharedFilePermissionFailureIsNotReportedAsCorruptHeader(t *testing.T) {
 	}
 }
 
+func TestNativeJAXAFilenameUsesObservationDay(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "earthcare")
+	name := "ECA_J_AUX__3D_AXS_20260620T2359_20260621T0010_11717D_vCc.h5"
+	i := New(nil, nil, filepath.Dir(root), root)
+	record := state.LocalFile{Filename: name, Path: filepath.Join(root, "AUX__3D", "20260620", name)}
+	day, ok := i.earthCAREArchiveDay(record)
+	if !ok || day.Day != "2026-06-20" || day.ProductType != "AUX__3D" {
+		t.Fatalf("unexpected native JAXA archive day: %+v (%t)", day, ok)
+	}
+	record.Path = filepath.Join(root, "AUX__3D", "20260621", name)
+	if _, ok := i.earthCAREArchiveDay(record); ok {
+		t.Fatal("accepted a native JAXA file under the wrong UTC day")
+	}
+}
+
 func TestHimawariHistoricalRootExcludesAuxiliaryFiles(t *testing.T) {
 	base := t.TempDir()
 	local := filepath.Join(base, "satellite")

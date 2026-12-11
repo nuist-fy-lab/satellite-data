@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	_ "modernc.org/sqlite"
 )
 
@@ -548,12 +549,14 @@ func (s *Store) WaitForAuth(ctx context.Context, id int64, cause error) error {
 	return err
 }
 
-func (s *Store) ReleaseWaitingAuth(ctx context.Context, sourceID string) error {
+func (s *Store) ReleaseWaitingAuth(ctx context.Context, sourceID, accessKey string) error {
 	now := stamp(time.Now())
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
 		SET state='queued',last_error='',updated_at=?
-		WHERE source_id=? AND state='waiting_auth'`, now, sourceID)
+		WHERE source_id=? AND state='waiting_auth'
+		AND (?='' OR (collection_id GLOB ?)=?)`, now, sourceID, accessKey,
+		sourceaccess.JAXACollectionPrefix+"*", accessKey == sourceaccess.JAXAAccessKey)
 	return err
 }
 

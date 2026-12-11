@@ -67,6 +67,9 @@ var jobDownloadPath = regexp.MustCompile(`^/api/retrieve/v1/jobs/([A-Za-z0-9][A-
 
 func allowedRedirectHost(source, host string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
+	if host == sourceaccess.JAXASFTPHost {
+		return false
+	}
 	if allowedHost(source, host) || host == "storage.googleapis.com" {
 		return true
 	}
@@ -92,6 +95,17 @@ func (s *Service) Gateway() http.Handler {
 		sources := sourceaccess.IDs()
 		status := make(map[string]bool, len(sources))
 		for _, source := range sources {
+			if source == "earthcare" {
+				maap, maapErr := s.resolveRoute(r.Context(), source, nil, true, nil, sourceaccess.MAAPCatalogHost)
+				if maapErr == nil {
+					maap.client.CloseIdleConnections()
+				}
+				_, jaxaErr := s.resolveRoute(r.Context(), source, nil, true, nil, sourceaccess.JAXASFTPHost)
+				status[sourceaccess.MAAPAccessKey] = maapErr == nil
+				status[sourceaccess.JAXAAccessKey] = jaxaErr == nil
+				status[source] = maapErr == nil || jaxaErr == nil
+				continue
+			}
 			route, err := s.probeRoute(r.Context(), source)
 			status[source] = err == nil
 			if err == nil {
@@ -149,7 +163,9 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := url.Parse(request.URL)
-	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") || !allowedHost(request.SourceID, u.Hostname()) {
+	jaxaAsset := request.SourceID == "earthcare" && sourceaccess.IsJAXAAssetURL(u)
+	if err != nil || (!jaxaAsset && (u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") ||
+		u.Hostname() == sourceaccess.JAXASFTPHost || !allowedHost(request.SourceID, u.Hostname()))) {
 		http.Error(w, "asset URL is not allowed for provider", http.StatusBadRequest)
 		return
 	}
@@ -209,7 +225,26 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	assetHost := u.Hostname()
 	route, err := s.resolveFetch(r.Context(), request.SourceID, binding, override, assetHost)
 	if err != nil {
+		if jaxaAsset && errors.Is(err, ErrNoRoute) {
+			http.Error(w, "JAXA G-Portal SSH credential is not configured", http.StatusUnauthorized)
+			return
+		}
 		http.Error(w, "centre access route is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	s.Store.markUsed(r.Context(), route)
+	if jaxaAsset {
+		recordBytes := func(n int) {
+			if pool != nil {
+				pool.RecordSourceBytes(request.SourceID, transferEgressID, n)
+			}
+		}
+		markFailure := func() {
+			if pool != nil {
+				pool.MarkSourceFailure(request.SourceID, transferEgressID, http.StatusBadGateway)
+			}
+		}
+		s.fetchJAXA(w, r, u, route, recordBytes, markFailure)
 		return
 	}
 	if route.release != nil {
@@ -229,7 +264,6 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		}
 		route.client.Jar = earthdataSessionCookies{Jar: jar, assetHost: assetHost}
 	}
-	s.Store.markUsed(r.Context(), route)
 	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
 	if err != nil {
 		http.Error(w, "invalid asset request", http.StatusBadRequest)

@@ -35,7 +35,7 @@ type Indexer struct {
 	localWake    chan struct{}
 }
 
-var earthCAREDate = regexp.MustCompile(`_(\d{8})T\d{6}Z`)
+var earthCAREDate = regexp.MustCompile(`_(\d{8})T(?:\d{6}Z|\d{4}_)`)
 
 func New(registry *provider.Registry, store *state.Store, archiveRoot string, sharedRoots ...string) *Indexer {
 	indexer := &Indexer{registry: registry, store: store, archiveRoot: filepath.Clean(archiveRoot), localWake: make(chan struct{}, 1)}
@@ -189,7 +189,7 @@ func (i *Indexer) verifyOfficialCorrespondence(ctx context.Context, event archiv
 		defer cancel()
 		granules, err := provider.Search(queryCtx, model.Query{CollectionID: event.CollectionID, Start: day, End: day.AddDate(0, 0, 1)})
 		if err != nil {
-			return "", fmt.Errorf("official EarthCARE STAC lookup: %w", err)
+			return "", fmt.Errorf("official EarthCARE catalogue lookup: %w", err)
 		}
 		for _, granule := range granules {
 			if granule.ID != event.GranuleID {
@@ -689,9 +689,12 @@ func (i *Indexer) walkArchiveRoot(ctx context.Context, root string, shared bool,
 			strings.HasSuffix(name, ".tmp") || strings.HasPrefix(name, ".") {
 			return nil
 		}
-		if shared && strings.EqualFold(filepath.Ext(name), ".zip") &&
-			(root != i.sharedRoots[1] || !strings.HasPrefix(path, filepath.Join(root, "CDS")+string(filepath.Separator))) {
-			return nil
+		if shared && strings.EqualFold(filepath.Ext(name), ".zip") {
+			era5Result := root == i.sharedRoots[1] && strings.HasPrefix(path, filepath.Join(root, "CDS")+string(filepath.Separator))
+			jaxaProduct := root == i.sharedRoots[0] && strings.HasPrefix(name, "ECA_") && earthCAREDate.MatchString(name)
+			if !era5Result && !jaxaProduct {
+				return nil
+			}
 		}
 		if root == i.sharedRoots[2] && !strings.EqualFold(filepath.Ext(name), ".bz2") {
 			return nil

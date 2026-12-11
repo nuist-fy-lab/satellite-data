@@ -99,6 +99,10 @@ func ProductFromCollection(source model.Source, collection model.Collection) mod
 	if value := firstMetadata(metadata, "product_count"); value != "" {
 		productCount, _ = strconv.ParseInt(value, 10, 64)
 	}
+	catalog := firstMetadata(metadata, "catalog_source")
+	if catalog == "" {
+		catalog = catalogSource(source.ID)
+	}
 	return NormalizeProduct(model.Product{
 		ProductKey:    collection.ID,
 		SourceID:      collection.SourceID,
@@ -113,7 +117,7 @@ func ProductFromCollection(source model.Source, collection model.Collection) mod
 		Cadence:       collection.Cadence,
 		Version:       firstMetadata(metadata, "version", "version_info"),
 		AccessTier:    source.Tier,
-		CatalogSource: catalogSource(source.ID),
+		CatalogSource: catalog,
 		ProductCount:  productCount,
 		Metadata:      copyMetadata(metadata),
 	})

@@ -40,6 +40,14 @@ credential on an existing authenticated profile. A fixed proxy requires
 `--proxy-mode fixed --proxy ID`. Deleting a profile leaves the saved credential
 and proxy available to other profiles.
 
+## EarthCARE credentials
+
+Bind separate access profiles for ESA MAAP and JAXA G-Portal to the EarthCARE
+source. MAAP uses its existing offline token. G-Portal requires the account
+username and private key generated in **User account services**. Add the key
+through **数据访问 → 凭据 → JAXA G-Portal SSH 凭据**.
+See the [EarthCARE product comparison](earthcare-distributors.md).
+
 ## Earthdata credentials for MODIS and VIIRS
 
 In **数据访问 → 访问配置**, add a MODIS or VIIRS profile and select an

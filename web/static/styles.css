@@ -491,16 +491,17 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .download-common-dates label{min-width:0;font-size:12px}
 .download-common-dates input,.download-common-dates select{background:#fff}
 @media(max-width:580px){.download-common-dates{grid-template-columns:minmax(0,1fr)}.download-common-dates label:first-child{max-width:180px}}
-.download-submit-form .download-product-row,.download-selected-product{display:flex;align-items:flex-start;gap:6px;padding:6px 7px;margin-bottom:4px;border:1px solid var(--line);border-radius:6px;color:var(--fg);font-size:11px}
-.download-submit-form .download-product-row{cursor:pointer}
-.download-product-row:last-child,.download-selected-product:last-child{margin-bottom:0}
-.download-product-row:hover{background:var(--soft)}
-.download-product-family{margin-bottom:4px;border:1px solid var(--line);border-radius:6px;font-size:11px;color:var(--fg)}
-.download-product-family>summary{padding:8px;cursor:pointer;overflow-wrap:anywhere}
-.download-product-family>summary:hover{background:var(--soft)}
-.download-product-family-note{margin-inline-start:8px;color:var(--muted)}
-.download-product-family-options{padding:0 8px 8px}
-.download-product-collection-id{color:var(--muted);overflow-wrap:anywhere}
+.download-submit-form .download-product-row,.download-selected-product,.download-product-family-summary{display:flex;align-items:flex-start;gap:6px;padding:6px 7px;margin-bottom:4px;border:1px solid var(--line);border-radius:6px;color:var(--fg);font-size:11px}
+.download-submit-form .download-product-row,.download-product-family-summary{cursor:pointer}
+.download-product-row:last-child,.download-selected-product:last-child,.download-product-family:last-child{margin-bottom:0}
+.download-product-row:hover,.download-product-family-summary:hover{background:var(--soft)}
+.download-product-family{min-width:0;margin-bottom:4px}
+.download-product-family-summary{margin-bottom:0;list-style:none}
+.download-product-family-summary::-webkit-details-marker{display:none}
+.download-product-family-summary::before{content:"";width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);flex:0 0 auto;margin:6px 5px 0 4px}
+.download-product-family[open]>.download-product-family-summary::before{transform:rotate(45deg)}
+.download-product-family-summary:focus-visible{outline:2px solid var(--info-fg);outline-offset:-2px}
+.download-product-family-options{margin-block-start:4px;margin-inline-start:8px}
 .download-submit-form .download-product-row>input{width:14px;height:14px;flex:0 0 auto;margin:3px 0 0}
 .download-product-copy{display:grid;flex:1;gap:4px;min-width:0;font-size:11px;line-height:1.4}
 .download-product-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}

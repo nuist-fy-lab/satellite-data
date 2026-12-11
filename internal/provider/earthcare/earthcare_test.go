@@ -107,3 +107,52 @@ func TestEarthCAREProductTypesFromOfficialCategories(t *testing.T) {
 		t.Fatalf("level=%q", level)
 	}
 }
+
+func TestCollectionsIncludesSearchableJAXAProductsOmittedByMAAP(t *testing.T) {
+	const payload = `{"features":[
+		{"properties":{"identifier":"JAXAL2Products_MAAP","categories":[
+			{"term":"http://www.opengis.net/eop/2.1/productType","label":"ALL_RAD_2B"}
+		]}},
+		{"properties":{"identifier":"JAXAL2Validated_MAAP"}},
+		{"properties":{"identifier":"JAXAL2InstChecked_MAAP"}},
+		{"properties":{"identifier":"EarthCAREL2Products_MAAP"}},
+		{"properties":{"identifier":"EarthCAREL2Validated_MAAP"}},
+		{"properties":{"identifier":"EarthCAREAuxiliary_MAAP"}},
+		{"properties":{"identifier":"EarthCAREOrbitData_MAAP"}}
+	]}`
+	p := New(&http.Client{Transport: catalogueTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/catalogue/collections" {
+			t.Fatalf("unexpected URL: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(payload))}, nil
+	})})
+	collections, err := p.Collections(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, collection := range collections {
+		counts[collection.ID]++
+	}
+	for _, series := range []string{"JAXAL2Products_MAAP", "JAXAL2Validated_MAAP", "JAXAL2InstChecked_MAAP"} {
+		for _, product := range []string{"AC__CLP_2B", "ACM_CLP_2B", "ALL_RAD_2B", "ATL_CLA_2A", "CPR_CLP_2A", "CPR_ECO_2A", "MSI_CLP_2A"} {
+			key := "earthcare:" + series + ":" + product
+			if counts[key] != 1 {
+				t.Errorf("%s appears %d times", key, counts[key])
+			}
+		}
+	}
+	if len(collections) != 32+len(jaxaDatasets) || counts["earthcare:EarthCAREL2Products_MAAP"] != 1 {
+		t.Fatalf("unexpected collections: %+v", counts)
+	}
+	for _, key := range []string{
+		"earthcare:EarthCAREL2Validated_MAAP:ALL_3D__2B",
+		"earthcare:EarthCAREAuxiliary_MAAP:GEO_ATTOBS",
+		"earthcare:EarthCAREOrbitData_MAAP:AUX_ORBPRE",
+		"earthcare:GPortal:AUX__3D",
+	} {
+		if counts[key] != 1 {
+			t.Errorf("%s appears %d times", key, counts[key])
+		}
+	}
+}

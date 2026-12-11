@@ -30,7 +30,7 @@ func ReconcileArchive(ctx context.Context, task model.Task, archiveRoot string, 
 	if task.Size <= 0 || task.Size == math.MaxInt64 {
 		return PromoteResult{}, &IntegrityError{Detail: "archive check requires an official file size"}
 	}
-	if _, err := httpsURL(task.URL); err != nil {
+	if err := taskURL(task); err != nil {
 		return PromoteResult{}, err
 	}
 	root, err := os.OpenRoot(archiveRoot)

@@ -17,6 +17,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/auth"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/transfer"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 var ErrNoRoute = errors.New("no usable central access route")
@@ -97,8 +98,20 @@ func (m *Manager) fetchProviderStatus(ctx context.Context) (map[string]bool, err
 	return status.Providers, nil
 }
 
-func (m *Manager) Resolve(ctx context.Context, source, _ string, timeout time.Duration) (Route, error) {
-	configured, err := m.ProviderConfigured(ctx, source)
+func (m *Manager) CollectionConfigured(ctx context.Context, source, collection string) (bool, error) {
+	if source != "earthcare" {
+		return m.ProviderConfigured(ctx, source)
+	}
+	providers, err := m.providerStatus(ctx)
+	key := sourceaccess.EarthCAREAccessKey(collection)
+	if status, ok := providers[key]; ok {
+		return status, err
+	}
+	return key == sourceaccess.MAAPAccessKey && providers[source], err
+}
+
+func (m *Manager) Resolve(ctx context.Context, source, collection string, timeout time.Duration) (Route, error) {
+	configured, err := m.CollectionConfigured(ctx, source, collection)
 	if err != nil {
 		return Route{}, err
 	}

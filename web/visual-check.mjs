@@ -9,6 +9,18 @@ const firefox = require('selenium-webdriver/firefox');
 const app = (await readFile(new URL('./static/app.js', import.meta.url), 'utf8')).replace(/\nboot\(\);\s*$/, '\n');
 // Synthetic data exercises the real renderers without accounts or upstream APIs.
 const fixture = `
+window.downloadFamilyFixture = function() {
+  const item = {source_id:'calipso',satellite:'CALIPSO',instrument:'CALIPSO',level:'L2',area_type:'SWATH',time_profile:{kind:'observation'}};
+  const code = 'CER_CCCM_Aqua-FM3-MODIS-CAL-CS';
+  const name = 'CERES A-Train Integrated CALIPSO, CloudSat, CERES, and MODIS (CCCM) Merged';
+  state.downloads.catalog = [
+    {...item,product_key:'calipso:single',data_type:'CAL_LID_L2',version:'5.0',display_name:'CALIPSO lidar cloud profiles'},
+    {...item,product_key:'calipso:d1',data_type:code,version:'RelD1',display_name:name+' Release D1',version_alternatives:[{product_key:'calipso:d2'}]},
+    {...item,product_key:'calipso:d2',data_type:code,version:'RelD2',display_name:name+' Release D2',version_alternatives:[{product_key:'calipso:d1'}]},
+  ];
+  state.downloads.selectedProducts = new Set();
+  renderDownloadSelection();
+};
 window.styleFixture = async function(view, mode, wide) {
   state.downloads.catalogReady = true;
   state.downloads.catalog = [
@@ -895,6 +907,29 @@ try {
         assert.equal(picker.versionTag,false);
         assert.equal(picker.nameBelow,true);
         assert.equal(picker.nameClipped,false);
+        await driver.executeScript('window.downloadFamilyFixture()');
+        const family = By.css('#dl-product-results .download-product-family');
+        const summary = By.css('#dl-product-results .download-product-family-summary');
+        await (await driver.findElement(summary)).sendKeys(Key.ENTER);
+        assert.equal(await (await driver.findElement(family)).getProperty('open'),true);
+        const cards = await driver.executeScript(`
+          const selectors = ['#dl-product-results > .download-product-row','.download-product-family-summary',
+            '.download-product-family-options .download-product-row'];
+          return selectors.map(selector=>{
+            const node=document.querySelector(selector), style=getComputedStyle(node);
+            const name=node.querySelector('.download-product-name'), tags=node.querySelector('.download-product-line');
+            return {design:[style.border,style.borderRadius,style.padding,getComputedStyle(name).fontSize],
+              nameBelow:name.getBoundingClientRect().top>=tags.getBoundingClientRect().bottom,
+              clipped:name.scrollWidth>name.clientWidth+1};
+          });
+        `);
+        assert.deepEqual(cards.map(card=>card.design),[cards[0].design,cards[0].design,cards[0].design]);
+        assert.ok(cards.every(card=>card.nameBelow&&!card.clipped),JSON.stringify(cards));
+        const d2 = By.css('[data-download-product="calipso:d2"]');
+        await (await driver.findElement(d2)).click();
+        assert.equal(await (await driver.findElement(d2)).isSelected(),true);
+        assert.equal(await (await driver.findElement(family)).getProperty('open'),true);
+        await driver.executeScript('return window.styleFixture("downloads-view","year",arguments[0])',width>820);
         const queue=await driver.executeScript(`
           const card=document.querySelector('#download-tasks .download-queue-card');
           const toggle=card.querySelector('.download-queue-toggle');

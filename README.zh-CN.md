@@ -40,7 +40,7 @@ satellite-data-downloader ──► 经校验的正式科研归档
 | **MTG (Meteosat-12)** | FCI | EUMETSAT Data Store OpenSearch + OAuth2 |
 | **IASI / Metop-A、-B、-C** | L1C 全光谱与主成分、L2 大气探测和痕量气体廓线、仪器噪声协方差 | EUMETSAT Data Store Browse / OpenSearch + OAuth2 |
 | **IASI-NG / Metop-SG-A1** | 预运行全球 L1C 校准光谱辐射产品 | EUMETSAT Data Store Browse / OpenSearch + OAuth2 |
-| **EarthCARE** | L1 / L2 轨道产品 | ESA MAAP STAC + OIDC 认证 HTTPS |
+| **EarthCARE** | L1 / L2 轨道产品及辅助资料 | ESA MAAP STAC + HTTPS、JAXA G-Portal CSW + SFTP |
 | **CALIPSO** | CALIOP L1 / L2 | NASA CMR + Earthdata Login ASDC HTTPS |
 | **GPM** | 核心卫星 DPR、GMI 和联合反演产品，IMERG Early、Late、Final 降水 | NASA CMR 目录 + Earthdata Login 认证的 GES DISC HTTPS |
 | **Copernicus Sentinel** | Sentinel-1C/D SAR、Sentinel-2 MSI、Sentinel-3 OLCI／SLSTR／SRAL 与协同产品、Sentinel-5P TROPOMI、Sentinel-6 测高与微波辐射计 | Copernicus Data Space OData 目录 + OAuth2 认证 HTTPS |

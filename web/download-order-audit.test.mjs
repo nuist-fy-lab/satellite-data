@@ -35,6 +35,37 @@ test('grouped EarthCARE collections keep source and baseline choices in the orde
   assert.equal(option.processing_baseline, 'BC');
 });
 
+test('verified EarthCARE access aliases share one card but CALIPSO releases remain selectable', async () => {
+  const h = harness();
+  h.run(`const alias = {source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',
+      collection_family:'EarthCAREL2:AC__TC__2B',shared_asset_family:'EarthCAREL2:AC__TC__2B',time_profile:{kind:'observation'}};
+    const release = {source_id:'calipso',satellite:'CALIPSO',instrument:'CALIPSO',level:'L2',data_type:'CER_CCCM_Aqua-FM3-MODIS-CAL-CS'};
+    state.downloads.catalog=[
+      {...alias,product_key:'earthcare:calval',version:'2.0',display_name:'EarthCARE ESA L2 Products for Cal/Val Users · AC__TC__2B',metadata:{access_class:'calval'}},
+      {...alias,product_key:'earthcare:open',version:'4.0',display_name:'EarthCARE ESA L2 Products · AC__TC__2B',metadata:{access_class:'open'}},
+      {...release,product_key:'calipso:d1',version:'RelD1',display_name:'CCCM Merged Release D1',version_alternatives:[{product_key:'calipso:d2',version:'RelD2'}]},
+      {...release,product_key:'calipso:d2',version:'RelD2',display_name:'CCCM Merged Release D2',version_alternatives:[{product_key:'calipso:d1',version:'RelD1'}]},
+    ];renderDownloadSelection();`);
+  const html = h.element('#dl-product-results').innerHTML;
+  assert.equal(h.element('#dl-filtered-count').textContent, '2');
+  assert.match(html, /data-download-product="earthcare:open"/);
+  assert.doesNotMatch(html, /earthcare:calval|data-download-family="EarthCAREL2|目录版本|4\.0/);
+  assert.match(html, /EarthCARE ESA L2 Products · AC__TC__2B/);
+  assert.match(html, /download-product-family-summary.*2 个版本.*CCCM Merged.*版本 RelD1.*CCCM Merged Release D1.*版本 RelD2.*CCCM Merged Release D2/);
+  h.context.selectDownloadProduct('earthcare:open', true);
+  h.element('#dl-search').value = 'Cal/Val';
+  h.context.renderDownloadSelection();
+  assert.match(h.element('#dl-product-results').innerHTML, /data-download-product="earthcare:open" checked/);
+  h.context.selectDownloadResults(false);
+  assert.equal(h.run('state.downloads.selectedProducts.size'), 0);
+  h.element('#dl-search').value = '';
+  h.context.selectDownloadProduct('earthcare:open', true);
+  assert.doesNotMatch(h.element('#dl-selected-products').innerHTML, /data-option-field="related-collections"/);
+  h.element('#dl-start').value = h.element('#dl-end').value = '2026-07-12';
+  await h.context.submitDownload({preventDefault() {}});
+  assert.equal(h.run("state.downloads.confirmation.payload.options['earthcare:open'].related_collections"), true);
+});
+
 test('actual granule snapshot retains ID and BJT instant across midnight', async () => {
   const h = harness();
   h.run(`state.downloads.catalog=[{product_key:'viirs:C3860041042-LAADS',source_id:'viirs',available_granules:true,time_profile:{kind:'observation'}}];
@@ -306,14 +337,14 @@ test('dated NOAA scan samples and actual collection variants are visible without
     time_profile:{kind:'observation'}
   };
   h.run('state.downloads.catalog=[]');
-  assert.equal(h.context.downloadVersionAlternativesLabel(variant),'另有 1 个集合：版本 7');
+  assert.equal(h.context.downloadVersionAlternativesLabel(variant),'另有版本 7');
   assert.equal(h.context.downloadScanEvidenceLabel(checked),
     '2018-06-15 M3 / 2020-06-15 M6 / 2023-06-15 M6');
   const html=h.context.downloadProductRow(checked);
   assert.match(html,/核验日扫描模式（非切换日期）/);
   assert.match(html,/2018-06-15 M3/);
   assert.match(html,/2020-06-15 M6/);
-  assert.match(h.context.downloadProductRow(variant),/同系列集合/);
+  assert.match(h.context.downloadProductRow(variant),/其他版本/);
   assert.match(h.context.downloadProductRow(variant),/版本 7/);
   assert.equal(h.context.downloadScanEvidenceLabel(variant),'');
 });

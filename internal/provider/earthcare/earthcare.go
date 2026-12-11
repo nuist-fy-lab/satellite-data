@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,13 +40,13 @@ func (p *Provider) Source() model.Source {
 		ID:     "earthcare",
 		Name:   "EarthCARE",
 		Tier:   model.TierToken,
-		Method: "ESA MAAP STAC discovery + OIDC-protected HTTPS science assets",
+		Method: "ESA MAAP STAC / HTTPS and JAXA G-Portal CSW / SFTP",
 		Capabilities: []model.Capability{
 			model.CapabilityCatalog,
 			model.CapabilitySearch,
 			model.CapabilityDownload,
 		},
-		Description: "STAC discovery is public. Data assets use the ESA MAAP authentication scheme; validated, Cal/Val and commissioning collections retain their source access class.",
+		Description: "Public discovery with ESA MAAP and JAXA G-Portal. Each distributor uses its own credential and collections.",
 	}
 }
 
@@ -84,7 +85,7 @@ func (p *Provider) Collections(ctx context.Context) ([]model.Collection, error) 
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("decode ESA MAAP collection catalogue: %w", err)
 	}
-	out := make([]model.Collection, 0, 64)
+	out := make([]model.Collection, 0, 128)
 	for _, feature := range payload.Features {
 		seriesID := propertyString(feature.Properties, "identifier")
 		title := propertyString(feature.Properties, "title")
@@ -92,6 +93,23 @@ func (p *Provider) Collections(ctx context.Context) ([]model.Collection, error) 
 			continue
 		}
 		productTypes := earthcareProductTypes(feature.Properties)
+		// Product filters return these types even where MAAP omits them
+		// from the collection's category labels.
+		switch seriesID {
+		case "JAXAL2Products_MAAP", "JAXAL2Validated_MAAP", "JAXAL2InstChecked_MAAP":
+			productTypes = append(productTypes,
+				"AC__CLP_2B", "ACM_CLP_2B", "ALL_RAD_2B", "ATL_CLA_2A",
+				"CPR_CLP_2A", "CPR_ECO_2A", "MSI_CLP_2A",
+			)
+		case "EarthCAREL2Validated_MAAP":
+			productTypes = append(productTypes, "ACM_CAP_2B", "ACM_COM_2B", "ACM_RT__2B", "ALL_3D__2B", "ALL_DF__2B")
+		case "EarthCAREAuxiliary_MAAP":
+			productTypes = append(productTypes, "AUX_ORBPRE", "AUX_ORBRES", "GEO_ATTOBS", "GEO_ORBOBS")
+		case "EarthCAREOrbitData_MAAP":
+			productTypes = append(productTypes, "AUX_ORBPRE")
+		}
+		sort.Strings(productTypes)
+		productTypes = slices.Compact(productTypes)
 		if len(productTypes) == 0 {
 			out = append(out, model.Collection{
 				ID:         "earthcare:" + seriesID,
@@ -105,6 +123,7 @@ func (p *Provider) Collections(ctx context.Context) ([]model.Collection, error) 
 					"official_id":     seriesID,
 					"stac_collection": seriesID,
 					"title":           title,
+					"distributor":     "ESA MAAP",
 					"version_info":    propertyString(feature.Properties, "versionInfo"),
 					"access_class":    earthcareAccessClass(seriesID, title),
 				},
@@ -126,6 +145,7 @@ func (p *Provider) Collections(ctx context.Context) ([]model.Collection, error) 
 					"product_type":               productType,
 					"official_documentation_url": earthcareDocumentation(feature.Properties, productType),
 					"title":                      title + " · " + productType,
+					"distributor":                "ESA MAAP",
 					"series_title":               title,
 					"version_info":               propertyString(feature.Properties, "versionInfo"),
 					"access_class":               earthcareAccessClass(seriesID, title),
@@ -139,9 +159,9 @@ func (p *Provider) Collections(ctx context.Context) ([]model.Collection, error) 
 		}
 		return out[i].Metadata["stac_collection"] < out[j].Metadata["stac_collection"]
 	})
-	p.catalog = out
+	p.catalog = append(out, jaxaCollections()...)
 	p.catalogTime = time.Now()
-	return append([]model.Collection(nil), out...), nil
+	return append([]model.Collection(nil), p.catalog...), nil
 }
 
 func earthcareDocumentation(properties map[string]any, productType string) string {
@@ -215,6 +235,9 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 		return nil, provider.ErrUnsupportedCollection
 	}
 	series, productType, _ := strings.Cut(catalogKey, ":")
+	if series == jaxaSeries {
+		return p.searchJAXA(ctx, q, productType)
+	}
 	collections, err := p.searchCollections(ctx, q.CollectionID, series, q.RelatedCollections)
 	if err != nil {
 		return nil, err

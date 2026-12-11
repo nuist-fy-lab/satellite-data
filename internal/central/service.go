@@ -25,6 +25,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 var ErrNoRoute = errors.New("no usable central account; configure this provider in Access Credentials")
@@ -170,6 +171,7 @@ type route struct {
 	release                                                      func()
 	provider                                                     *copernicus.Provider
 	authorizer                                                   Authorizer
+	jaxa                                                         *jaxaRoute
 }
 
 func (s *Service) resolve(ctx context.Context, source string, binding *Binding) (route, error) {
@@ -193,6 +195,7 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 		return route{}, err
 	}
 	kind := access.DefaultCredentialKind()
+	preferredKind := access.PreferredCredentialKind(host)
 	pools, err := s.Store.Pools(ctx)
 	if err != nil {
 		return route{}, err
@@ -222,7 +225,6 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 		credentials[credential.ID] = credential
 	}
 	if len(access.CredentialKinds) > 1 {
-		preferredKind := access.PreferredCredentialKind(host)
 		isPreferred := func(account downloader.Account) bool {
 			return account.CredentialID != nil && credentials[*account.CredentialID].Kind == preferredKind
 		}
@@ -244,6 +246,9 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 		if account.CredentialID != nil {
 			credential = credentials[*account.CredentialID]
 			if !access.AcceptsCredential(credential.Kind) || !credential.Enabled || credential.State == "auth_required" {
+				continue
+			}
+			if source == "earthcare" && host != "" && credential.Kind != preferredKind {
 				continue
 			}
 			if credential.Kind == "earthdata" && (kind == "laads" || source == "gpm") {
@@ -309,6 +314,15 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 		// An explicit download route changes only this fetch's HTTP transport.
 		if egressProxy != nil {
 			proxyURL = egressProxy
+		}
+		if credential.Kind == sourceaccess.JAXACredential {
+			config, err := jaxaSSHConfig(secret)
+			if err != nil {
+				return route{}, err
+			}
+			return route{accountID: account.ID, credentialID: credential.ID, proxyID: proxyID,
+				accountVersion: account.UpdatedAt, credentialVersion: credential.UpdatedAt, proxyVersion: proxyVersion,
+				credentialKind: credential.Kind, jaxa: &jaxaRoute{config: config, proxy: proxyURL}}, nil
 		}
 		transportIdentity := ""
 		if proxyURL != nil {

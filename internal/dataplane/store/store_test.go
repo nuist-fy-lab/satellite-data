@@ -76,6 +76,43 @@ func TestEquivalentCollectionsShareAFileTransfer(t *testing.T) {
 	}
 }
 
+func TestEarthCAREAuthorizationWaitFollowsDistributor(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	wait := func(product, key string) model.Task {
+		t.Helper()
+		task, _, err := s.Enqueue(ctx, model.TaskSpec{
+			SourceID: "earthcare", CollectionID: product, GranuleID: key, Key: key,
+			Name: key + ".h5", URL: "https://example.invalid/" + key + ".h5",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WaitForAuth(ctx, task.ID, errors.New("credentials unavailable")); err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	maap := wait("earthcare:EarthCAREL1Validated_MAAP:CPR_NOM_1B", "maap")
+	jaxa := wait("earthcare:GPortal:CPR_NOM_1B", "jaxa")
+	if err := s.ReleaseWaitingAuth(ctx, "earthcare", "earthcare:jaxa"); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []struct {
+		id    int64
+		state string
+	}{{maap.ID, "waiting_auth"}, {jaxa.ID, "queued"}} {
+		got, err := scanTask(s.db.QueryRowContext(ctx, taskSelect+" WHERE id=?", expected.id))
+		if err != nil || got.State != expected.state {
+			t.Fatalf("task %d: expected %s, got %s (%v)", expected.id, expected.state, got.State, err)
+		}
+	}
+}
+
 func TestMissing404EvidencePersistsAndResets(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "state.db")

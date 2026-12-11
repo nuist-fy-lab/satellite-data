@@ -23,6 +23,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/auth"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/spoolbudget"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 var contentRangePattern = regexp.MustCompile(`(?i)^bytes\s+(\d+)-(\d+)/(\d+|\*)$`)
@@ -348,7 +349,7 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	if err != nil {
 		return DownloadResult{}, err
 	}
-	if _, err := httpsURL(task.URL); err != nil {
+	if err := taskURL(task); err != nil {
 		return DownloadResult{}, err
 	}
 	relative := filepath.Join("staging", task.SourceID, strconv.FormatInt(task.ID, 10))
@@ -917,15 +918,18 @@ func safeRelativeDir(value string) (string, error) {
 	return clean, nil
 }
 
-func httpsURL(value string) (*url.URL, error) {
-	parsed, err := url.Parse(value)
+func taskURL(task model.Task) error {
+	parsed, err := url.Parse(task.URL)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if task.SourceID == "earthcare" && sourceaccess.IsJAXAAssetURL(parsed) {
+		return nil
 	}
 	if parsed.Scheme != "https" || parsed.Hostname() == "" {
-		return nil, errors.New("asset URL must use HTTPS")
+		return errors.New("invalid asset URL scheme or host")
 	}
-	return parsed, nil
+	return nil
 }
 
 func parseContentRange(value string) (start, end, total int64, ok bool) {

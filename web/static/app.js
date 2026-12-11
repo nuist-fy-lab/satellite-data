@@ -361,6 +361,7 @@ function normalizeCatalogProduct(product) {
 function productOptionLabel(product) {
   const type = product.metadata?.product_type;
   const parts = [product.level, type, product.product];
+  if (product.source_id === 'earthcare') parts.push(product.metadata?.distributor || 'ESA MAAP');
   const version = productVersion(product);
   if (version && !product.product.endsWith(version)) parts.push(version);
   if (product.metadata?.spatial_resolution) parts.push(product.metadata.spatial_resolution);
@@ -3843,10 +3844,9 @@ function productVersion(product) {
 }
 
 function downloadVersionAlternativesLabel(product) {
-  const others = product.version_alternatives || [];
-  if (!others.length) return '';
-  const labels = others.map(other => other.version ? '版本 ' + other.version : other.product_key);
-  return '另有 ' + others.length + ' 个集合：' + labels.join(' / ');
+  const versions = new Set((product.version_alternatives || []).map(other => other.version).filter(Boolean));
+  versions.delete(productVersion(product));
+  return versions.size ? '另有版本 ' + [...versions].join(' / ') : '';
 }
 
 function downloadScanEvidenceLabel(product) {
@@ -3866,7 +3866,7 @@ function filteredDownloadProducts() {
     const selected = state.downloads.filters[id];
     return !selected?.size || downloadFilterValues(id, product, field).some(value => selected.has(value));
   }) && (!search || [product.satellite, product.instrument, product.data_type, product.display_name,
-    product.product_name, product.product_code, product.version, product.official_id, product.product_key].join(' ').toLowerCase().includes(search)));
+    product.product_name, product.product_code, product.metadata?.distributor, product.version, product.official_id, product.product_key].join(' ').toLowerCase().includes(search)));
 }
 
 function refreshDownloadFilters() {
@@ -3899,17 +3899,25 @@ function refreshDownloadFilters() {
   renderDownloadSelection();
 }
 
-function downloadProductRow(product, selected = false) {
+const earthcareCollectionLabels = {open: '公开集合', calval: 'Cal/Val', commissioning: 'Commissioning'};
+
+function downloadProductFields(product, band = 0, grouped = false) {
   const code = product.data_type || product.product_code || '';
-  const heading = [...new Set([product.satellite, code].filter(Boolean))].join(' · ') || downloadProductName(product);
-  const name = downloadProductName(product);
-  const fields = [['卫星', product.satellite],
+  const version = productVersion(product);
+  let collection = '';
+  if (product.source_id === 'earthcare') collection = earthcareCollectionLabels[product.metadata?.access_class];
+  else if (grouped && (!version || product.version_alternatives?.some(alternative => alternative.version === version))) {
+    collection = product.official_id || product.product_key;
+  }
+  return [['卫星', product.satellite],
     ['传感器', downloadFieldLabel(downloadFilterValues('instrument', product, p => p.instrument)[0])],
     ['级别', downloadFieldLabel(downloadFilterValues('level', product, p => p.level)[0])],
-    ['产品', code], [product.source_id === 'earthcare' ? '集合版本' : '版本', productVersion(product)],
-    ['同系列集合', product.source_id === 'earthcare' ? '' : downloadVersionAlternativesLabel(product)],
+    ['产品', code], [product.source_id === 'earthcare' ? '目录版本' : '版本', version],
+    ['集合', collection],
+    ['分发平台', product.source_id === 'earthcare' ? product.metadata?.distributor || 'ESA MAAP' : ''],
+    ['其他版本', grouped || product.source_id === 'earthcare' ? '' : downloadVersionAlternativesLabel(product)],
     ['区域', downloadFieldLabel(downloadFilterValues('area', product, p => p.area_type)[0])],
-    ['标称分辨率', downloadResolutionLabel(product, selected ? downloadSettings(product).band : 0)],
+    ['标称分辨率', downloadResolutionLabel(product, band)],
     ['时间组织形式', downloadSelectionLabel(product)],
     ['产品类别', downloadProductCategoryLabel(product)],
     ['时间特征', downloadScientificTimeLabel(product)],
@@ -3917,10 +3925,22 @@ function downloadProductRow(product, selected = false) {
     ['时间依据', downloadCoverageBasisLabel(product)],
     ['核验日扫描模式（非切换日期）', downloadScanEvidenceLabel(product)]]
     .filter(([,value]) => value);
-  const description = '<span class="download-product-copy"><span class="download-product-line">' +
+}
+
+function downloadProductCopy(fields, name, title = name) {
+  return '<span class="download-product-copy"><span class="download-product-line">' +
     fields.map(([label, value]) => '<span class="download-product-tag" title="' + esc(label + '：' + value) + '">' +
-      (label === '版本' || label === '集合版本' ? label + ' ' : '') + esc(value) + '</span>').join('') + '</span>' +
-    '<span class="download-product-name" title="' + esc(product.official_id || name) + '">' + esc(name) + '</span></span>';
+      (label === '版本' || label === '目录版本' ? label + ' ' : '') + esc(value) + '</span>').join('') + '</span>' +
+    (name ? '<span class="download-product-name" title="' + esc(title) + '">' + esc(name) + '</span>' : '') + '</span>';
+}
+
+function downloadProductRow(product, selected = false, grouped = false) {
+  const shared = !!product.shared_asset_family;
+  const name = shared ? downloadCommonProductName(product) : downloadProductName(product);
+  const heading = [...new Set([product.satellite, product.data_type || product.product_code].filter(Boolean))].join(' · ') || name;
+  const fields = downloadProductFields(product, selected ? downloadSettings(product).band : 0, grouped)
+    .filter(([label]) => !shared || (label !== '集合' && label !== '目录版本'));
+  const description = downloadProductCopy(fields, name, product.metadata?.stac_collection || product.official_id || name);
   if (selected) return '<div class="download-selected-item"><div class="download-selected-product">' + description +
     '<button type="button" data-download-remove="' + esc(product.product_key) + '" aria-label="移除 ' + esc(heading) + '">×</button></div>' +
     downloadProductOptions(product) + '</div>';
@@ -3940,37 +3960,65 @@ function downloadProductGroups(products) {
   return [...groups.entries()];
 }
 
-const earthcareCollectionLabels = {open: '公开集合', calval: 'Cal/Val', commissioning: 'Commissioning'};
+const earthcareAccessOrder = ['open', 'calval', 'commissioning'];
+
+function downloadPreferredCollection(products) {
+  return earthcareAccessOrder.map(access => products.find(product => product.metadata?.access_class === access)).find(Boolean) || products[0];
+}
+
+function downloadCommonProductName(product) {
+  const name = downloadProductName(product);
+  if (product.source_id === 'earthcare') {
+    return name.replace(/ for (?:Cal\/Val Users|the Commissioning Team)(?= · |$)/, '');
+  }
+  const release = /^Rel(.+)$/i.exec(productVersion(product));
+  const suffix = release && ' Release ' + release[1];
+  return suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+}
 
 function downloadProductGroupRow(key, products, opened) {
-  if (products.length === 1) return downloadProductRow(products[0]);
-  const first = products[0], collectionGroup = !!first.collection_family;
-  const label = collectionGroup ? '集合' : '处理版本';
-  const heading = [first.satellite, first.data_type || first.product_code].filter(Boolean).join(' · ');
+  const choices = downloadDistinctAccessProducts(products);
+  if (choices.length === 1) return downloadProductRow(choices[0]);
+  const fieldsByProduct = choices.map(product => new Map(downloadProductFields(product, 0, true)));
+  const fields = [...fieldsByProduct[0]].filter(([label, value]) => fieldsByProduct.every(fields => fields.get(label) === value));
   const selected = products.filter(product => state.downloads.selectedProducts.has(product.product_key)).length;
-  const options = products.map(product => {
-    const version = productVersion(product);
-    const detail = collectionGroup ? earthcareCollectionLabels[product.metadata?.access_class] || downloadProductName(product) :
-      (version ? '版本 ' + version : downloadProductName(product));
-    const metadata = collectionGroup ? product.metadata?.stac_collection : product.official_id || product.product_key;
-    return '<label class="download-product-row"><input type="checkbox" data-download-product="' + esc(product.product_key) +
-      '" aria-label="' + esc(heading + ' ' + detail) + '"' + (state.downloads.selectedProducts.has(product.product_key) ? ' checked' : '') +
-      '><span class="download-product-copy"><span>' + esc(detail) + '</span>' +
-      (metadata ? '<small class="download-product-collection-id">' + esc(metadata) + '</small>' : '') + '</span></label>';
-  }).join('');
+  const versions = new Set(choices.map(productVersion).filter(Boolean));
+  if (products[0].collection_family) fields.push(['集合数', choices.length + ' 个集合']);
+  else if (versions.size > 1) fields.push(['版本数', versions.size + ' 个版本']);
+  else fields.push(['集合数', choices.length + ' 个集合']);
+  if (selected) fields.push(['已选', '已选 ' + selected + ' 个']);
+  const names = choices.map(downloadCommonProductName);
+  const name = names.every(value => value === names[0]) ? names[0] : '';
+  const options = choices.map(product => downloadProductRow(product, false, true)).join('');
   return '<details class="download-product-family" data-download-family="' + esc(key) + '"' +
-    (opened.has(key) ? ' open' : '') + '><summary><strong>' + esc(heading) +
-    '</strong><span class="download-product-family-note">' + products.length + ' 个' + label +
-    (selected ? ' · 已选 ' + selected : '') + '</span></summary><div class="download-product-family-options">' + options + '</div></details>';
+    (opened.has(key) ? ' open' : '') + '><summary class="download-product-family-summary">' +
+    downloadProductCopy(fields, name) +
+    '</summary><div class="download-product-family-options">' + options + '</div></details>';
+}
+
+function downloadDistinctAccessProducts(products) {
+  if (!products.some(product => product.shared_asset_family)) return products;
+  const variants = new Map();
+  for (const product of products) {
+    const key = product.shared_asset_family || product.product_key;
+    if (!variants.has(key)) variants.set(key, []);
+    variants.get(key).push(product);
+  }
+  return [...variants.values()].map(items => {
+    const family = items[0].shared_asset_family;
+    if (!family) return items[0];
+    const selected = state.downloads.catalog.find(product => product.shared_asset_family === family &&
+      state.downloads.selectedProducts.has(product.product_key));
+    return selected || downloadPreferredCollection(items);
+  });
 }
 
 function downloadResultChoices(groups) {
-  const accessOrder = ['open', 'calval', 'commissioning'];
   return groups.flatMap(([, products]) => {
-    if (products.length === 1 || !products[0].collection_family) return products;
+    if (!products[0].collection_family || products[0].shared_asset_family) return downloadDistinctAccessProducts(products);
     const chosen = products.filter(product => state.downloads.selectedProducts.has(product.product_key));
     if (chosen.length) return chosen;
-    return [accessOrder.map(access => products.find(product => product.metadata?.access_class === access)).find(Boolean) || products[0]];
+    return [downloadPreferredCollection(products)];
   });
 }
 
@@ -4206,7 +4254,7 @@ function downloadSettings(product) {
     end: saved.customTime ? exactScan(saved.end,true) : adapt(common.end, true),
     mode: saved.mode || 'all', custom: saved.custom || '', band: saved.band || 0, customTime: !!saved.customTime,
     ...(product.source_id === 'earthcare' ? {
-      relatedCollections: !!product.collection_family && !!saved.relatedCollections,
+      relatedCollections: !!product.shared_asset_family || (!!product.collection_family && !!saved.relatedCollections),
       processingBaseline: saved.processingBaseline || '',
     } : {})};
 }
@@ -4275,7 +4323,7 @@ function downloadProductOptions(product) {
     granuleCount ? granuleCount + ' 个实际可用场景' : profile.kind === 'scan' ? (settings.mode === 'custom' ? settings.custom || '指定时次' : ({all: downloadAllTimesLabel(profile), hourly: '每小时整点', synoptic: '00 / 06 / 12 / 18'})[settings.mode]) : '',
     product.bands?.length ? downloadBandLabel(product, settings.band) : '',
     settings.processingBaseline ? '基线 ' + settings.processingBaseline : '',
-    settings.relatedCollections ? '查询同产品各集合' : ''].filter(Boolean).join(' · ');
+    settings.relatedCollections && !product.shared_asset_family ? '查询同产品各集合' : ''].filter(Boolean).join(' · ');
   const type = ['observation', 'orbit'].includes(profile.kind) || (profile.kind === 'scan' && settings.customTime) ? 'datetime-local' : profile.kind === 'monthly' ? 'month' : profile.kind === 'annual' ? 'number' : 'date';
   const coverage = profile.kind === 'composite';
   const rangeLabel = downloadRangeLabel(product);
@@ -4301,7 +4349,7 @@ function downloadProductOptions(product) {
       (settings.mode === 'custom' ? '<div class="download-custom-times"><span>指定时次（' + zone + '）</span>' + downloadTimePicker(product, settings) + '</div>' : '') : '') +
     (product.source_id === 'earthcare' ? '<label>处理基线（如 BA，留空选全部）<input type="text" data-option-field="processing-baseline" pattern="[A-Za-z]{2}" maxlength="2" autocapitalize="characters" spellcheck="false" value="' +
       esc(settings.processingBaseline) + '"></label>' : '') +
-    (product.collection_family ? '<label class="download-option-inherit"><input type="checkbox" data-option-field="related-collections"' +
+    (product.collection_family && !product.shared_asset_family ? '<label class="download-option-inherit"><input type="checkbox" data-option-field="related-collections"' +
       (settings.relatedCollections ? ' checked' : '') + '>同时查找同产品的其他集合</label>' : '') +
     (product.available_granules ? downloadGranulePicker(product) : '') +
     (product.bands?.length ? '<label>波段<select data-option-field="band"><option value="0"' + (!settings.band ? ' selected' : '') + '>全部波段</option>' +
@@ -4402,7 +4450,8 @@ function selectDownloadProduct(key, selected) {
 
 function selectDownloadResults(selected) {
   const filtered = filteredDownloadProducts();
-  const products = selected ? downloadResultChoices(downloadProductGroups(filtered)) : filtered;
+  const choices = downloadResultChoices(downloadProductGroups(filtered));
+  const products = selected ? choices : [...filtered, ...choices];
   const keys = new Set(state.downloads.selectedProducts);
   for (const product of products) {
     if (selected) keys.add(product.product_key); else keys.delete(product.product_key);
@@ -4710,12 +4759,13 @@ function downloadSubmissionSummary(snapshot) {
   return '<dl class="download-task-summary"><div><dt>卫星</dt><dd>' + esc(satellites) + '</dd></div>' +
     '<div><dt>时间基准</dt><dd>' + esc([...new Set(entries.map(entry => entry.zone))].join(' / ')) + '</dd></div></dl>' +
     '<h3>产品清单 · ' + products.length + ' 个</h3><ul class="download-confirm-products">' +
-    entries.map(entry => { const {product, band, times, settings} = entry; const version=productVersion(product); return '<li><strong>' + esc([product.satellite, product.data_type, version ? (product.source_id === 'earthcare' ? '集合版本 ' : '版本 ') + version : ''].filter(Boolean).join(' · ')) +
-      '</strong><span>' + esc(downloadProductName(product)) + '</span><span>' + esc(downloadEntryPeriod(entry)) + '</span>' +
+    entries.map(entry => { const {product, band, times, settings} = entry; const version=productVersion(product); return '<li><strong>' + esc([product.satellite, product.data_type, version && !product.shared_asset_family ? (product.source_id === 'earthcare' ? '目录版本 ' : '版本 ') + version : ''].filter(Boolean).join(' · ')) +
+      '</strong><span>' + esc(product.shared_asset_family ? downloadCommonProductName(product) : downloadProductName(product)) + '</span><span>' + esc(downloadEntryPeriod(entry)) + '</span>' +
+      (product.source_id === 'earthcare' ? '<span>' + esc(product.metadata?.distributor || 'ESA MAAP') + '</span>' : '') +
       '<span>' + esc(entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone)) +
       (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') +
       (settings?.processingBaseline ? ' · 基线 ' + esc(settings.processingBaseline) : '') +
-      (settings?.relatedCollections ? ' · 查询同产品各集合' : '') + '</span><span class="download-confirm-product-capacity">正在估算容量…</span>' +
+      (settings?.relatedCollections && !product.shared_asset_family ? ' · 查询同产品各集合' : '') + '</span><span class="download-confirm-product-capacity">正在估算容量…</span>' +
       (entry.granules?.length ? '<details><summary>场景明细</summary><div class="download-confirm-granules">' + entry.granules.map(item => '<div>' + esc(downloadGranuleTime(item.start, entry.zone)) + '</div>').join('') + '</div></details>' : '') + '</li>'; }).join('') + '</ul>';
 }
 
@@ -5456,6 +5506,7 @@ const credentialTypes = {
   laads: {name: 'LAADS Token', url: 'https://ladsweb.modaps.eosdis.nasa.gov/', fields: [['token', '下载 Token']]},
   earthdata: {name: 'Earthdata Token', url: 'https://urs.earthdata.nasa.gov/', fields: [['token', 'User Token']]},
   earthcare: {name: 'ESA MAAP Token', url: 'https://portal.maap.eo.esa.int/ini/services/auth/token/90dToken.php', fields: [['token', '长期 Token']]},
+  jaxa: {name: 'JAXA G-Portal SSH 凭据', url: 'https://www.gportal.jaxa.jp/information/support?lang=en', fields: [['username', 'G-Portal 用户名']]},
   eumetsat: {name: 'EUMETSAT API 凭据', url: 'https://api.eumetsat.int/api-key/', fields: [['consumer_key', 'Consumer Key'], ['consumer_secret', 'Consumer Secret']]},
   cdse: {name: 'Copernicus Data Space 账号', url: 'https://documentation.dataspace.copernicus.eu/Registration.html', fields: [['username', '账号'], ['password', '密码']]},
   cloudsat: {name: 'CloudSat THREDDS 账号', url: 'https://www.cloudsat.cira.colostate.edu/order/THREDDS-OpeNDAP-access', fields: [['username', '用户名'], ['password', 'THREDDS 密码']]},
@@ -5936,7 +5987,9 @@ function credentialFields() {
     return;
   }
   const field = (key, name) => `<label>${esc(name)}<input id="credential-${key.replaceAll('_', '-')}" type="${key === 'username' ? 'text' : 'password'}" autocomplete="${key === 'username' ? 'off' : 'new-password'}"${editing ? ' placeholder="留空保留"' : ' required'}></label>`;
-  $('#credential-secret-fields').innerHTML = type ? `<div class="secret-grid">${type.fields.map(([key, name]) => field(key, name)).join('')}</div>` : '';
+  const sshKey = kind === 'jaxa' ? `<label for="credential-ssh-private-key">SSH 私钥
+    <input id="credential-ssh-private-key" name="ssh_private_key" type="file"${editing ? '' : ' required'}></label>` : '';
+  $('#credential-secret-fields').innerHTML = type ? `<div class="secret-grid">${type.fields.map(([key, name]) => field(key, name)).join('')}${sshKey}</div>` : '';
 }
 
 function rebuildAccessSelects() {
@@ -6105,23 +6158,30 @@ async function saveCredential(event) {
   const secret = Object.fromEntries((type?.fields || []).map(([key]) => [key, $('#credential-' + key.replaceAll('_', '-')).value])
     .filter(([, value]) => value));
   const prior = state.access.credentials.find(item => item.id === currentId);
-  if (prior && Object.keys(secret).length && state.access.accounts.some(item => item.credential_id === currentId) &&
-      !confirm('更新后，已绑定的访问配置将使用新凭据。继续吗？')) return;
   const payload = {alias, kind, secret, enabled: $('#credential-enabled').checked, priority: prior?.priority || 0};
   if (currentId) payload.id = currentId;
   const forAccount = state.access.credentialForAccount;
-  const keyInput = kind === 'gee' ? $('#credential-service-account-json') : null;
+  const keyInput = kind === 'gee' ? $('#credential-service-account-json') : kind === 'jaxa' ? $('#credential-ssh-private-key') : null;
   const keyFile = keyInput?.files?.[0];
   if (keyInput && ((!currentId && !keyFile) || keyFile?.size === 0 || keyFile?.size > 65536)) {
-    error.textContent = '请选择 Google 服务账号 JSON 密钥，文件大小须在 64 KiB 以内';
+    error.textContent = kind === 'jaxa' ? '请选择 SSH 私钥，文件大小须在 64 KiB 以内' : '请选择 Google 服务账号 JSON 密钥，文件大小须在 64 KiB 以内';
     keyInput.focus();
     return;
   }
+  if (kind === 'jaxa' && Boolean(secret.username?.trim()) !== Boolean(keyFile)) {
+    error.textContent = '替换 JAXA 凭据时，请同时填写用户名并上传私钥';
+    return;
+  }
+  if (prior && (Object.keys(secret).length || (kind === 'jaxa' && keyFile)) &&
+      state.access.accounts.some(item => item.credential_id === currentId) &&
+      !confirm('更新后，已绑定的访问配置将使用新凭据。继续吗？')) return;
   submit.disabled = true;
   try {
-    if (keyInput) {
+    if (kind === 'gee') {
       payload.project_id = $('#credential-project-id').value.trim();
       if (keyFile) secret.service_account_json = await keyFile.text();
+    } else if (kind === 'jaxa' && keyFile) {
+      secret.ssh_private_key = await keyFile.text();
     }
     const saved = await json('/api/v1/access/credentials', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
     closePoolForm('credential');

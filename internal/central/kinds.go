@@ -24,7 +24,13 @@ func ValidateSecret(kind string, secret Secret) error {
 	if kind != geeCredentialKind && secret.ServiceAccountJSON != "" {
 		return errors.New("service account keys require a GEE credential")
 	}
+	if kind != sourceaccess.JAXACredential && secret.SSHPrivateKey != "" {
+		return errors.New("SSH private keys require a JAXA G-Portal credential")
+	}
 	switch kind {
+	case sourceaccess.JAXACredential:
+		_, err := jaxaSSHConfig(secret)
+		return err
 	case geeCredentialKind:
 		if secret != (Secret{ServiceAccountJSON: secret.ServiceAccountJSON}) {
 			return errors.New("GEE credentials require a Google service account JSON key")

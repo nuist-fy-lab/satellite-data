@@ -3,19 +3,43 @@ package sourceaccess
 
 import (
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 const (
-	LAADSArchiveHost = "ladsweb.modaps.eosdis.nasa.gov"
-	LAADSCloudHost   = "data.laadsdaac.earthdatacloud.nasa.gov"
-	GESDISCDataHost  = "data.gesdisc.earthdata.nasa.gov"
-	CDSHost          = "cds.climate.copernicus.eu"
-	ADSHost          = "ads.atmosphere.copernicus.eu"
-	CDSEDownloadHost = "download.dataspace.copernicus.eu"
-	CDSEZipperHost   = "zipper.dataspace.copernicus.eu"
+	LAADSArchiveHost     = "ladsweb.modaps.eosdis.nasa.gov"
+	LAADSCloudHost       = "data.laadsdaac.earthdatacloud.nasa.gov"
+	GESDISCDataHost      = "data.gesdisc.earthdata.nasa.gov"
+	CDSHost              = "cds.climate.copernicus.eu"
+	ADSHost              = "ads.atmosphere.copernicus.eu"
+	CDSEDownloadHost     = "download.dataspace.copernicus.eu"
+	CDSEZipperHost       = "zipper.dataspace.copernicus.eu"
+	MAAPCatalogHost      = "catalog.maap.eo.esa.int"
+	JAXASFTPHost         = "sftp.gportal.jaxa.jp"
+	JAXACredential       = "jaxa"
+	JAXACollectionPrefix = "earthcare:GPortal:"
+	JAXAAccessKey        = "earthcare:jaxa"
+	MAAPAccessKey        = "earthcare:maap"
 )
+
+var jaxaAssetPath = regexp.MustCompile(`^/product/Standard/EarthCARE/(?:[A-Za-z0-9_+.()-]+/)+ECA_[A-Za-z0-9_]+\.(?:h5|H5|zip|ZIP)$`)
+
+func IsJAXAAssetURL(u *url.URL) bool {
+	return u != nil && u.Scheme == "sftp" && u.Hostname() == JAXASFTPHost &&
+		(u.Port() == "" || u.Port() == "22") && u.User == nil && u.RawQuery == "" &&
+		!u.ForceQuery && u.Fragment == "" && path.Clean(u.Path) == u.Path &&
+		jaxaAssetPath.MatchString(u.Path) && !strings.Contains(u.Path, "//")
+}
+
+func EarthCAREAccessKey(collection string) string {
+	if strings.HasPrefix(collection, JAXACollectionPrefix) {
+		return JAXAAccessKey
+	}
+	return MAAPAccessKey
+}
 
 const cdseUUIDPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
 
@@ -66,7 +90,11 @@ var routes = []Route{
 	singleRoute("mtg", "MTG", "EUMETSAT Data Store", "EUMETSAT Data Store", "api.eumetsat.int", "eumetsat"),
 	singleRoute("iasi", "IASI / Metop", "EUMETSAT Data Store", "EUMETSAT Data Store", "api.eumetsat.int", "eumetsat"),
 	singleRoute("iasi-ng", "IASI-NG / Metop-SG", "EUMETSAT Data Store", "EUMETSAT Data Store", "api.eumetsat.int", "eumetsat"),
-	singleRoute("earthcare", "EarthCARE", "ESA MAAP · STAC", "ESA MAAP", "catalog.maap.eo.esa.int", "earthcare"),
+	{ID: "earthcare", Name: "EarthCARE", Catalog: "ESA MAAP · STAC / JAXA G-Portal · CSW",
+		CredentialKinds: []string{"earthcare", JAXACredential}, Downloads: []Endpoint{
+			{Name: "ESA MAAP · HTTPS", Host: MAAPCatalogHost, CredentialKind: "earthcare"},
+			{Name: "JAXA G-Portal · SFTP", Host: JAXASFTPHost, CredentialKind: JAXACredential},
+		}},
 	singleRoute("calipso", "CALIPSO", "NASA CMR · ASDC", "NASA ASDC", "data.asdc.earthdata.nasa.gov", "earthdata"),
 	singleRoute("gpm", "GPM", "NASA CMR · GES DISC", "NASA GES DISC", GESDISCDataHost, "earthdata"),
 	singleRoute("sentinel", "Copernicus Sentinel", "Copernicus Data Space · OData", "Copernicus Data Space", CDSEDownloadHost, "cdse"),

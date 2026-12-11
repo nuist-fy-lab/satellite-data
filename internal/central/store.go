@@ -17,6 +17,7 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	_ "modernc.org/sqlite"
 )
 
@@ -263,7 +264,7 @@ func (s *Store) UpsertCredential(ctx context.Context, spec CredentialSpec) (down
 	if !spec.Enabled {
 		item.State = "disabled"
 	}
-	if spec.ID > 0 && spec.Kind == "earthcare" && spec.Enabled && encrypted != nil {
+	if spec.ID > 0 && (spec.Kind == "earthcare" || spec.Kind == sourceaccess.JAXACredential) && spec.Enabled && encrypted != nil {
 		id, err := s.saveEarthCARECredential(ctx, spec.ID, item, encrypted)
 		item.ID = id
 		return item, err

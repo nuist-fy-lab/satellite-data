@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -441,8 +442,15 @@ func (r *Runtime) ValidateTask(spec model.TaskSpec) error {
 		return fmt.Errorf("provider %q requires auth_ref %q", spec.SourceID, provider.AuthRef)
 	}
 	parsed, err := url.Parse(spec.URL)
-	if err != nil || parsed.Scheme != "https" {
-		return errors.New("asset URL must use HTTPS")
+	if err != nil {
+		return errors.New("invalid asset URL")
+	}
+	if parsed.Hostname() == sourceaccess.JAXASFTPHost || parsed.Scheme != "https" ||
+		strings.HasPrefix(spec.CollectionID, sourceaccess.JAXACollectionPrefix) {
+		if spec.SourceID != "earthcare" || !sourceaccess.IsJAXAAssetURL(parsed) ||
+			!strings.HasPrefix(spec.CollectionID, sourceaccess.JAXACollectionPrefix) || path.Base(parsed.Path) != spec.Name {
+			return errors.New("invalid JAXA G-Portal asset URL")
+		}
 	}
 	if !allowedHost(spec.SourceID, parsed.Hostname()) {
 		return fmt.Errorf("asset host %q is not allowed for provider %q", parsed.Hostname(), spec.SourceID)
@@ -476,10 +484,8 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 		// route. Anonymous providers such as GOES have an empty AuthRef, but
 		// still depend on the centre for direct/proxy routing. Release their
 		// waiting tasks as soon as the centre reports a usable route again.
-		if worker == 0 && r.access.Configured(ctx, provider.SourceID, provider.AuthRef) {
-			if err := r.store.ReleaseWaitingAuth(ctx, provider.SourceID); err != nil && !errors.Is(err, context.Canceled) {
-				slog.Warn("release provider auth wait", "provider", provider.SourceID, "worker", worker, "error", err)
-			}
+		if worker == 0 {
+			r.releaseWaitingAuth(ctx, provider.SourceID)
 		}
 		if !flow.start() {
 			poll.Reset(150 * time.Millisecond)
@@ -522,7 +528,7 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			poll.Reset(25 * time.Millisecond)
 			continue
 		}
-		route, err := r.access.Resolve(ctx, provider.SourceID, provider.AuthRef, provider.RequestTimeout)
+		route, err := r.access.Resolve(ctx, provider.SourceID, task.CollectionID, provider.RequestTimeout)
 		if err != nil {
 			flow.finish(false, false, provider.TransferConcurrency)
 			if ctx.Err() != nil {
@@ -600,6 +606,26 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 	}
 }
 
+func (r *Runtime) releaseWaitingAuth(ctx context.Context, source string) {
+	release := func(key string) {
+		if err := r.store.ReleaseWaitingAuth(ctx, source, key); err != nil && !errors.Is(err, context.Canceled) {
+			slog.Warn("release provider auth wait", "provider", source, "error", err)
+		}
+	}
+	if source == "earthcare" {
+		if configured, _ := r.access.CollectionConfigured(ctx, source, ""); configured {
+			release(sourceaccess.MAAPAccessKey)
+		}
+		if configured, _ := r.access.CollectionConfigured(ctx, source, sourceaccess.JAXACollectionPrefix); configured {
+			release(sourceaccess.JAXAAccessKey)
+		}
+		return
+	}
+	if configured, _ := r.access.ProviderConfigured(ctx, source); configured {
+		release("")
+	}
+}
+
 func (r *Runtime) handleTransferError(ctx context.Context, provider config.Provider, task model.Task, route access.Route, cause error) {
 	if errors.Is(cause, access.ErrCentralUnavailable) {
 		if err := r.store.DeferTransfer(context.WithoutCancel(ctx), task, access.ErrCentralUnavailable, centralRetryDelay); err != nil {
@@ -611,7 +637,7 @@ func (r *Runtime) handleTransferError(ctx context.Context, provider config.Provi
 	if isCredentialFailure(cause) || (provider.AuthRef != "" && errors.As(cause, &httpErr) &&
 		(httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden)) {
 		r.access.MarkAuthFailure(context.WithoutCancel(ctx), route, cause.Error())
-		configured, statusErr := r.access.ProviderConfigured(ctx, provider.SourceID)
+		configured, statusErr := r.access.CollectionConfigured(ctx, provider.SourceID, task.CollectionID)
 		if configured || statusErr != nil {
 			r.scheduleTransferRetry(ctx, provider.SourceID, task, cause)
 		} else {

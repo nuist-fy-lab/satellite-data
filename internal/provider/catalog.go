@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 var processingLevel = regexp.MustCompile(`(?i)^(?:L|LEVEL\s*)?([0-4](?:\.[0-9]+)?[A-Z]*)$`)
@@ -271,6 +272,9 @@ func ProductCatalogURL(item model.Product) string {
 	case item.SourceID == "cloudsat":
 		return "https://dpc-thredds.cira.colostate.edu/thredds/catalog/cloudsat-data/" + url.PathEscape(item.DataType) + "/catalog.html"
 	case item.SourceID == "earthcare":
+		if strings.HasPrefix(item.ProductKey, sourceaccess.JAXACollectionPrefix) {
+			return firstMetadata(item.Metadata, "official_documentation_url")
+		}
 		collection := firstMetadata(item.Metadata, "stac_collection")
 		if collection == "" {
 			collection, _, _ = strings.Cut(strings.TrimPrefix(item.ProductKey, "earthcare:"), ":")
@@ -351,6 +355,9 @@ func catalogEvidence(item model.Product) string {
 	case item.SourceID == "cloudsat":
 		return "https://www.cloudsat.cira.colostate.edu/data-products"
 	case item.SourceID == "earthcare":
+		if strings.HasPrefix(item.ProductKey, sourceaccess.JAXACollectionPrefix) {
+			return ProductCatalogURL(item)
+		}
 		return "https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/"
 	case item.SourceID == "mtg", item.SourceID == "iasi", item.SourceID == "iasi-ng":
 		return "https://api.eumetsat.int/data/browse/1.0.0/collections/" + item.OfficialID

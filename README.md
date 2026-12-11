@@ -40,7 +40,7 @@ All providers use official cloud object stores, STAC/CMR catalogues, or authenti
 | **MTG (Meteosat-12)** | FCI | EUMETSAT Data Store OpenSearch + OAuth2 |
 | **IASI / Metop-A, -B, -C** | L1C spectra / principal components, L2 sounding and trace-gas profiles, instrument noise covariance | EUMETSAT Data Store Browse / OpenSearch + OAuth2 |
 | **IASI-NG / Metop-SG-A1** | Pre-operational global L1C calibrated spectral radiance | EUMETSAT Data Store Browse / OpenSearch + OAuth2 |
-| **EarthCARE** | L1 / L2 orbits | ESA MAAP STAC + OIDC-protected HTTPS |
+| **EarthCARE** | L1 / L2 orbits and auxiliary data | ESA MAAP STAC + HTTPS, JAXA G-Portal CSW + SFTP |
 | **CALIPSO** | CALIOP L1 / L2 | NASA CMR + Earthdata Login ASDC HTTPS |
 | **GPM** | Core Observatory DPR, GMI, combined products, and IMERG Early, Late and Final | NASA CMR + Earthdata Login GES DISC HTTPS |
 | **Copernicus Sentinel** | Sentinel-1C/D SAR, Sentinel-2 MSI, Sentinel-3 OLCI/SLSTR/SRAL and synergy, Sentinel-5P TROPOMI, Sentinel-6 Poseidon-4 and AMR-C | Copernicus Data Space OData + OAuth2 HTTPS |

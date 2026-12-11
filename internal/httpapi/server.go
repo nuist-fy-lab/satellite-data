@@ -662,6 +662,7 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 		TimeProfile             producttime.Profile   `json:"time_profile"`
 		VersionAlternatives     []collectionVersion   `json:"version_alternatives,omitempty"`
 		CollectionFamily        string                `json:"collection_family,omitempty"`
+		SharedAssetFamily       string                `json:"shared_asset_family,omitempty"`
 		AvailableGranules       bool                  `json:"available_granules"`
 		AvailableGranulesWindow string                `json:"available_granules_window,omitempty"`
 	}
@@ -676,6 +677,12 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 		item := option{Product: product, Bands: []downloadfilter.Band{}, OrderMode: "archive", TimeProfile: producttime.Resolve(product), VersionAlternatives: variants[product.ProductKey], AvailableGranules: availableGranuleProduct(product.SourceID, product.ProductKey)}
 		if family := earthcare.CollectionFamily(product.ProductKey); family != "" && families[family] > 1 {
 			item.CollectionFamily = family
+			// ESA MAAP index and catalogue comparisons matched AC__TC__2B
+			// H5 object paths across access collections. Keep it scoped to
+			// the verified product; a collection family alone is not proof.
+			if family == "EarthCAREL2:AC__TC__2B" {
+				item.SharedAssetFamily = family
+			}
 		}
 		if regionalGranuleProduct(product.SourceID, product.ProductKey) {
 			item.AvailableGranulesWindow = "10m"
