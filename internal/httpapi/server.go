@@ -663,6 +663,7 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 		VersionAlternatives     []collectionVersion   `json:"version_alternatives,omitempty"`
 		CollectionFamily        string                `json:"collection_family,omitempty"`
 		SharedAssetFamily       string                `json:"shared_asset_family,omitempty"`
+		ProcessingBaselines     []string              `json:"processing_baselines,omitempty"`
 		AvailableGranules       bool                  `json:"available_granules"`
 		AvailableGranulesWindow string                `json:"available_granules_window,omitempty"`
 	}
@@ -675,6 +676,9 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 	for _, product := range products {
 		product = provider.NormalizeProduct(product)
 		item := option{Product: product, Bands: []downloadfilter.Band{}, OrderMode: "archive", TimeProfile: producttime.Resolve(product), VersionAlternatives: variants[product.ProductKey], AvailableGranules: availableGranuleProduct(product.SourceID, product.ProductKey)}
+		if product.SourceID == "earthcare" {
+			item.ProcessingBaselines = s.store.EarthCAREBaselines(product.ProductKey)
+		}
 		if family := earthcare.CollectionFamily(product.ProductKey); family != "" && families[family] > 1 {
 			item.CollectionFamily = family
 			// ESA MAAP index and catalogue comparisons matched AC__TC__2B

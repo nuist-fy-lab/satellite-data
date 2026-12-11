@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/app"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
@@ -75,6 +76,22 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+	observed := time.Date(2026, time.January, 1, 0, 3, 0, 0, time.UTC)
+	for key, ids := range map[string][]string{
+		earthcareOpen: {"earthcare:ECA_EXBD_AC__TC__2B_example", "earthcare:ECA_EXBC_AC__TC__2B_example", "earthcare:unknown"},
+		earthcareJAXA: {"earthcare:gportal:ECA_J_AC__TC__2BS_example_vCb"},
+	} {
+		var granules []model.Granule
+		for _, id := range ids {
+			granules = append(granules, model.Granule{ID: id, Start: observed})
+		}
+		if err := store.SaveOfficialBatch(t.Context(), state.WorkBatch{Product: key, Days: []string{observed.Format(time.DateOnly)}}, granules); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.RefreshEarthCAREBaselines(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	registry, err := app.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +113,7 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 			VersionAlternatives []collectionVersion `json:"version_alternatives"`
 			CollectionFamily    string              `json:"collection_family"`
 			SharedAssetFamily   string              `json:"shared_asset_family"`
+			ProcessingBaselines []string            `json:"processing_baselines"`
 		} `json:"products"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
@@ -105,6 +123,20 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 		t.Fatalf("catalog expected seven entries, got %+v", payload.Products)
 	}
 	for _, item := range payload.Products {
+		switch item.ProductKey {
+		case earthcareOpen:
+			if !reflect.DeepEqual(item.ProcessingBaselines, []string{"BC", "BD"}) {
+				t.Fatalf("ESA indexed processing versions: %+v", item.ProcessingBaselines)
+			}
+		case earthcareJAXA:
+			if !reflect.DeepEqual(item.ProcessingBaselines, []string{"CB"}) {
+				t.Fatalf("JAXA indexed processing versions: %+v", item.ProcessingBaselines)
+			}
+		default:
+			if len(item.ProcessingBaselines) != 0 {
+				t.Fatalf("processing baseline leaked into another product: %+v", item)
+			}
+		}
 		switch item.ProductKey {
 		case "goes16:ABI-L1b-RadF":
 			if len(item.TimeProfile.ObservedScanModes) != 3 || item.TimeProfile.ObservedScanModes[0].Mode != "M3" || len(item.VersionAlternatives) != 0 {

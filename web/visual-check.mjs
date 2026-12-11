@@ -218,8 +218,8 @@ window.earthcareFilterLayoutFixture = function() {
   const filters = state.downloads.filters;
   const product = {source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',time_profile:{kind:'observation'}};
   state.downloads.catalog = [
-    {...product,product_key:'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B',version:'2.0',metadata:{access_class:'calval'}},
-    {...product,product_key:'earthcare:GPortal:AC__TC__2B',metadata:{official_id:'16042001'}},
+    {...product,product_key:'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B',version:'2.0',processing_baselines:['BD'],metadata:{access_class:'calval'}},
+    {...product,product_key:'earthcare:GPortal:AC__TC__2B',processing_baselines:['BC'],metadata:{official_id:'16042001'}},
   ];
   state.downloads.filters = {source:new Set(['earthcare'])};
   try {
@@ -231,8 +231,12 @@ window.earthcareFilterLayoutFixture = function() {
     choose.closest('details').open = true;
     choose.focus();
     choose.click();
+    const focus = document.activeElement?.value;
+    const version = $('#dl-earthcare-baseline');
+    version.value = 'BC';
+    version.dispatchEvent(new Event('change', {bubbles:true}));
     return {width:box.width,right:box.right,viewport:innerWidth,
-      focused:document.activeElement?.value,
+      focused:focus, version:$('#dl-earthcare-baseline').value,
       labels:[...holder.querySelectorAll('.download-filter-field')].map(field=>field.firstElementChild.textContent),
       products:filteredDownloadProducts().map(value=>value.product_key)};
   } finally {
@@ -915,6 +919,7 @@ try {
         assert.ok(earthcareFilters.width > 0 && earthcareFilters.right <= earthcareFilters.viewport, JSON.stringify(earthcareFilters));
         assert.ok(['分发渠道','访问集合'].every(label=>earthcareFilters.labels.includes(label)), JSON.stringify(earthcareFilters));
         assert.equal(earthcareFilters.focused,'JAXA G-Portal');
+        assert.equal(earthcareFilters.version,'BC');
         assert.deepEqual(earthcareFilters.products,['earthcare:GPortal:AC__TC__2B']);
         const picker = await driver.executeScript(`
           const $=selector=>document.querySelector(selector);

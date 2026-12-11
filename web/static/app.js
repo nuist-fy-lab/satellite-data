@@ -3786,6 +3786,7 @@ const dlStages = [
   ['resolution', '标称分辨率', p => p.resolution || ''],
   ['temporal', '时间组织形式', p => downloadSelectionLabel(p)],
   ['time_semantic', '产品类别', p => downloadProductCategoryLabel(p)],
+  ['baseline', '处理版本', downloadProcessingBaselines],
 ];
 
 function downloadProductName(product) {
@@ -3798,6 +3799,7 @@ function selectedDownloadProducts() {
 }
 
 function downloadFilterValues(id, product, field) {
+  if (id === 'baseline') return field(product);
   if (id === 'satellite') return collectionSatellites(product);
   if (id === 'resolution') return downloadResolutions(product);
   if ((id === 'level' && ['AUX', 'ORBIT'].includes(product.level)) ||
@@ -3839,6 +3841,25 @@ function downloadResolutionLabel(product, band = 0) {
 
 function productVersion(product) {
   return String(product.version ?? '').trim() || String(product.metadata?.version ?? '').trim();
+}
+
+function downloadProcessingBaselines(product) {
+  return product.source_id === 'earthcare' ? product.processing_baselines || [] : [];
+}
+
+function selectedDownloadBaseline() {
+  return state.downloads.filters.baseline?.values().next().value || '';
+}
+
+function changeDownloadBaseline(value) {
+  state.downloads.filters.baseline = new Set(value ? [value] : []);
+  if (value) for (const product of filteredDownloadProducts()) {
+    const key = product.product_key;
+    if (state.downloads.selectedProducts.has(key)) {
+      state.downloads.productOptions[key] = {...state.downloads.productOptions[key], processingBaseline: value};
+    }
+  }
+  refreshDownloadFilters();
 }
 
 function downloadVersionAlternativesLabel(product) {
@@ -3885,6 +3906,15 @@ function refreshDownloadFilters() {
     const keepUnmatched = state.downloads.catalogLoading || id === 'distributor' || id === 'collection';
     const selected = new Set([...(state.downloads.filters[id] || [])].filter(value => keepUnmatched || values.includes(value)));
     state.downloads.filters[id] = selected;
+    if (id === 'baseline') {
+      if (!values.length && !items.some(product => product.source_id === 'earthcare')) continue;
+      controls.push('<label class="download-filter-field">' + name +
+        '<select id="dl-earthcare-baseline" data-download-filter="' + id + '"' + (values.length ? '' : ' disabled') + '>' +
+        '<option value="">' + (values.length ? '全部' : '暂无已索引版本') + '</option>' +
+        values.map(value => '<option value="' + esc(value) + '"' + (selected.has(value) ? ' selected' : '') + '>' +
+          esc(value) + '</option>').join('') + '</select></label>');
+      continue;
+    }
     if (!values.length && !selected.size) continue;
     const collectionLabels = id === 'collection' ? new Map(items.map(product => [earthcareCollection(product), earthcareCollectionOption(product)])) : null;
     const optionName = value => id === 'source' ? sourceFamilyLabels[value] || value :
@@ -3903,10 +3933,14 @@ function refreshDownloadFilters() {
   holder.innerHTML = controls.join('');
   if (focus) {
     const {downloadFilter, downloadFilterClear} = focus.dataset;
-    const filter = downloadFilter || downloadFilterClear || focus.parentElement?.dataset.filter;
-    const details = [...holder.querySelectorAll('details')].find(node => node.dataset.filter === filter);
-    const option = downloadFilter && [...(details?.querySelectorAll('input') || [])].find(input => input.value === focus.value);
-    (option || details?.querySelector('summary'))?.focus();
+    if (downloadFilter === 'baseline') {
+      holder.querySelector('#dl-earthcare-baseline')?.focus();
+    } else {
+      const filter = downloadFilter || downloadFilterClear || focus.parentElement?.dataset.filter;
+      const details = [...holder.querySelectorAll('details')].find(node => node.dataset.filter === filter);
+      const option = downloadFilter && [...(details?.querySelectorAll('input') || [])].find(input => input.value === focus.value);
+      (option || details?.querySelector('summary'))?.focus();
+    }
   }
   renderDownloadSelection();
 }
@@ -4050,7 +4084,7 @@ function downloadDistinctAccessProducts(products) {
   return [...variants.values()].map(items => {
     const family = items[0].shared_asset_family;
     if (!family) return items[0];
-    const candidates = items.some(downloadCollectionIsExplicit) ? items : state.downloads.catalog;
+    const candidates = selectedDownloadBaseline() || items.some(downloadCollectionIsExplicit) ? items : state.downloads.catalog;
     const selected = candidates.find(product => product.shared_asset_family === family &&
       state.downloads.selectedProducts.has(product.product_key));
     return selected || downloadPreferredCollection(items);
@@ -4073,12 +4107,6 @@ function renderDownloadSelection() {
   const groups = downloadProductGroups(filtered);
   const choices = downloadResultChoices(groups);
   const selected = selectedDownloadProducts();
-  const showBaseline = selected.some(product => product.source_id === 'earthcare') ||
-    filtered.some(product => product.source_id === 'earthcare') &&
-    (state.downloads.filters.source?.has('earthcare') || state.downloads.filters.distributor?.size || state.downloads.filters.collection?.size);
-  const baseline = $('#dl-earthcare-baseline');
-  baseline.disabled = !showBaseline;
-  baseline.parentElement?.classList.toggle('hidden', !showBaseline);
   $('#dl-filtered-count').textContent = String(groups.length);
   $('#dl-selected-count').textContent = '已选 ' + selected.length + ' 个';
   $('#dl-basket-count').textContent = String(selected.length);
@@ -4289,10 +4317,6 @@ function downloadNextDay(day) {
   return at.toISOString().slice(0, 10);
 }
 
-function normalizeDownloadBaseline(value) {
-  return (value || '').trim().toUpperCase().replace(/^V(?=[A-Z]{2}$)/, '');
-}
-
 function downloadSettings(product) {
   const saved = state.downloads.productOptions[product.product_key] || {};
   const exactCollection = !!saved.exactCollection || downloadCollectionIsExplicit(product);
@@ -4311,7 +4335,7 @@ function downloadSettings(product) {
     ...(product.source_id === 'earthcare' ? {
       exactCollection,
       relatedCollections: !exactCollection && (!!product.shared_asset_family || (!!product.collection_family && !!saved.relatedCollections)),
-      processingBaseline: saved.processingBaseline ?? normalizeDownloadBaseline($('#dl-earthcare-baseline').value),
+      processingBaseline: saved.processingBaseline || '',
     } : {})};
 }
 
@@ -4403,9 +4427,10 @@ function downloadProductOptions(product) {
     (!common ? dateField('start', startLabel) + dateField('end', endLabel) : '') +
     (profile.kind === 'scan' ? '<label>时次（' + zone + '）<select data-option-field="mode">' + downloadTimeModes(settings.mode, product) + '</select></label>' +
       (settings.mode === 'custom' ? '<div class="download-custom-times"><span>指定时次（' + zone + '）</span>' + downloadTimePicker(product, settings) + '</div>' : '') : '') +
-    (product.source_id === 'earthcare' ? '<label>处理版本（如 CB 或 vCb）<input type="text" data-option-field="processing-baseline" pattern="[vV]?[A-Za-z]{2}" maxlength="3" autocapitalize="characters" spellcheck="false" value="' +
-      esc(state.downloads.productOptions[product.product_key]?.processingBaseline ?? '') + '" placeholder="' +
-      esc(normalizeDownloadBaseline($('#dl-earthcare-baseline').value) || '全部版本') + '"></label>' : '') +
+    (downloadProcessingBaselines(product).length ? '<label>处理版本<select data-option-field="processing-baseline">' +
+      '<option value="">全部版本</option>' + downloadProcessingBaselines(product).map(value =>
+        '<option value="' + esc(value) + '"' + (state.downloads.productOptions[product.product_key]?.processingBaseline === value ? ' selected' : '') +
+        '>' + esc(value) + '</option>').join('') + '</select></label>' : '') +
     (product.collection_family && !product.shared_asset_family && !settings.exactCollection ? '<label class="download-option-inherit"><input type="checkbox" data-option-field="related-collections"' +
       (settings.relatedCollections ? ' checked' : '') + '>同时查找同产品的其他集合</label>' : '') +
     (product.available_granules ? downloadGranulePicker(product) : '') +
@@ -4484,8 +4509,10 @@ function changeDownloadProductOption(key, field, value, checked) {
     values[unit === 'year' ? 0 : 1] = value;
     settings = {...settings, ...current, customTime: true, [part]: values.join('-')};
   } else if (['start', 'end'].includes(field)) settings = {...settings, ...current, customTime: true, [field]: value};
-  else if (field === 'processing-baseline' && product.source_id === 'earthcare') settings.processingBaseline = normalizeDownloadBaseline(value) || undefined;
-  else if (field === 'related-collections' && product.collection_family) settings.relatedCollections = checked;
+  else if (field === 'processing-baseline' && product.source_id === 'earthcare') {
+    if (value && !downloadProcessingBaselines(product).includes(value)) return;
+    settings.processingBaseline = value || undefined;
+  } else if (field === 'related-collections' && product.collection_family) settings.relatedCollections = checked;
   else if (['mode', 'custom'].includes(field)) {
     settings = {...settings, ...current, [field]: value};
     if (settings.granules) settings.granules = {...settings.granules, selected:[]};
@@ -4496,18 +4523,24 @@ function changeDownloadProductOption(key, field, value, checked) {
 
 function updateDownloadSelection(products, selected) {
   const keys = new Set(state.downloads.selectedProducts);
-  const exact = new Map();
+  const updated = new Map();
+  const baseline = selectedDownloadBaseline();
   for (const product of products) {
     const key = product.product_key;
     if (!selected) {
       keys.delete(key);
       continue;
     }
-    if (downloadCollectionIsExplicit(product)) {
+    const exactCollection = downloadCollectionIsExplicit(product);
+    if (exactCollection || (baseline && product.shared_asset_family)) {
       const alias = product.shared_asset_family && state.downloads.catalog.find(other =>
         other.product_key !== key && other.shared_asset_family === product.shared_asset_family && keys.has(other.product_key));
       if (alias) keys.delete(alias.product_key);
-      exact.set(key, {...state.downloads.productOptions[alias?.product_key], ...state.downloads.productOptions[key], exactCollection: true});
+      updated.set(key, {...state.downloads.productOptions[alias?.product_key], ...state.downloads.productOptions[key],
+        ...(exactCollection ? {exactCollection: true} : {})});
+    }
+    if (baseline && downloadProcessingBaselines(product).includes(baseline)) {
+      updated.set(key, {...state.downloads.productOptions[key], ...updated.get(key), processingBaseline: baseline});
     }
     keys.add(key);
   }
@@ -4515,7 +4548,7 @@ function updateDownloadSelection(products, selected) {
     $('#dl-submit-status').textContent = '每个任务最多选择 32 个产品';
   } else {
     state.downloads.selectedProducts = keys;
-    for (const [key, options] of exact) state.downloads.productOptions[key] = options;
+    for (const [key, options] of updated) state.downloads.productOptions[key] = options;
     for (const key of Object.keys(state.downloads.productOptions)) if (!keys.has(key)) { downloadGranuleRequests.get(key)?.abort(); downloadGranuleRequests.delete(key); delete state.downloads.productOptions[key]; }
     $('#dl-submit-status').textContent = '';
   }
@@ -6570,6 +6603,10 @@ function bind() {
   $('#dl-filters').addEventListener('change', event => {
     const id = event.target.dataset.downloadFilter;
     if (!dlStages.some(([field]) => field === id)) return;
+    if (id === 'baseline') {
+      changeDownloadBaseline(event.target.value);
+      return;
+    }
     const selected = state.downloads.filters[id] || new Set();
     if (event.target.checked) selected.add(event.target.value); else selected.delete(event.target.value);
     state.downloads.filters[id] = selected;
@@ -6590,11 +6627,9 @@ function bind() {
     if (event.key === 'Escape') closeDownloadFilters();
   });
   $('#dl-search').addEventListener('input', renderDownloadSelection);
-  $('#dl-earthcare-baseline').addEventListener('input', renderDownloadSelection);
   $('#dl-reset-filters').addEventListener('click', () => {
     state.downloads.filters = {};
     $('#dl-search').value = '';
-    $('#dl-earthcare-baseline').value = '';
     refreshDownloadFilters();
   });
   $('#dl-product-results').addEventListener('change', event => {

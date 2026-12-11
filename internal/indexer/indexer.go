@@ -230,6 +230,7 @@ func (i *Indexer) Run(ctx context.Context) {
 	go i.catalogLoop(ctx)
 	go i.automaticCalendarLoop(ctx)
 	go i.capacityLoop(ctx)
+	go i.earthcareBaselineLoop(ctx)
 	go i.archiveCapacityLoop(ctx)
 	go i.officialLoop(ctx, 0)
 	go i.officialLoop(ctx, 1)
@@ -273,6 +274,27 @@ func (i *Indexer) capacityLoop(ctx context.Context) {
 		if err := i.store.RefreshCapacityProfiles(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("refresh capacity samples", "error", err)
 			delay = time.Minute
+		}
+		timer.Reset(delay)
+	}
+}
+
+func (i *Indexer) earthcareBaselineLoop(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		query, cancel := context.WithTimeout(ctx, time.Minute)
+		err := i.store.RefreshEarthCAREBaselines(query)
+		cancel()
+		delay := 30 * time.Minute
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("refresh EarthCARE processing versions", "error", err)
+			delay = 5 * time.Minute
 		}
 		timer.Reset(delay)
 	}

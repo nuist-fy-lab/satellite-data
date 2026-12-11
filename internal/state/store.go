@@ -270,6 +270,7 @@ type Store struct {
 	postgres             bool
 	archiveScanTempSpace string
 	capacityProfiles     atomic.Pointer[capacityProfiles]
+	earthcareBaselines   atomic.Pointer[earthcareBaselineSummary]
 	coverageMu           sync.Mutex
 	coverageCache        map[coverageKey]*list.Element
 	coverageLRU          list.List

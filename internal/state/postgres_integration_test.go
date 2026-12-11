@@ -45,6 +45,23 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	if digest, err := s.EarthCAREArchiveSHA256(ctx, archiveProof); err != nil || digest != strings.Repeat("ab", 32) {
 		t.Fatalf("PostgreSQL archive proof=%q, err=%v", digest, err)
 	}
+	const jaxaCollection = "earthcare:GPortal:AUX__3D"
+	at := time.Date(2026, 1, 1, 0, 3, 0, 0, time.UTC)
+	for collection, item := range map[string]string{
+		earthCARECollection: "earthcare:ECA_EXBD_AC__TC__2B_sample",
+		jaxaCollection:      "earthcare:gportal:ECA_J_AUX__3D_AXS_sample_vCa",
+	} {
+		if err := s.SaveOfficialBatch(ctx, WorkBatch{Product: collection, Days: []string{at.Format(time.DateOnly)}},
+			[]model.Granule{{ID: item, Start: at}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RefreshEarthCAREBaselines(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if maap, jaxa := s.EarthCAREBaselines(earthCARECollection), s.EarthCAREBaselines(jaxaCollection); strings.Join(maap, ",") != "BD" || strings.Join(jaxa, ",") != "CA" {
+		t.Fatalf("PostgreSQL indexed EarthCARE versions, MAAP=%v JAXA=%v", maap, jaxa)
+	}
 	product := model.Product{ProductKey: "modis:Ctest", SourceID: "modis", DataType: "MYD021KM", Cadence: "5m"}
 	if err := s.UpsertProducts(ctx, "modis", []model.Product{product}); err != nil {
 		t.Fatal(err)
