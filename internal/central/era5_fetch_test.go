@@ -1,11 +1,15 @@
 package central
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +46,41 @@ func TestGEERasterClientNegotiatesHTTP1AfterOAuthHTTP2(t *testing.T) {
 	defer raster.CloseIdleConnections()
 	checkProtocol(raster, "HTTP/1.1")
 	checkProtocol(oauth, "HTTP/2.0")
+}
+
+func TestGEERasterReusesConnectionsAcrossRequests(t *testing.T) {
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "response")
+	}))
+	server.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		connections.Add(1)
+		return ctx
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	t.Setenv("SATELLITE_GEE_PROXIES", "socks5://127.0.0.1:17981")
+	service := NewService(nil, server.Client())
+	for range 2 {
+		client, _, release, err := service.geeRoute(t.Context(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Get(server.URL)
+		if err != nil {
+			release()
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("expected one reused TLS connection, got %d", got)
+	}
 }
 
 func TestCDSFetchUsesBoundIdentityAndNeverForwardsProviderToken(t *testing.T) {
@@ -108,21 +147,27 @@ func TestCDSFetchUsesBoundIdentityAndNeverForwardsProviderToken(t *testing.T) {
 }
 
 func TestGEERasterUsesSelectedEgressAndCountsAsERA5(t *testing.T) {
+	t.Setenv("SATELLITE_GEE_PROXIES", "socks5://127.0.0.1:17981,socks5://127.0.0.1:17982")
 	service := NewService(nil)
 	service.ConfigureDownloadEgress(&egress.Config{Routes: []egress.Route{
 		{ID: "vwan3", Proxy: "socks5://127.0.0.1:14883", PublicIP: "192.0.2.3"},
 	}})
+	var routePorts []string
 	service.clientFactory = func(proxy *url.URL) *http.Client {
-		if proxy == nil || proxy.Port() != "14883" {
+		if proxy == nil || (proxy.Port() != "17981" && proxy.Port() != "17982") {
 			t.Fatalf("unexpected GEE raster outlet: %v", proxy)
 		}
 		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Hostname() != "earthengine.googleapis.com" {
 				t.Errorf("unexpected GEE host: %s", r.URL.Hostname())
 			}
-			status := service.DownloadEgressStatus()[0]
+			routePorts = append(routePorts, proxy.Port())
+			status := service.DownloadEgressStatus()[1]
 			if status.ActiveTransfers != 1 || status.ActiveBySrc["era5"] != 1 || status.ActiveBySrc["gee"] != 0 {
 				t.Errorf("GEE connection absent from ERA5 outlet: %+v", status)
+			}
+			if proxy.Port() == "17981" {
+				return reply(http.StatusBadGateway, "proxy failure"), nil
 			}
 			return reply(http.StatusOK, "\x93NUMPYraster"), nil
 		})}
@@ -131,12 +176,27 @@ func TestGEERasterUsesSelectedEgressAndCountsAsERA5(t *testing.T) {
 	batch := era5daily.Batch{Start: "2024-01-01", Variable: era5daily.Variables[0], Hours: []int{0}, Levels: []int{0}}
 	progress, complete := runtime.StartGEE(1, 2, batch)
 	defer complete()
-	if err := service.fetchERA5Hour(t.Context(), &http.Client{}, "fixture-project", &oauth2.Token{AccessToken: "fixture"},
+	if err := service.fetchERA5Hour(t.Context(), "fixture-project", &oauth2.Token{AccessToken: "fixture"},
 		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), batch, t.TempDir(), progress); err != nil {
 		t.Fatal(err)
 	}
-	status := service.DownloadEgressStatus()[0]
+	if len(routePorts) != 2 || routePorts[0] != "17981" || routePorts[1] != "17982" {
+		t.Fatalf("raster did not retry through a healthy proxy: %v", routePorts)
+	}
+	status := service.DownloadEgressStatus()[1]
 	if status.ActiveTransfers != 0 || status.ActiveBySrc["era5"] != 0 || runtime.GEEActivity()[0].Bytes != int64(len("\x93NUMPYraster")) {
 		t.Fatalf("GEE transfer not metered or released: %+v", status)
+	}
+}
+
+func TestGEERequiresExplicitProxy(t *testing.T) {
+	t.Setenv("SATELLITE_GEE_PROXIES", "")
+	t.Setenv("SATELLITE_GEE_PROXY", "")
+	service := NewService(nil)
+	service.ConfigureDownloadEgress(&egress.Config{Routes: []egress.Route{{ID: "vwan3", Proxy: "socks5://127.0.0.1:14883"}}})
+	for _, raster := range []bool{false, true} {
+		if _, _, _, err := service.geeRoute(t.Context(), raster); err == nil {
+			t.Fatal("GEE used the generic pool without a configured proxy")
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -19,10 +20,12 @@ import (
 	"strings"
 	"time"
 
+	socks "golang.org/x/net/proxy"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/jwt"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
+	"github.com/nuist-fy-lab/satellite-data/internal/egress"
 )
 
 const (
@@ -30,6 +33,9 @@ const (
 	geeKeyMaxBytes    = 64 << 10
 	googleTokenURL    = "https://oauth2.googleapis.com/token"
 	earthEngineURL    = "https://earthengine.googleapis.com"
+	geeRequestLimit   = 36
+	geeTraffic        = "gee"
+	geeControlTraffic = "gee-control"
 	geeReadOnlyScope  = "https://www.googleapis.com/auth/earthengine.readonly"
 )
 
@@ -114,11 +120,8 @@ func (s *Store) ImportGEECredential(ctx context.Context, alias string, input io.
 }
 
 func geeProxyURL(raw string) (*url.URL, error) {
-	if raw == "" {
-		return nil, nil
-	}
 	proxy, err := url.Parse(raw)
-	invalid := errors.New("SATELLITE_GEE_PROXY must be a loopback SOCKS5 URL without credentials")
+	invalid := errors.New("GEE proxy endpoints must be loopback SOCKS5 URLs without credentials")
 	if err != nil || (proxy.Scheme != "socks5" && proxy.Scheme != "socks5h") ||
 		proxy.User != nil || proxy.Path != "" || proxy.RawQuery != "" || proxy.Fragment != "" {
 		return nil, invalid
@@ -130,19 +133,81 @@ func geeProxyURL(raw string) (*url.URL, error) {
 	return proxy, nil
 }
 
-func (s *Service) geeHTTPClient() (*http.Client, error) {
-	proxy, err := geeProxyURL(strings.TrimSpace(os.Getenv("SATELLITE_GEE_PROXY")))
+func (s *Service) configureGEE() {
+	setting := strings.TrimSpace(os.Getenv("SATELLITE_GEE_PROXIES"))
+	if setting == "" {
+		setting = strings.TrimSpace(os.Getenv("SATELLITE_GEE_PROXY"))
+	}
+	if setting == "" {
+		s.geeConfigErr = errors.New("configure a dedicated GEE proxy")
+		return
+	}
+	endpoints := strings.Split(setting, ",")
+	if len(endpoints) > 8 {
+		s.geeConfigErr = errors.New("configure at most eight independent GEE proxy endpoints")
+		return
+	}
+	var routes []egress.Route
+	clients, controls := make(map[string]*http.Client), make(map[string]*http.Client)
+	for _, endpoint := range endpoints {
+		proxy, err := geeProxyURL(strings.TrimSpace(endpoint))
+		if err != nil {
+			s.geeConfigErr = err
+			return
+		}
+		id := "gee-proxy-" + proxy.Port()
+		if _, exists := clients[id]; exists {
+			s.geeConfigErr = errors.New("GEE proxy endpoints must have distinct ports")
+			return
+		}
+		client := &http.Client{Timeout: 2 * time.Minute}
+		if s.clientFactory == nil {
+			transport := newRouteTransport(nil)
+			dialer, err := socks.SOCKS5("tcp", proxy.Host, nil, &net.Dialer{KeepAlive: 30 * time.Second})
+			if err != nil {
+				s.geeConfigErr = errors.New("initialize GEE SOCKS5 dialer")
+				return
+			}
+			socksDial := dialer.(socks.ContextDialer).DialContext
+			transport.Proxy = nil
+			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				defer cancel()
+				return socksDial(dialCtx, network, address)
+			}
+			transport.ResponseHeaderTimeout = 35 * time.Second
+			transport.IdleConnTimeout = 30 * time.Second
+			transport.MaxIdleConnsPerHost = 10
+			client.Transport = transport
+		} else {
+			client.Transport = s.clientFactory(proxy).Transport
+		}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		routes = append(routes, egress.Route{ID: id, Proxy: proxy.String()})
+		controls[id], clients[id] = client, geeRasterClient(client)
+	}
+	s.geeEgress = egress.NewTunnelPool(&egress.Config{Routes: routes})
+	s.geeClients, s.geeControls = clients, controls
+}
+
+func (s *Service) geeRoute(ctx context.Context, raster bool) (*http.Client, string, func(), error) {
+	s.geeOnce.Do(s.configureGEE)
+	if s.geeConfigErr != nil {
+		return nil, "", nil, s.geeConfigErr
+	}
+	source := geeControlTraffic
+	if raster {
+		source = geeTraffic
+	}
+	route, release, err := s.geeEgress.Acquire(ctx, source)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, fmt.Errorf("wait for a GEE proxy: %w", err)
 	}
-	client := &http.Client{}
-	if s.clientFactory == nil {
-		client.Transport = newRouteTransport(proxy)
-	} else {
-		client = s.clientFactory(proxy)
+	clients := s.geeControls
+	if raster {
+		clients = s.geeClients
 	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return client, nil
+	return clients[route.ID], route.ID, release, nil
 }
 
 func (s *Service) geeAccount(ctx context.Context, id int64) (geeServiceAccount, string, error) {
@@ -177,6 +242,8 @@ func (s *Service) geeAccount(ctx context.Context, id int64) (geeServiceAccount, 
 	return account, project, nil
 }
 
+var errGEETokenExchange = errors.New("Google OAuth token exchange failed")
+
 func geeAccessToken(ctx context.Context, account geeServiceAccount, client *http.Client) (*oauth2.Token, error) {
 	config := jwt.Config{
 		Email: account.ClientEmail, PrivateKey: []byte(account.PrivateKey), PrivateKeyID: account.PrivateKeyID,
@@ -191,7 +258,7 @@ func geeAccessToken(ctx context.Context, account geeServiceAccount, client *http
 				return nil, errors.New("Google rejected the service account key")
 			}
 		}
-		return nil, errors.New("Google OAuth token exchange failed")
+		return nil, errGEETokenExchange
 	}
 	if !token.Valid() {
 		return nil, errors.New("Google returned an invalid access token")
@@ -208,11 +275,11 @@ func (s *Service) CheckGEECredential(ctx context.Context, id int64) (string, err
 	if err != nil {
 		return "", err
 	}
-	client, err := s.geeHTTPClient()
+	client, routeID, release, err := s.geeRoute(ctx, false)
 	if err != nil {
 		return "", err
 	}
-	defer client.CloseIdleConnections()
+	defer release()
 	token, err := geeAccessToken(ctx, account, client)
 	if err != nil {
 		return "", err
@@ -228,6 +295,9 @@ func (s *Service) CheckGEECredential(ctx context.Context, id int64) (string, err
 	token.SetAuthHeader(req)
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() == nil {
+			s.geeEgress.MarkNetworkFailure(geeControlTraffic, routeID)
+		}
 		return "", errors.New("GEE connection check failed")
 	}
 	defer resp.Body.Close()

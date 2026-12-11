@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/egress"
@@ -36,6 +38,14 @@ type Service struct {
 	egress        *egress.Pool
 	cdsEgress     *egress.Pool
 	geeRequests   chan struct{}
+	geeEgress     *egress.Pool
+	geeClients    map[string]*http.Client
+	geeControls   map[string]*http.Client
+	geeOnce       sync.Once
+	geeConfigErr  error
+	geeTokenMu    sync.Mutex
+	geeTokenKey   [sha256.Size]byte
+	geeToken      *oauth2.Token
 	proxyEgress   *http.Client
 	proxySnapshot atomic.Pointer[ProxyEgressStatus]
 	mu            sync.Mutex
@@ -48,36 +58,35 @@ type Service struct {
 }
 
 func (s *Service) DownloadEgressStatus() []egress.Status {
+	s.geeOnce.Do(s.configureGEE)
 	status := s.egress.Snapshot()
-	for i := range status {
-		item := &status[i]
-		// GEE selects routes using its own measurements. The public outlet
-		// monitor groups those bytes with the CDS ERA5 download source.
-		if count, ok := item.ActiveBySrc["gee"]; ok {
-			item.ActiveBySrc[copernicus.ERA5] += count
-			delete(item.ActiveBySrc, "gee")
-		}
-		if rate, ok := item.RatesBySource["gee"]; ok {
-			item.RatesBySource[copernicus.ERA5] = combineEgressRates(item.RatesBySource[copernicus.ERA5], rate)
-			delete(item.RatesBySource, "gee")
-		}
+	for _, extra := range s.cdsEgress.Snapshot() {
+		status = mergeERA5Egress(status, extra.ID, copernicus.ERA5, extra)
 	}
-	if s.cdsEgress != nil {
-		cds := s.cdsEgress.Snapshot()[0]
-		for i := range status {
-			item := &status[i]
-			if item.ID == cds.ID {
-				item.ActiveBySrc[copernicus.ERA5] += cds.ActiveBySrc[copernicus.ERA5]
-				item.RatesBySource[copernicus.ERA5] = combineEgressRates(item.RatesBySource[copernicus.ERA5], cds.RatesBySource[copernicus.ERA5])
-				item.ActiveTransfers += cds.ActiveTransfers
-				item.Rate = combineEgressRates(item.Rate, cds.Rate)
-				if cds.Blocked {
-					item.BlockedBySource[copernicus.ERA5] = true
-				}
-			}
-		}
+	for _, extra := range s.geeEgress.Snapshot() {
+		extra.ActiveTransfers = extra.ActiveBySrc[geeTraffic]
+		status = mergeERA5Egress(status, "east-hpc", geeTraffic, extra)
 	}
 	return status
+}
+
+func mergeERA5Egress(status []egress.Status, id, source string, extra egress.Status) []egress.Status {
+	for i := range status {
+		item := &status[i]
+		if item.ID == id {
+			item.ActiveBySrc[copernicus.ERA5] += extra.ActiveBySrc[source]
+			item.RatesBySource[copernicus.ERA5] = combineEgressRates(item.RatesBySource[copernicus.ERA5], extra.RatesBySource[source])
+			item.ActiveTransfers += extra.ActiveTransfers
+			item.Rate = combineEgressRates(item.Rate, extra.Rate)
+			if source == copernicus.ERA5 && extra.Blocked {
+				item.BlockedBySource[copernicus.ERA5] = true
+			}
+			return status
+		}
+	}
+	return append(status, egress.Status{ID: id, ActiveTransfers: extra.ActiveTransfers, Rate: extra.Rate,
+		ActiveBySrc:   map[string]int{copernicus.ERA5: extra.ActiveBySrc[source]},
+		RatesBySource: map[string]egress.Rate{copernicus.ERA5: extra.RatesBySource[source]}})
 }
 
 func combineEgressRates(a, b egress.Rate) egress.Rate {
@@ -131,7 +140,7 @@ type modisPool struct {
 
 func NewService(store *Store, clients ...*http.Client) *Service {
 	s := &Service{Store: store, authorizers: make(map[string]Authorizer), modisPools: make(map[string]*modisPool),
-		geeRequests: make(chan struct{}, 32),
+		geeRequests: make(chan struct{}, geeRequestLimit),
 		dataStores: map[string]*copernicus.Provider{
 			copernicus.ERA5: copernicus.New(copernicus.ERA5, nil),
 			copernicus.CAMS: copernicus.New(copernicus.CAMS, nil),

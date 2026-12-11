@@ -110,6 +110,7 @@ class Sampler:
         path_deltas = collections.Counter()
         source_advanced = collections.Counter()
         source_deltas = collections.Counter()
+        gee_active = collections.Counter()
         interval = now - self.last_at if self.last_at is not None else 0
         valid_interval = 0 < interval <= 10
         for conn in connections:
@@ -130,14 +131,17 @@ class Sampler:
             if valid_interval:
                 delta = max(0, downloaded - self.last_connections.get(conn_id, 0))
                 deltas[proto] += delta
-                if path and delta:
-                    deltas[path] += delta
+                if path:
                     host = (metadata.get('host') or '').lower()
                     source = REANALYSIS_SOURCES.get(host)
-                    if source is None:
+                    if source == 'gee' and host != 'oauth2.googleapis.com' and CRM.search(name):
+                        gee_active[name] += 1
+                    if delta:
+                        deltas[path] += delta
+                    if delta and source is None:
                         advanced[name] += 1
                         path_deltas[name] += delta
-                    elif host != 'oauth2.googleapis.com' and CRM.search(name):
+                    elif delta and host != 'oauth2.googleapis.com' and CRM.search(name):
                         source_advanced[source, name] += 1
                         source_deltas[source, name] += delta
         nodes = []
@@ -167,6 +171,7 @@ class Sampler:
         self.reanalysis_speeds = {source: {} for source in REANALYSIS_GROUPS}
         for (source, name), n in source_advanced.items():
             self.reanalysis_speeds[source][name] = source_deltas[source, name] / interval / n
+        self.gee_capacity = {name: (source_deltas['gee', name] / interval, n) for name, n in gee_active.items()}
         return nodes
 
 
@@ -204,7 +209,8 @@ class SnapshotServer(UnixStreamServer):
 def publish(server, controller, inbound_port, adaptive):
     sampler = Sampler(inbound_port)
     policy = WANPolicy()
-    reanalysis_policies = {source: WANPolicy(initial_probes=True) for source in REANALYSIS_GROUPS}
+    reanalysis_policies = {source: WANPolicy(initial_probes=True, by_capacity=source == 'gee')
+                           for source in REANALYSIS_GROUPS}
     types, next_refresh = {}, 0
     paths, weights, next_decision = {}, {}, 0
     while True:
@@ -221,6 +227,7 @@ def publish(server, controller, inbound_port, adaptive):
                 policy.observe(sampler.speeds, now)
                 for source, source_policy in reanalysis_policies.items():
                     source_policy.observe(sampler.reanalysis_speeds[source], now)
+                reanalysis_policies['gee'].observe_capacity(sampler.gee_capacity, now)
                 if now >= next_decision:
                     next_decision = now + DECISION_INTERVAL
                     groups = read_controller(controller, '/proxies')['proxies']

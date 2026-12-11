@@ -5,6 +5,11 @@ independent CRM allocations. Both use the satellite WAN scheduler with
 measured per-connection throughput, periodic probes and health checks.
 The configured VWAN providers supply CRM Reality and Hysteria2 candidates.
 Google OAuth uses the Earth Engine group without contributing speed samples.
+Configure the independent East-HPC listeners with `SATELLITE_GEE_PROXIES`.
+GEE selects only these listeners and prefers recent measured raster goodput.
+The router weights CRM VWAN candidates using GEE throughput at the observed
+concurrency, including active connections that make no progress. Existing
+connections retain their selected VWAN when the weights change.
 Enable `SATELLITE_CDS_CRM_EGRESS=1` on sites with the adaptive `east-hpc`
 proxy. CDS submission, status and result URL lookup retain the bound account's
 route. The signed result file uses the adaptive proxy.

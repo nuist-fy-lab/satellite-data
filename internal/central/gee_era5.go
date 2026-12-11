@@ -4,12 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,19 +44,9 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	if err != nil {
 		return files, err
 	}
-	client, err := s.geeHTTPClient()
+	token, err := s.fetchGEEToken(ctx, account)
 	if err != nil {
 		return files, err
-	}
-	client.Timeout = 2 * time.Minute
-	defer client.CloseIdleConnections()
-	token, err := geeAccessToken(ctx, account, client)
-	if err != nil {
-		return files, err
-	}
-	rasterClient := geeRasterClient(client)
-	if rasterClient != client {
-		defer rasterClient.CloseIdleConnections()
 	}
 	day, err := time.Parse(time.DateOnly, batch.Start)
 	if err != nil {
@@ -67,7 +57,7 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	var downloadError error
 	for _, hour := range batch.Hours {
 		workers.Go(func() {
-			err := s.fetchERA5Hour(ctx, rasterClient, project, token, day.Add(time.Duration(hour)*time.Hour), batch, staging, progress)
+			err := s.fetchERA5Hour(ctx, project, token, day.Add(time.Duration(hour)*time.Hour), batch, staging, progress)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -81,13 +71,36 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	return files, downloadError
 }
 
-func (s *Service) fetchERA5Hour(ctx context.Context, fallback *http.Client, project string, token *oauth2.Token, at time.Time, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress) error {
+func (s *Service) fetchGEEToken(ctx context.Context, account geeServiceAccount) (*oauth2.Token, error) {
+	key := sha256.Sum256([]byte(account.ClientEmail + "\x00" + account.PrivateKeyID + "\x00" + account.PrivateKey))
+	s.geeTokenMu.Lock()
+	defer s.geeTokenMu.Unlock()
+	if s.geeTokenKey == key && s.geeToken.Valid() && time.Until(s.geeToken.Expiry) > 2*time.Minute {
+		return s.geeToken, nil
+	}
+	client, routeID, release, err := s.geeRoute(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	token, err := geeAccessToken(ctx, account, client)
+	if errors.Is(err, errGEETokenExchange) && ctx.Err() == nil {
+		s.geeEgress.MarkNetworkFailure(geeControlTraffic, routeID)
+	}
+	if err == nil {
+		s.geeTokenKey, s.geeToken = key, token
+	}
+	return token, err
+}
+
+func (s *Service) fetchERA5Hour(ctx context.Context, project string, token *oauth2.Token, at time.Time, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress) error {
 	var err error
 	defer func() { progress.FinishHour(err == nil) }()
 	for attempt := 0; ; attempt++ {
 		var status int
-		status, err = s.requestERA5Hour(ctx, fallback, project, token, at, batch, staging, progress)
-		if status != http.StatusTooManyRequests || attempt == 2 {
+		status, err = s.requestERA5Hour(ctx, project, token, at, batch, staging, progress)
+		transient := status == 0 || status == http.StatusOK || status == http.StatusTooManyRequests || status >= 500
+		if err == nil || !transient || attempt == 2 || ctx.Err() != nil || s.geeConfigErr != nil {
 			return err
 		}
 		timer := time.NewTimer(time.Duration(1<<attempt) * time.Second)
@@ -101,46 +114,32 @@ func (s *Service) fetchERA5Hour(ctx context.Context, fallback *http.Client, proj
 	}
 }
 
-func (s *Service) requestERA5Hour(ctx context.Context, fallback *http.Client, project string, token *oauth2.Token, at time.Time, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress) (int, error) {
+func (s *Service) requestERA5Hour(ctx context.Context, project string, token *oauth2.Token, at time.Time, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress) (int, error) {
 	select {
 	case s.geeRequests <- struct{}{}:
 		defer func() { <-s.geeRequests }()
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
-	client := fallback
-	var routeID string
-	if s.egress != nil {
-		route, release, err := s.egress.Acquire(ctx, "gee")
-		if err != nil {
-			return 0, err
-		}
-		defer release()
-		routeID = route.ID
-		proxy, err := url.Parse(route.Proxy)
-		if err != nil {
-			return 0, errors.New("invalid GEE download egress")
-		}
-		base := *fallback
-		if s.clientFactory == nil {
-			base.Transport = newRouteTransport(proxy)
-		} else {
-			base.Transport = s.clientFactory(proxy).Transport
-		}
-		client = geeRasterClient(&base)
-		defer client.CloseIdleConnections()
+	client, routeID, release, err := s.geeRoute(ctx, true)
+	if err != nil {
+		return 0, err
 	}
+	defer release()
 	progress.StartRequest()
 	defer progress.FinishRequest()
 	file := filepath.Join(staging, fmt.Sprintf("%02d.npy", at.Hour()))
 	status, err := geeERA5Pixels(ctx, client, project, token, at, batch.Variable, batch.Levels, file, progress, func(n int) {
-		s.egress.RecordSourceBytes("gee", routeID, n)
+		s.geeEgress.RecordSourceBytes(geeTraffic, routeID, n)
 	})
-	switch {
-	case status >= 500:
-		s.egress.MarkSourceFailure("gee", routeID, status)
-	case status == 0 && err != nil && ctx.Err() == nil:
-		s.egress.MarkSourceFailure("gee", routeID, http.StatusBadGateway)
+	if ctx.Err() == nil {
+		switch {
+		case status >= 500:
+			s.geeEgress.MarkSourceFailure(geeTraffic, routeID, status)
+		case status == 0 && err != nil:
+			client.CloseIdleConnections()
+			s.geeEgress.MarkNetworkFailure(geeTraffic, routeID)
+		}
 	}
 	return status, err
 }

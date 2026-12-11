@@ -40,7 +40,7 @@ var DefaultPerIPLimits = map[string]int{
 	"goes": 8, "himawari8": 4, "himawari9": 4,
 	"modis": 4, "viirs": 4, "mtg": 2, "iasi": 2,
 	"iasi-ng": 2, "earthcare": 2, "calipso": 3,
-	"cloudsat": 2, "era5": 2, "gpm": 2, "cams": 2, "sentinel": 2, "gee": 8,
+	"cloudsat": 2, "era5": 2, "gpm": 2, "cams": 2, "sentinel": 2, "gee": 10,
 }
 
 func Load(filename string) (*Config, error) {
@@ -136,6 +136,7 @@ func (c *Config) Limit(source string) int {
 type Pool struct {
 	mu              sync.Mutex
 	cfg             *Config
+	byTunnel        bool
 	next            map[string]int
 	active          map[string]map[string]int
 	blocked         map[string]time.Time
@@ -211,6 +212,16 @@ const (
 )
 
 func NewPool(cfg *Config) *Pool {
+	return newPool(cfg, false)
+}
+
+// NewTunnelPool schedules independent relay connections. Its caller still
+// enforces the upstream request limit across all tunnels.
+func NewTunnelPool(cfg *Config) *Pool {
+	return newPool(cfg, true)
+}
+
+func newPool(cfg *Config, byTunnel bool) *Pool {
 	if cfg == nil {
 		return nil
 	}
@@ -218,10 +229,11 @@ func NewPool(cfg *Config) *Pool {
 	uniqueRouteIPs := make(map[string]int)
 	for _, route := range cfg.Routes {
 		transfers[route.ID] = &routeTransfers{}
-		uniqueRouteIPs[route.PublicIP]++
+		uniqueRouteIPs[route.budgetKey(byTunnel)]++
 	}
 	return &Pool{
 		cfg:             cfg,
+		byTunnel:        byTunnel,
 		next:            make(map[string]int),
 		active:          make(map[string]map[string]int),
 		blocked:         make(map[string]time.Time),
@@ -232,6 +244,13 @@ func NewPool(cfg *Config) *Pool {
 		uniqueRouteIPs:  uniqueRouteIPs,
 		now:             time.Now,
 	}
+}
+
+func (r Route) budgetKey(byTunnel bool) string {
+	if byTunnel {
+		return r.ID
+	}
+	return r.PublicIP
 }
 
 func (p *Pool) clock() time.Time {
@@ -298,10 +317,10 @@ func (p *Pool) routeAvailableLocked(source string, route Route, now time.Time) b
 	if now.Before(p.blocked[route.ID]) {
 		return false
 	}
-	if !route.Backup {
+	if !route.Backup && !p.byTunnel {
 		return true
 	}
-	if !slices.Contains(route.Sources, source) {
+	if route.Backup && !slices.Contains(route.Sources, source) {
 		return false
 	}
 	m := p.sourceStats[source][route.ID]
@@ -324,7 +343,7 @@ func (m *sourceRouteMetric) slowAgainst(best float64) bool {
 }
 
 func (p *Pool) extraCapacityLocked(route Route, m *sourceRouteMetric, bestBps float64, now time.Time) bool {
-	if !p.cfg.ExploreFastRouteCapacity || route.Backup || m == nil || p.uniqueRouteIPs[route.PublicIP] != 1 {
+	if !p.cfg.ExploreFastRouteCapacity || route.Backup || m == nil || p.uniqueRouteIPs[route.budgetKey(p.byTunnel)] != 1 {
 		return false
 	}
 	if !m.capacity.trialUntil.IsZero() {
@@ -356,7 +375,7 @@ func (p *Pool) selectRouteLocked(source string, limit int, now time.Time) (route
 			continue
 		}
 		m := p.sourceStats[source][route.ID]
-		activeOnIP := p.active[source][route.PublicIP]
+		activeOnIP := p.active[source][route.budgetKey(p.byTunnel)]
 		if activeOnIP > limit || (activeOnIP == limit && !p.extraCapacityLocked(route, m, bestBps, now)) {
 			continue
 		}
@@ -395,7 +414,7 @@ func (p *Pool) selectPrimaryLocked(source string, eligible []int, now time.Time)
 		if m.hasSample || m.active != 0 {
 			continue
 		}
-		activeOnIP := p.active[source][route.PublicIP]
+		activeOnIP := p.active[source][route.budgetKey(p.byTunnel)]
 		if bestUnmeasuredIdx == -1 || activeOnIP < bestUnmeasuredActive {
 			bestUnmeasuredIdx = idx
 			bestUnmeasuredActive = activeOnIP
@@ -450,7 +469,7 @@ func (p *Pool) selectPrimaryLocked(source string, eligible []int, now time.Time)
 		if m.hasSample {
 			bps = m.emaBps
 		}
-		activeOnIP := p.active[source][route.PublicIP]
+		activeOnIP := p.active[source][route.budgetKey(p.byTunnel)]
 		score := bps / (1.0 + loadPenaltyFactor*float64(activeOnIP))
 		if bestIdx == -1 || score > bestScore || (score == bestScore && activeOnIP < bestActiveOnIP) {
 			bestIdx = idx
@@ -508,8 +527,9 @@ func (p *Pool) Acquire(ctx context.Context, source string) (Route, func(), error
 		if choice, ok := p.selectRouteLocked(source, limit, now); ok {
 			route := p.cfg.Routes[choice.index]
 			m := p.metricLocked(source, route.ID)
-			p.active[source][route.PublicIP]++
-			activeOnIP := p.active[source][route.PublicIP]
+			budget := route.budgetKey(p.byTunnel)
+			p.active[source][budget]++
+			activeOnIP := p.active[source][budget]
 			measured, measuredBps := m.hasSample, m.emaBps
 			p.transfers[route.ID].active++
 			if m.active == 0 {
@@ -528,7 +548,11 @@ func (p *Pool) Acquire(ctx context.Context, source string) (Route, func(), error
 			attrs := []slog.Attr{
 				slog.Time("event_at", now.UTC()), slog.String("source", source), slog.String("route", route.ID),
 				slog.Bool("backup", route.Backup), slog.String("reason", choice.reason),
-				slog.Int("ip_active_transfers", activeOnIP), slog.Int("ip_concurrency_limit", limit),
+			}
+			if p.byTunnel {
+				attrs = append(attrs, slog.Int("tunnel_active_transfers", activeOnIP), slog.Int("tunnel_concurrency_limit", limit))
+			} else {
+				attrs = append(attrs, slog.Int("ip_active_transfers", activeOnIP), slog.Int("ip_concurrency_limit", limit))
 			}
 			if activeOnIP > limit {
 				attrs = append(attrs, slog.Bool("extra_capacity", true))
@@ -554,7 +578,7 @@ func (p *Pool) Acquire(ctx context.Context, source string) (Route, func(), error
 					if p.cfg.ExploreFastRouteCapacity {
 						m.capacity.observe(releasedAt, m.active, limit, m.bytes)
 					}
-					p.active[source][route.PublicIP]--
+					p.active[source][budget]--
 					p.transfers[route.ID].active--
 					p.mu.Unlock()
 				})
@@ -578,6 +602,9 @@ func (p *Pool) MarkSourceFailure(source, routeID string, status int) {
 	p.mu.Lock()
 	now := p.clock()
 	until := now.Add(sourceRouteProbeInterval)
+	if p.byTunnel {
+		until = now.Add(15 * time.Second)
+	}
 	m := p.metricLocked(source, routeID)
 	m.blockedUntil = until
 	m.hasSample = false
@@ -597,6 +624,15 @@ func (p *Pool) MarkNetworkFailure(source, routeID string) {
 	p.mu.Lock()
 	now := p.clock()
 	cooldown := 30 * time.Second
+	if p.byTunnel {
+		cooldown = 15 * time.Second
+		for _, routes := range p.sourceStats {
+			if m := routes[routeID]; m != nil {
+				m.hasSample = false
+				m.lastTrial = now
+			}
+		}
+	}
 	for _, route := range p.cfg.Routes {
 		if route.ID != routeID || !route.Backup {
 			continue

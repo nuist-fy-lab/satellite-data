@@ -58,17 +58,14 @@ func (s *Service) GoogleServiceSamples() []GoogleServiceSample {
 // RunGoogleServiceMonitor measures service reachability on the GEE route.
 // The requests deliberately omit credentials and validate Google's response.
 func (s *Service) RunGoogleServiceMonitor(ctx context.Context) {
-	client, err := s.geeHTTPClient()
-	if err != nil {
-		slog.Warn("configure Google service monitor", "error", err)
-	} else {
-		client.Timeout = 8 * time.Second
-		defer client.CloseIdleConnections()
+	s.geeOnce.Do(s.configureGEE)
+	if s.geeConfigErr != nil {
+		slog.Warn("configure Google service monitor", "error", s.geeConfigErr)
 	}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		s.collectGoogleServices(ctx, client)
+		s.collectGoogleServices(ctx, nil)
 		select {
 		case <-ctx.Done():
 			return
@@ -81,7 +78,19 @@ func (s *Service) collectGoogleServices(ctx context.Context, client *http.Client
 	samples := make([]GoogleServiceSample, len(googleServiceProbes))
 	var probes sync.WaitGroup
 	for i, probe := range googleServiceProbes {
-		probes.Go(func() { samples[i] = probe.sample(ctx, client) })
+		probes.Go(func() {
+			if client != nil {
+				samples[i] = probe.sample(ctx, client)
+				return
+			}
+			probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			selected, _, release, err := s.geeRoute(probeCtx, false)
+			if err == nil {
+				defer release()
+			}
+			samples[i] = probe.sample(probeCtx, selected)
+		})
 	}
 	probes.Wait()
 	s.mu.Lock()

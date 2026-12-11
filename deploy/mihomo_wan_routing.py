@@ -47,12 +47,14 @@ def wan_nodes(providers):
 
 
 class WANPolicy:
-    def __init__(self, initial_probes=False):
+    def __init__(self, initial_probes=False, by_capacity=False):
         self.observed = {}
         self.last_probe = {}
         self.probe = None
         self.probe_until = 0
         self.initial_probes = initial_probes
+        self.by_capacity = by_capacity
+        self.capacity = {}
 
     def observe(self, speeds, now):
         self.observed = {node: sample for node, sample in self.observed.items()
@@ -63,19 +65,33 @@ class WANPolicy:
                 weight = 1 - math.exp(-(now - at) / 20)
                 self.observed[node] = (now, previous + weight * (speed - previous))
 
+    def observe_capacity(self, samples, now):
+        # Use all active GEE connections, including ones that received no bytes.
+        # Avoid basing a path's allocation on one response's arrival time.
+        self.capacity = {name: value for name, value in self.capacity.items()
+                         if now - value[0] < FRESH_INTERVAL}
+        for name, (speed, active) in samples.items():
+            at, old_speed, old_active = self.capacity.get(name, (now - 20, speed, active))
+            weight = 1 - math.exp(-(now - at) / 20)
+            self.capacity[name] = (now, old_speed + weight * (speed - old_speed),
+                                   old_active + weight * (active - old_active))
+
     def choose(self, nodes, fallback, now):
         healthy = {name: info for name, info in nodes.items() if info[2] is not None}
         self.last_probe = {key: at for key, at in self.last_probe.items() if key in nodes}
         if not healthy:
             return [fallback] * len(SLOTS)
-        fresh = any(name in self.observed and now - self.observed[name][0] < FRESH_INTERVAL for name in healthy)
+        observed = self.capacity if self.by_capacity else self.observed
+        fresh = any(name in observed and now - observed[name][0] < FRESH_INTERVAL for name in healthy)
         if self.initial_probes and not fresh:
             probes = sorted(healthy, key=lambda name: (self.last_probe.get(name, 0), healthy[name][2], name))[:len(SLOTS)]
             for name in probes:
                 self.last_probe[name] = now
             return [probes[i % len(probes)] for i in range(len(SLOTS))]
-        tested = {name: self.observed[name][1] for name in healthy
-                  if name in self.observed and now - self.observed[name][0] < FRESH_INTERVAL}
+        tested = {name: observed[name][1] for name in healthy
+                  if name in observed and now - observed[name][0] < FRESH_INTERVAL}
+        if self.by_capacity:
+            tested = {name: value / max(observed[name][2], 1) for name, value in tested.items() if value > 0}
         if tested:
             fastest = max(tested.values())
             scores = {name: value for name, value in tested.items() if value >= fastest * 0.60}
@@ -91,9 +107,16 @@ class WANPolicy:
             self.probe_until = now + PROBE_INTERVAL
         selected = [self.probe] if self.probe else []
         paths, wans = Counter(), Counter()
+
+        def score(name):
+            if self.by_capacity and name in tested:
+                # Back off once assignments exceed the path's observed load.
+                over = max(0, paths[name] + 1 - observed[name][2])
+                return (tested[name] / (1 + 0.5 * over + 0.35 * wans[healthy[name][0]]), -healthy[name][2], name)
+            return (scores[name] / (1 + 0.5 * paths[name] + 0.25 * wans[healthy[name][0]]), -healthy[name][2], name)
+
         for _ in range(len(SLOTS) - len(selected)):
-            best = max(scores, key=lambda name: (scores[name] /
-                       (1 + 0.5 * paths[name] + 0.25 * wans[healthy[name][0]]), -healthy[name][2], name))
+            best = max(scores, key=score)
             selected.append(best)
             paths[best] += 1
             wans[healthy[best][0]] += 1

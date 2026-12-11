@@ -79,10 +79,15 @@ computations. The JSON key is stored in the central Vault.
 
 Operators can use `satellited --import-gee-credential <alias>` with the
 key file on standard input to provision and check a credential through
-the same vault. If GEE requires a dedicated existing SOCKS5 exit, configure
-`SATELLITE_GEE_PROXY` with its loopback URL in the control-plane environment
-for OAuth and service checks. ERA5 raster downloads use the download egress
-pool when configured and contribute to the ERA5 outlet counters.
+the same vault. Set `SATELLITE_GEE_PROXIES` to the comma-separated loopback
+SOCKS5 URLs for the independent VWAN-to-proxy relay connections in the
+control-plane environment. For one listener, `SATELLITE_GEE_PROXY` is also
+supported. OAuth, credential checks, health probes and raster downloads
+require one of those proxies. Raster downloads reuse HTTP/1.1 connections
+by relay, retry temporary failures and report bytes in the ERA5 outlet
+counters. The scheduler allows up to 36 concurrent raster requests per
+service and 10 per relay. Keep the combined requests from applications using
+the same project within its Earth Engine quota.
 
 **运行监控 → Google 服务连通性** reports the latest status, response time
 and check time for Google OAuth and the Earth Engine API. The checks run once

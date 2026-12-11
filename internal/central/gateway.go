@@ -434,6 +434,8 @@ func RunGateway(ctx context.Context, filename string, service *Service) error {
 	defer cancelMonitor()
 	go service.egress.MonitorTraffic(monitorCtx)
 	go service.cdsEgress.MonitorTraffic(monitorCtx)
+	service.geeOnce.Do(service.configureGEE)
+	go service.geeEgress.MonitorTraffic(monitorCtx)
 	server := &http.Server{Handler: service.Gateway(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
 	go func() {
 		<-ctx.Done()

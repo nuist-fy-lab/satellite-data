@@ -42,6 +42,15 @@ class WANPolicyTest(unittest.TestCase):
         policy.observe({'0': 2000, '1': 70}, 199)
         self.assertEqual(policy.choose(nodes, 'original', 200).count('0'), 5)
 
+    def test_gee_uses_load_and_limits_stalled_paths_to_one_probe(self):
+        policy = routing.WANPolicy(initial_probes=True, by_capacity=True)
+        nodes = {'a': ('vwan1', 'vless', 10), 'b': ('vwan7', 'hysteria2', 100),
+                 'c': ('vwan8', 'hysteria2', 200)}
+        policy.observe_capacity({'a': (0, 4), 'b': (240, 2), 'c': (420, 4)}, 100)
+        selected = policy.choose(nodes, 'original', 101)
+        self.assertEqual(selected.count('a'), 1)
+        self.assertGreater(selected.count('c'), selected.count('b'))
+
     def test_build_follows_existing_rule_and_does_not_rewrite_fallback(self):
         base = '''mixed-port: 17890
 proxy-providers:

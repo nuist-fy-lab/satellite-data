@@ -65,6 +65,9 @@ class SamplerTest(unittest.TestCase):
         sampler.sample(connections, types, 3, paths)
         self.assertEqual(sampler.speeds, {node: 5000})
         self.assertEqual(sampler.reanalysis_speeds, {'gee': {node: 1000}, 'cds': {node: 3000}})
+        self.assertEqual(sampler.gee_capacity, {node: (1000, 1)})
+        sampler.sample(connections, types, 5, paths)
+        self.assertEqual(sampler.gee_capacity, {node: (0, 1)})
 
     @staticmethod
     def connection(conn_id, node, downloaded, port='17890'):
