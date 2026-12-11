@@ -119,17 +119,18 @@ with an active stack and uses `srun` to reach its compute node.
 ```sh
 ./deploy.sh --dry-run ci-latest <full-commit-sha>
 ./deploy.sh ci-latest <full-commit-sha>
+./deploy.sh --proxy-metrics-only
 ```
 
 脚本校验发布目标、资产 SHA-256、构建清单和 `SHA256SUMS`，然后在当前应用池
 原子切换 `release` 链接。仅重启二进制有变化的服务，顺序为控制面、下载器、
 校验进程。运行版本和健康检查通过后，同步站点模板的 `release` 链接，供后续分配
-使用。激活失败时恢复上一版本。再次部署相同版本会校验运行状态并跳过重启。
-`--dry-run` 只在本地下载和校验制品。
+使用。发布前后检查代理汇总的数据新鲜度。激活失败时恢复上一版本。再次部署
+相同版本会校验运行状态并跳过重启。`--dry-run` 只在本地下载和校验制品。
+`--proxy-metrics-only` 单独修复并验收应用池的汇总转发。
 
 也可以指定 `ci-pr-<number>-<sha12>`。部分发布沿用当前版本中未提供的服务
-二进制，安装前须核对其与发布基线的兼容性。使用此脚本执行二进制更新，
-数据库迁移和站点配置变更按各自运维流程执行。
+二进制，安装前须核对其与发布基线的兼容性。数据库迁移按各自运维流程执行。
 
 ## Operations / 操作
 

@@ -16,9 +16,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 
 SERVICES = ("satellited", "satellite-data-downloader", "satellite-checksum-sidecar")
+METRICS_PROCESS = "satellite-gost-metrics-production"
+METRICS_SOCKET = "east-hpc-metrics.sock"
 
 
 def digest(path):
@@ -83,6 +87,120 @@ def check_running(ctl, runtime, expected):
         check_health(runtime, name)
 
 
+def read_json(url, socket_path, payload=None):
+    args = ["curl", "--noproxy", "*", "-fsS", "--max-time", "3"]
+    if socket_path is not None:
+        args.extend(["--unix-socket", str(socket_path)])
+    if payload is not None:
+        args.extend(["-H", "Content-Type: application/json", "--data-binary", "@-"])
+    return json.loads(subprocess.check_output(
+        [*args, url], input=payload, stderr=subprocess.PIPE, timeout=4,
+    ))
+
+
+def proxy_snapshot(url, socket_path):
+    snapshot = read_json(url, socket_path)
+    sampled = datetime.fromisoformat(snapshot["sampled_at"])
+    if sampled.tzinfo is None:
+        raise ValueError("Missing proxy snapshot timezone")
+    age = (datetime.now(timezone.utc) - sampled).total_seconds()
+    nodes = snapshot["nodes"]
+    protocols = {node["protocol"] for node in nodes}
+    if (not -5 <= age <= 15 or not protocols or len(protocols) != len(nodes)
+            or not protocols <= {"vless", "hysteria2", "other"}
+            or any(node["active_connections"] < 0
+                   or any(node.get(key) is not None and node[key] < 0
+                          for key in ("download_mbps", "smoothed_mbps"))
+                   for node in nodes)):
+        raise ValueError("Invalid or stale proxy snapshot")
+    return snapshot
+
+
+def check_proxy_metrics(runtime):
+    for attempt in range(4):
+        try:
+            snapshot = proxy_snapshot("http://metrics/snapshot", runtime / METRICS_SOCKET)
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            if attempt == 3:
+                raise RuntimeError("Proxy summary unavailable through the Satellite Unix socket") from error
+            time.sleep(1)
+        else:
+            print("Verified proxy summary at", snapshot["sampled_at"], "with",
+                  len(snapshot["nodes"]), "protocols and", len(snapshot.get("paths", [])), "WAN paths", flush=True)
+            return
+
+
+def metrics_command(command, runtime):
+    prefix, separator, target = command.partition(" -F ")
+    if not separator or not prefix.endswith(f" -L unix://{runtime / METRICS_SOCKET}"):
+        raise ValueError("Unexpected proxy summary forwarder command")
+    if not re.fullmatch(r"tcp://[a-zA-Z0-9.-]+:(25195|25196)", target):
+        raise ValueError("Unexpected proxy summary relay endpoint")
+    relay = urlsplit(target).hostname
+    return f"{prefix} -F tcp://{relay}:25196", f"http://{relay}:25196/snapshot"
+
+
+def metrics_file_update(text, runtime):
+    pattern = rf"(?m)(^  {METRICS_PROCESS}:\n    command: )(\"[^\n]+\")$"
+    matches = list(re.finditer(pattern, text))
+    if len(matches) != 1:
+        raise ValueError("Expected one proxy summary command in the Process Compose configuration")
+    match = matches[0]
+    updated, _ = metrics_command(json.loads(match[2]), runtime)
+    return text[:match.start(2)] + json.dumps(updated) + text[match.end(2):]
+
+
+def replace_contents(path, content):
+    with tempfile.TemporaryDirectory(prefix=".proxy-metrics-", dir=path.parent) as scratch:
+        staged = Path(scratch) / path.name
+        staged.write_text(content)
+        staged.chmod(0o600)
+        os.replace(staged, path)
+
+
+def ensure_proxy_metrics(ctl, runtime, site, template):
+    compose = site.parent / "process-compose.yaml"
+    prepared = site.parent / "prepared"
+    compose_text = compose.read_text()
+    next_compose = metrics_file_update(compose_text, runtime)
+    template_config = template / "apps.yaml"
+    template_text = template_config.read_text()
+    next_template = metrics_file_update(template_text, runtime)
+    marker = prepared.read_text()
+    fields = marker.strip().split("\t")
+    if (fields[:2] != [os.environ["SLURM_JOB_ID"], socket.gethostname().split(".", 1)[0]]
+            or len(fields) != 3 or fields[2] != digest(compose)):
+        raise ValueError("The prepared allocation marker does not match the current Compose configuration")
+    config = read_json(f"http://localhost/process/info/{METRICS_PROCESS}", ctl[-1])
+    if config["name"] != METRICS_PROCESS:
+        raise ValueError("Unexpected Process Compose process")
+    command, relay_probe = metrics_command(config["command"], runtime)
+    replace_process = command != config["command"]
+    if replace_process:
+        try:
+            proxy_snapshot(relay_probe, None)
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError("Dedicated proxy summary relay on TCP 25196 is unavailable") from error
+    updated = []
+    try:
+        if replace_process:
+            read_json("http://localhost/process", ctl[-1], json.dumps({**config, "command": command}).encode())
+        check_proxy_metrics(runtime)
+        fields[2] = hashlib.sha256(next_compose.encode()).hexdigest()
+        for path, old, new in ((compose, compose_text, next_compose),
+                               (prepared, marker, "\t".join(fields) + "\n"),
+                               (template_config, template_text, next_template)):
+            if old != new:
+                replace_contents(path, new)
+                updated.append((path, old))
+    except BaseException:
+        for path, old in reversed(updated):
+            replace_contents(path, old)
+        if replace_process:
+            read_json("http://localhost/process", ctl[-1], json.dumps(config).encode())
+        raise
+
+
 def restart(ctl, runtime, directory, name):
     # Process Compose waits through graceful shutdown before starting the
     # replacement. The checksum sidecar may use all 30 seconds.
@@ -129,7 +247,7 @@ def install(bundle, selected, previous, releases, revision, expected):
 
 
 def activate(bundle, revision, site, template, releases, runtime, ctl):
-    selected = bundle_digests(bundle, revision)
+    selected = bundle_digests(bundle, revision) if bundle is not None else None
     link = site / "release"
     template_link = template / "release"
     with (site / ".release-deploy.lock").open("a") as lock:
@@ -137,6 +255,9 @@ def activate(bundle, revision, site, template, releases, runtime, ctl):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Another deployment holds the release lock")
+        ensure_proxy_metrics(ctl, runtime, site, template)
+        if bundle is None:
+            return
         previous_link = os.readlink(link)
         previous_template = os.readlink(template_link)
         previous = link.resolve(strict=True)
@@ -164,6 +285,7 @@ def activate(bundle, revision, site, template, releases, runtime, ctl):
                 attempted.append(name)
                 restart(ctl, runtime, directory, name)
             check_running(ctl, runtime, expected)
+            check_proxy_metrics(runtime)
             point_release(template_link, directory)
         except BaseException as error:
             if os.readlink(link) == str(directory):
@@ -229,18 +351,25 @@ def satellite_runtime(ctl, job):
     runtime = Path(os.fsdecode(env.get(b"XDG_RUNTIME_DIR", b"")))
     if not runtime.is_absolute() or runtime.is_symlink() or not runtime.is_dir() or runtime.stat().st_uid != os.getuid():
         raise RuntimeError("satellited has no owner-controlled runtime directory")
+    metrics = env.get(b"SATELLITE_PROXY_EGRESS_METRICS_SOCKET")
+    if metrics != os.fsencode(runtime / METRICS_SOCKET):
+        raise RuntimeError("satellited is not configured to read the proxy summary socket")
     return runtime
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("bundle", type=Path)
-    parser.add_argument("revision")
+    parser.add_argument("--proxy-metrics-only", action="store_true")
+    parser.add_argument("bundle", type=Path, nargs="?")
+    parser.add_argument("revision", nargs="?")
     args = parser.parse_args()
     job = os.environ.get("SLURM_JOB_ID", "")
     if not re.fullmatch(r"[0-9]+", job):
         parser.error("Run the installer inside the active infra-pool allocation")
-    if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
+    if args.proxy_metrics_only:
+        if args.bundle is not None:
+            parser.error("--proxy-metrics-only does not take a bundle or revision")
+    elif args.bundle is None or not re.fullmatch(r"[0-9a-f]{40}", args.revision or ""):
         parser.error("Expected a full commit SHA")
     signal.signal(signal.SIGHUP, interrupted)
     signal.signal(signal.SIGTERM, interrupted)

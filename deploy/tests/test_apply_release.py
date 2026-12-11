@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -30,6 +31,10 @@ class InstallTests(unittest.TestCase):
         self.template_link = self.template / "release"
         self.template_link.symlink_to(self.previous)
         self.ctl = ["process-compose", "--unix-socket", str(self.runtime / "control.sock")]
+        for helper in ("ensure_proxy_metrics", "check_proxy_metrics"):
+            patcher = patch.object(installer, helper)
+            setattr(self, helper, patcher.start())
+            self.addCleanup(patcher.stop)
         for name in installer.SERVICES:
             (self.previous / name).write_text("previous " + name)
 
@@ -74,6 +79,12 @@ class InstallTests(unittest.TestCase):
         self.assertNotEqual(current, self.previous)
         self.assertEqual(self.template_link.resolve(), current)
         self.assertEqual(json.loads((current / "ci-build-manifest.json").read_text())["target_sha"], self.revision)
+
+    def test_metrics_only_checks_forwarder_without_touching_release_links(self):
+        installer.activate(None, None, self.site, self.template, self.releases, self.runtime, self.ctl)
+        self.ensure_proxy_metrics.assert_called_once_with(self.ctl, self.runtime, self.site, self.template)
+        self.assertEqual(self.link.resolve(), self.previous)
+        self.assertEqual(self.template_link.resolve(), self.previous)
 
     def test_failed_downloader_restart_restores_link_and_restarts_affected_services(self):
         control, downloader, sidecar = installer.SERVICES
@@ -139,6 +150,41 @@ class InstallTests(unittest.TestCase):
         activate.assert_called_once_with(self.bundle, self.revision, site,
                                          test_home / ".config" / site.name,
                                          test_home / ".local/opt/satellite-data/releases", self.runtime, self.ctl)
+
+
+class ProxyMetricsTests(unittest.TestCase):
+    def test_updates_only_the_metrics_command_and_prepared_digest(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            runtime = root / "runtime"
+            site = root / "stack/site"
+            template = root / "template"
+            site.mkdir(parents=True)
+            template.mkdir()
+            command = f"exec /opt/gost -L unix://{runtime / installer.METRICS_SOCKET} -F tcp://relay:25195"
+            config = {"name": installer.METRICS_PROCESS, "command": command}
+            text = (f'processes:\n  {config["name"]}:\n    command: "{command}"\n'
+                    '  unrelated:\n    command: "echo tcp://relay:25195"\n')
+            compose = site.parent / "process-compose.yaml"
+            marker = site.parent / "prepared"
+            apps = template / "apps.yaml"
+            for path in (compose, apps):
+                path.write_text(text)
+            node = installer.socket.gethostname().split(".", 1)[0]
+            with patch.dict(os.environ, {"SLURM_JOB_ID": "429"}), \
+                    patch.object(installer, "read_json", return_value=config) as request, \
+                    patch.object(installer, "proxy_snapshot") as snapshot, \
+                    patch.object(installer, "check_proxy_metrics") as check:
+                marker.write_text(f"429\t{node}\t{installer.digest(compose)}\n")
+                installer.ensure_proxy_metrics(["pc", "--unix-socket", "socket"], runtime, site, template)
+            snapshot.assert_called_once_with("http://relay:25196/snapshot", None)
+            check.assert_called_once_with(runtime)
+            posted = request.call_args.args
+            self.assertEqual(posted[:2], ("http://localhost/process", "socket"))
+            self.assertEqual(json.loads(posted[2])["command"], command.replace("25195", "25196"))
+            self.assertEqual(compose.read_text(), apps.read_text())
+            self.assertIn("echo tcp://relay:25195", compose.read_text())
+            self.assertEqual(marker.read_text(), f"429\t{node}\t{installer.digest(compose)}\n")
 
 
 if __name__ == "__main__":

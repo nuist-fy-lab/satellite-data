@@ -9,8 +9,8 @@ Enable `SATELLITE_CDS_CRM_EGRESS=1` on sites with the adaptive `east-hpc`
 proxy. CDS submission, status and result URL lookup retain the bound account's
 route. The signed result file uses the adaptive proxy.
 
-The current production data plane runs on `c2ln7` and has a direct route from
-the node alongside the iStoreOS routes. The nine WAN-specific
+The production data plane runs in `infra-pool` and has a direct route from
+its compute node alongside the iStoreOS routes. The nine WAN-specific
 SOCKS5 routes are exposed locally at `127.0.0.1:14881–14889`; the East-HPC
 HTTP proxy group is exposed at `127.0.0.1:17980–17984`, with the existing
 parallel relay entry at `17985`. These are application-facing ports and must
@@ -22,21 +22,34 @@ to the private GOST Relay on `c2ln4`. The login node is not pinned: when the
 scheduler assigns another node, the RTCP client registers the same logical
 WAN route through the relay. There is no second SSH `ProxyCommand` / `ssh -W`
 hop in the migrated Satellite paths. iStoreOS manages the SSH sessions with
-procd; c2ln4 runs the persistent relay as a user service; c2ln7 manages its
-local GOST forwarders with the existing Process Compose project.
+procd. c2ln4 runs the persistent relay as a user service, and `infra-pool`
+manages its local GOST forwarders with Process Compose.
 
 The current relay allocation is:
 
-| Purpose | iStoreOS reverse SSH port | c2ln4 RTCP listener | c2ln7 local port |
+| Purpose | Reverse SSH port on the login node | c2ln4 RTCP listener | Application pool endpoint |
 | --- | ---: | ---: | ---: |
 | WAN 1–9 | `42381–42389` | `25181–25189` | `14881–14889` |
 | East-HPC base + four parallel paths | `42390–42394` | `25190–25194` | `17980–17984` |
-| Metrics socket | `42395` | `25195` | `east-hpc-metrics.sock` (Unix Socket) |
+| Metrics socket | `42396` | `25196` | `east-hpc-metrics.sock` (Unix Socket) |
+
+The legacy metrics ports `42395` and `25195` remain reserved while the
+original download SSH session is in service.
 
 `17985` remains the existing East-HPC relay/fallback entry and is not one of
 the five RTCP-backed HTTP proxy listeners. The metrics collector remains on
-iStoreOS; its aggregate-only Unix Socket is forwarded through the same RTCP
-relay and exposed locally on c2ln7. It serves `GET /snapshot` only.
+iStoreOS and serves aggregate-only `GET /snapshot`. Since 2026-12-11,
+`satellite-gost-ssh-metrics` carries these requests on its own SSH connection
+through the c2ln4 RTCP relay. This keeps snapshots out of the download
+connection's send queue. The application pool exposes the result through its
+private Unix socket.
+
+`./deploy.sh --proxy-metrics-only` checks the active pool's summary without
+deploying service binaries. If the forwarder still points to the legacy port,
+the installer verifies the dedicated relay, updates only the metrics process,
+and saves the change for the active stack and future allocations. Regular
+releases verify the summary before and after activating changed binaries.
+The router's dedicated SSH session is supervised separately by procd.
 
 Both services read `SATELLITE_DOWNLOAD_EGRESS_FILE`, with separate files in
 production. The control plane uses
@@ -66,7 +79,7 @@ relay-backed routes fail. The centre exposes the active route counts and cooldow
 `GET /v1/egress/status` on its private Unix socket.
 
 When a WAN MAC or private source IP changes, update the iStoreOS WAN binding.
-Verify the outbound IP from each c2ln7 local route and confirm that the
+Verify the outbound IP from each application pool route and confirm that the
 corresponding procd and RTCP sessions are healthy. If the public NAT address
 changes, update both egress files, restart the two services and verify their
 concurrency limits.
@@ -105,8 +118,8 @@ connection counters. Configure its controller with `external-controller-unix`
 in a root-only directory on the router. Run `deploy/mihomo-egress-metrics.py`
 with `--controller` pointing to that socket, `--listen` pointing to a different
 socket in a private directory, and `--inbound-port` set to the proxy's mixed
-port. The current production path forwards the collector socket through the
-same single-SSH + GOST RTCP relay to a private local Unix Socket, then sets
+port. The dedicated SSH and GOST RTCP path forwards the collector to a private
+local Unix socket. Set
 `SATELLITE_PROXY_EGRESS_METRICS_SOCKET` on `satellited` to that local socket path.
 The collector serves only `GET /snapshot` with aggregate counts and rates.
 Protocol metrics cover the dedicated proxy's inbound connections across all
