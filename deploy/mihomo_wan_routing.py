@@ -17,6 +17,7 @@ PROBE_INTERVAL = 60
 FRESH_INTERVAL = 120
 KINDS = frozenset(('vless', 'hysteria2'))
 CRM = re.compile(r'CRM-(HY2|Reality)$')
+GEE_FALLBACK = 'REJECT'
 REANALYSIS_HOSTS = {
     'gee': ('earthengine.googleapis.com', 'oauth2.googleapis.com'),
     'cds': ('object-store.os-api.cci1.ecmwf.int', 'object-store.os-api.cci2.ecmwf.int'),
@@ -146,6 +147,20 @@ def slot_changes(current, planned, healthy, fallback):
     return changes
 
 
+def restrict_gee_fallback(config):
+    """Keep GEE inside the VWAN-bound CRM provider variants."""
+    pattern = r'(?m)^[ \t]*- name: sat-gee-crm-slot-[1-6][ \t]*\n(?:[^\n]*\n)*?(?=^[ \t]*- name:|^rules:)'
+
+    def replace(match):
+        return (match[0].replace('proxies: [' + OUTBOUND + ']', 'proxies: [' + GEE_FALLBACK + ']')
+                        .replace('default-selected: ' + OUTBOUND, 'default-selected: ' + GEE_FALLBACK))
+
+    result, count = re.subn(pattern, replace, config)
+    if count != len(SLOTS):
+        raise ValueError('expected six GEE CRM selector groups')
+    return result
+
+
 def add_reanalysis_groups(config, providers):
     """Use independent WAN allocations for GEE and the CDS result object store."""
     if config.count('\nproxy-groups:\n') != 1 or config.count('\nrules:\n') != 1:
@@ -158,9 +173,10 @@ def add_reanalysis_groups(config, providers):
             raise ValueError('reanalysis WANs are already configured')
         groups.extend(['  - name: ' + group, '    type: load-balance', '    strategy: round-robin',
                        '    proxies: ' + json.dumps(slots)])
+        fallback = GEE_FALLBACK if source == 'gee' else OUTBOUND
         for slot in slots:
-            groups.extend(['  - name: ' + slot, '    type: select', '    proxies: [' + OUTBOUND + ']',
-                           '    default-selected: ' + OUTBOUND, '    use: ' + json.dumps(providers),
+            groups.extend(['  - name: ' + slot, '    type: select', '    proxies: [' + fallback + ']',
+                           '    default-selected: ' + fallback, '    use: ' + json.dumps(providers),
                            '    filter: ' + json.dumps(CRM.pattern)])
         rules.extend(rule_indent + '- DOMAIN,' + host + ',' + group for host in REANALYSIS_HOSTS[source])
     groups = [group_indent + line[2:] for line in groups]

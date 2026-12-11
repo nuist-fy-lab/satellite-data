@@ -74,4 +74,9 @@ rules:
         self.assertEqual(cfg.count('default-selected: east-hpc'), 6)
         self.assertIn('DOMAIN,earthengine.googleapis.com,sat-gee-crm-adaptive', cfg)
         self.assertIn('DOMAIN,object-store.os-api.cci1.ecmwf.int,sat-cds-crm-adaptive', cfg)
+        self.assertEqual(cfg.count('default-selected: REJECT'), 6)
+        self.assertEqual(cfg.count('default-selected: sat-wan-outbound'), 6)
+        old = cfg.replace('proxies: [REJECT]', 'proxies: [sat-wan-outbound]').replace(
+            'default-selected: REJECT', 'default-selected: sat-wan-outbound')
+        self.assertEqual(routing.restrict_gee_fallback(old), cfg)
         self.assertEqual(cfg.count('filter: "CRM-(HY2|Reality)$"'), 12)
