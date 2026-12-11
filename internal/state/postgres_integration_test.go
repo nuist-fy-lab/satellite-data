@@ -47,6 +47,12 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	}
 	const jaxaCollection = "earthcare:GPortal:AUX__3D"
 	at := time.Date(2026, 1, 1, 0, 3, 0, 0, time.UTC)
+	if err := s.UpsertProducts(ctx, "earthcare", []model.Product{
+		{ProductKey: earthCARECollection, SourceID: "earthcare"},
+		{ProductKey: jaxaCollection, SourceID: "earthcare"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for collection, item := range map[string]string{
 		earthCARECollection: "earthcare:ECA_EXBD_AC__TC__2B_sample",
 		jaxaCollection:      "earthcare:gportal:ECA_J_AUX__3D_AXS_sample_vCa",
