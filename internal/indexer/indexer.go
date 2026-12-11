@@ -617,10 +617,6 @@ func (i *Indexer) earthCAREArchiveDay(file state.LocalFile) (state.ArchiveProduc
 	if root == "" || file.State == "error" {
 		return state.ArchiveProductDay{}, false
 	}
-	match := earthCAREDate.FindStringSubmatch(file.Filename)
-	if match == nil {
-		return state.ArchiveProductDay{}, false
-	}
 	rel, err := filepath.Rel(root, file.Path)
 	if err != nil || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return state.ArchiveProductDay{}, false
@@ -628,11 +624,20 @@ func (i *Indexer) earthCAREArchiveDay(file state.LocalFile) (state.ArchiveProduc
 	if filepath.Base(rel) != file.Filename {
 		return state.ArchiveProductDay{}, false
 	}
+	directory := filepath.ToSlash(filepath.Dir(rel))
+	identity := file.Filename
+	if item := earthcarearchive.MAAPItemID(directory); item != "" {
+		identity = item
+	}
+	match := earthCAREDate.FindStringSubmatch(identity)
+	if match == nil {
+		return state.ArchiveProductDay{}, false
+	}
 	day, err := time.Parse("20060102", match[1])
 	if err != nil || day.Format("20060102") != match[1] {
 		return state.ArchiveProductDay{}, false
 	}
-	product, ok := earthcarearchive.Product(filepath.ToSlash(filepath.Dir(rel)), file.Filename, day)
+	product, ok := earthcarearchive.Product(directory, file.Filename, day)
 	if !ok {
 		return state.ArchiveProductDay{}, false
 	}

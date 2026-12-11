@@ -462,7 +462,11 @@ func archiveRelativeDirForAsset(sourceID string, product model.Product, granule 
 		if code == "" {
 			code = safeComponent(product.ProductKey)
 		}
-		return earthcarearchive.MAAPDirectory(asset.Name, code, granule.Start), nil
+		directory, ok := earthcarearchive.MAAPDirectory(granule.ID, code, granule.Start)
+		if !ok {
+			return "", fmt.Errorf("invalid MAAP STAC Item ID %q", granule.ID)
+		}
+		return directory, nil
 	}
 	return archiveRelativeDirForGranule(sourceID, product, granule), nil
 }

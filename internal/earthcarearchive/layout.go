@@ -18,6 +18,7 @@ const (
 )
 
 var maapName = regexp.MustCompile(`^ECA_[EJ][A-Z]([A-Z]{2})(?:_|$)`)
+var maapItemName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 var jaxaName = regexp.MustCompile(`^ECA_[EJ]_(.+)_((?:[012][A-D]|AX|XX))[A-Z]_\d{8}T\d{4}_\d{8}T\d{4}_[A-Z0-9]+_(v[A-Z][a-z])(?:\.|$)`)
 var jaxaFolder = regexp.MustCompile(`^[A-Za-z0-9_+.()-]+$`)
 
@@ -32,13 +33,30 @@ func FileEdition(name string) (channel, version string) {
 	return "", unknownVersion
 }
 
-// MAAPDirectory groups MAAP assets by their published baseline.
-func MAAPDirectory(name, product string, observation time.Time) string {
-	fileChannel, fileVersion := FileEdition(name)
+// MAAPDirectory groups all assets of a published item in the same directory.
+func MAAPDirectory(itemID, product string, observation time.Time) (string, bool) {
+	itemID = strings.TrimPrefix(itemID, "earthcare:")
+	if !maapItemName.MatchString(itemID) {
+		return "", false
+	}
+	return path.Join(maapDayDirectory(itemID, product, observation), itemID), true
+}
+
+func maapDayDirectory(itemID, product string, observation time.Time) string {
+	fileChannel, fileVersion := FileEdition(itemID)
 	if fileChannel != MAAP {
 		fileVersion = unknownVersion
 	}
 	return path.Join("EarthCARE", MAAP, productDirectory(product), fileVersion, observation.UTC().Format("2006/01/02"))
+}
+
+// MAAPItemID returns the item component for an item-organized archive directory.
+func MAAPItemID(directory string) string {
+	parts := strings.Split(directory, "/")
+	if len(parts) == 10 && parts[0] == "EarthCARE" && parts[1] == MAAP && maapItemName.MatchString(parts[9]) {
+		return parts[9]
+	}
+	return ""
 }
 
 // JAXADirectory mirrors the G-Portal standard hierarchy below EarthCARE.
@@ -98,6 +116,11 @@ func productDirectory(product string) string {
 // LegacyDayDirs returns the equivalent older locations in search order.
 func LegacyDayDirs(relativeDir, filename string) []string {
 	parts := strings.Split(relativeDir, "/")
+	var maapDay string
+	if MAAPItemID(relativeDir) != "" {
+		parts = parts[:9]
+		maapDay = strings.Join(parts, "/")
+	}
 	if len(parts) == 8 && parts[1] == JAXA {
 		day, err := time.Parse("2006/01/02", strings.Join(parts[5:], "/"))
 		if err != nil {
@@ -121,6 +144,9 @@ func LegacyDayDirs(relativeDir, filename string) []string {
 		return nil
 	}
 	compact := path.Join(parts[3], day.Format("20060102"))
+	if maapDay != "" {
+		return []string{maapDay, combined, compact}
+	}
 	if combined == relativeDir {
 		return []string{compact}
 	}
@@ -139,7 +165,12 @@ func Product(relativeDir, filename string, observation time.Time) (string, bool)
 	}
 	if len(parts) == 9 && parts[1] == MAAP {
 		product = parts[4]
-		return product, validProduct(product) && relativeDir == MAAPDirectory(filename, product, observation)
+		return product, validProduct(product) && relativeDir == maapDayDirectory(filename, product, observation)
+	}
+	if len(parts) == 10 && parts[1] == MAAP {
+		product = parts[4]
+		directory, ok := MAAPDirectory(parts[9], product, observation)
+		return product, validProduct(product) && ok && relativeDir == directory
 	}
 	if !validProduct(product) {
 		return "", false

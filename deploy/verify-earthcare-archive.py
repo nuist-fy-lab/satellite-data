@@ -107,8 +107,9 @@ def candidates(db, root, cursor, max_file_bytes, limit=128):
 
 def archive_product_day(path, name, root):
     rel = os.path.relpath(path, root).split(os.sep)
-    match = ACQUISITION.search(name)
-    if len(rel) not in (3, 4, 8, 10) or rel[-1] != name or not match or rel[0].startswith((".", "_")):
+    item_id = archive_item_id(path, root)
+    match = ACQUISITION.search(item_id or name)
+    if len(rel) not in (3, 4, 8, 10, 11) or rel[-1] != name or not match or rel[0].startswith((".", "_")):
         return None
     try:
         day = datetime.strptime(match.group(1), "%Y%m%d").strftime("%Y%m%d")
@@ -120,21 +121,26 @@ def archive_product_day(path, name, root):
         return None
     if len(rel) == 4 and rel[1:3] != [day[:4], day[4:6]]:
         return None
-    if len(rel) in (8, 10):
+    if len(rel) in (8, 10, 11):
         product = rel[3]
-        if len(rel) == 10:
+        dates = rel[-4:-1]
+        if len(rel) >= 10:
             product = rel[4]
-            edition = re.match(r"^ECA_[EJ][A-Z]([A-Z]{2})_", name)
+            item = rel[9] if len(rel) == 11 else name
+            edition = re.match(r"^ECA_[EJ][A-Z]([A-Z]{2})_", item)
             if rel[1] != "MAAP" or rel[5] != (edition[1] if edition else "Unknown"):
                 return None
-        if rel[0] != "EarthCARE" or product.startswith((".", "_")) or rel[-4:-1] != [day[:4], day[4:6], day[6:]]:
+            dates = rel[6:9]
+        if rel[0] != "EarthCARE" or product.startswith((".", "_")) or dates != [day[:4], day[4:6], day[6:]]:
             return None
         return product, day
     return rel[0], day
 
 
-def asset_reference(rows, day):
-    refs = {(row[1], row[2]) for row in rows if row[3][:10] == day[:4] + "-" + day[4:6] + "-" + day[6:]}
+def asset_reference(rows, day, item_id=None):
+    refs = {(row[1], row[2]) for row in rows
+            if row[3][:10] == day[:4] + "-" + day[4:6] + "-" + day[6:]
+            and (item_id is None or row[1].removeprefix("earthcare:") == item_id)}
     if len(refs) != 1:
         return None
     item, url = refs.pop()
@@ -144,6 +150,13 @@ def asset_reference(rows, day):
     matching = sorted(row[0] for row in rows if row[1] == item and row[2] == url)
     preferred = next((key for key in matching if "Validated_MAAP:" in key), matching[0])
     return preferred, item, url
+
+
+def archive_item_id(path, root):
+    rel = os.path.relpath(path, root).split(os.sep)
+    if len(rel) == 11 and rel[:2] == ["EarthCARE", "MAAP"]:
+        return rel[9]
+    return None
 
 
 def official_asset(db, path, name, size, root):
@@ -157,7 +170,7 @@ def official_asset(db, path, name, size, root):
         "WHERE a.filename=? AND a.size=? AND p.source_id='earthcare' AND p.data_type=?",
         (name, size, product),
     ).fetchall()
-    return asset_reference(rows, day)
+    return asset_reference(rows, day, archive_item_id(path, root))
 
 
 class OfficialAssetLRU:
@@ -200,7 +213,7 @@ class OfficialAssetLRU:
             if len(self.entries) > self.capacity:
                 self.entries.popitem(last=False)
                 self.evictions += 1
-        return asset_reference(group.get((name, size), []), identity[1])
+        return asset_reference(group.get((name, size), []), identity[1], archive_item_id(path, self.root))
 
 
 def local_digest(path, root, expected_size, expected_mtime):

@@ -59,6 +59,21 @@ func TestNativeJAXAFilenameUsesObservationDay(t *testing.T) {
 	}
 }
 
+func TestMAAPItemDirectorySuppliesObservationDayForCompanionAsset(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "earthcare")
+	i := New(nil, nil, filepath.Dir(root), root)
+	item := "ECA_JXCB_AC__CLP_2B_20250101T010203Z_20260101T010203Z_03863D"
+	name := "preview.jpeg"
+	record := state.LocalFile{Filename: name, Path: filepath.Join(root, "EarthCARE", "MAAP", "Synergy", "L2B", "AC__CLP_2B", "CB", "2025", "01", "01", item, name)}
+	if day, ok := i.earthCAREArchiveDay(record); !ok || day.ProductType != "AC__CLP_2B" || day.Day != "2025-01-01" {
+		t.Fatalf("unexpected MAAP item archive day: %+v (%t)", day, ok)
+	}
+	record.Path = filepath.Join(root, "EarthCARE", "MAAP", "Synergy", "L2B", "AC__CLP_2B", "CA", "2025", "01", "01", item, name)
+	if _, ok := i.earthCAREArchiveDay(record); ok {
+		t.Fatal("accepted a MAAP item under the wrong baseline")
+	}
+}
+
 func TestHimawariHistoricalRootExcludesAuxiliaryFiles(t *testing.T) {
 	base := t.TempDir()
 	local := filepath.Join(base, "satellite")

@@ -1,6 +1,7 @@
 package downloadcoord
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -105,13 +106,19 @@ func TestEarthCAREArchiveSeparatesChannelAndExactEdition(t *testing.T) {
 	product := model.Product{DataType: "AC__CLP_2B"}
 	day := time.Date(2025, 2, 1, 5, 44, 0, 0, time.UTC)
 	for _, tc := range []struct{ collection, name, remoteDir, want string }{
-		{"earthcare:JAXAL2Validated_MAAP:AC__CLP_2B", "ECA_JXCB_AC__CLP_2B_20250201T054433Z_20260702T131632Z_03863D.h5", "", "EarthCARE/MAAP/Synergy/L2B/AC__CLP_2B/CB/2025/02/01"},
+		{"earthcare:JAXAL2Validated_MAAP:AC__CLP_2B", "ECA_JXCB_AC__CLP_2B_20250201T054433Z_20260702T131632Z_03863D.h5", "", "EarthCARE/MAAP/Synergy/L2B/AC__CLP_2B/CB/2025/02/01/ECA_JXCB_AC__CLP_2B_20250201T054433Z_20260702T131632Z_03863D"},
 		{"earthcare:GPortal:AC__CLP_2B", "ECA_J_AC__CLP_2BS_20250201T0544_20250201T0556_03863D_vCb.h5", "sftp://sftp.gportal.jaxa.jp/product/Standard/EarthCARE/CPR+ATLID/2B.AC_CLP/vC/2025/02/01/", "EarthCARE/JAXA/CPR+ATLID/2B.AC_CLP/vC/2025/02/01"},
 	} {
-		granule := model.Granule{CollectionID: tc.collection, Start: day}
+		granule := model.Granule{ID: "earthcare:" + strings.TrimSuffix(tc.name, ".h5"), CollectionID: tc.collection, Start: day}
 		asset := model.Asset{Name: tc.name, URL: tc.remoteDir + tc.name}
 		if got, err := archiveRelativeDirForAsset("earthcare", product, granule, asset); err != nil || got != tc.want {
 			t.Errorf("%s: got %q (%v), want %q", tc.collection, got, err, tc.want)
+		}
+		if tc.remoteDir == "" {
+			companion := model.Asset{Name: "preview.jpeg"}
+			if got, err := archiveRelativeDirForAsset("earthcare", product, granule, companion); err != nil || got != tc.want {
+				t.Errorf("companion asset: got %q (%v), want %q", got, err, tc.want)
+			}
 		}
 	}
 }
