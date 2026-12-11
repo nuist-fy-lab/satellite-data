@@ -248,6 +248,10 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 			if !request.Selection.MatchesAsset(request.SourceID, request.CollectionID, asset.Name) {
 				continue
 			}
+			relativeDir, layoutErr := archiveRelativeDirForAsset(request.SourceID, product, granule, asset)
+			if layoutErr != nil {
+				return layoutErr
+			}
 			matched = true
 			spec := downloader.TaskSpec{
 				SourceID:     request.ProviderID,
@@ -257,7 +261,7 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 				Name:         asset.Name,
 				URL:          asset.URL,
 				AuthRef:      asset.AuthRef,
-				RelativeDir:  archiveRelativeDirForAsset(request.SourceID, product, granule, asset.Name),
+				RelativeDir:  relativeDir,
 				Size:         asset.Size,
 				ETag:         asset.ETag,
 				MediaType:    asset.MediaType,
@@ -445,19 +449,22 @@ func archiveRelativeDirForGranule(sourceID string, product model.Product, granul
 	return archiveRelativeDir(sourceID, product, granule.Start)
 }
 
-func archiveRelativeDirForAsset(sourceID string, product model.Product, granule model.Granule, filename string) string {
+func archiveRelativeDirForAsset(sourceID string, product model.Product, granule model.Granule, asset model.Asset) (string, error) {
 	if sourceID == "earthcare" {
-		channel := earthcarearchive.MAAP
 		if strings.HasPrefix(granule.CollectionID, sourceaccess.JAXACollectionPrefix) || strings.HasPrefix(granule.ID, "earthcare:gportal:") {
-			channel = earthcarearchive.JAXA
+			directory, ok := earthcarearchive.JAXADirectory(asset.URL, asset.Name, granule.Start)
+			if !ok {
+				return "", fmt.Errorf("invalid G-Portal standard archive directory for %q", asset.Name)
+			}
+			return directory, nil
 		}
 		code := safeComponent(product.DataType)
 		if code == "" {
 			code = safeComponent(product.ProductKey)
 		}
-		return earthcarearchive.DistributedDirectory(channel, filename, granule.Metadata["processing_version"], code, granule.Start)
+		return earthcarearchive.MAAPDirectory(asset.Name, code, granule.Start), nil
 	}
-	return archiveRelativeDirForGranule(sourceID, product, granule)
+	return archiveRelativeDirForGranule(sourceID, product, granule), nil
 }
 
 func safeComponent(value string) string {

@@ -2,10 +2,13 @@
 package earthcarearchive
 
 import (
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 const (
@@ -15,8 +18,8 @@ const (
 )
 
 var maapName = regexp.MustCompile(`^ECA_[EJ][A-Z]([A-Z]{2})(?:_|$)`)
-var jaxaName = regexp.MustCompile(`^ECA_[EJ]_.+_(v[A-Z][a-z])(?:\.|$)`)
-var jaxaVersion = regexp.MustCompile(`^v[A-Z][a-z]$`)
+var jaxaName = regexp.MustCompile(`^ECA_[EJ]_(.+)_((?:[012][A-D]|AX|XX))[A-Z]_\d{8}T\d{4}_\d{8}T\d{4}_[A-Z0-9]+_(v[A-Z][a-z])(?:\.|$)`)
+var jaxaFolder = regexp.MustCompile(`^[A-Za-z0-9_+.()-]+$`)
 
 // FileEdition returns the distributor's filename convention and exact edition.
 func FileEdition(name string) (channel, version string) {
@@ -24,20 +27,48 @@ func FileEdition(name string) (channel, version string) {
 		return MAAP, match[1]
 	}
 	if match := jaxaName.FindStringSubmatch(name); match != nil {
-		return JAXA, match[1]
+		return JAXA, match[3]
 	}
 	return "", unknownVersion
 }
 
-// DistributedDirectory keeps editions from each channel in their own subtree.
-func DistributedDirectory(channel, name, version, product string, observation time.Time) string {
+// MAAPDirectory groups MAAP assets by their published baseline.
+func MAAPDirectory(name, product string, observation time.Time) string {
 	fileChannel, fileVersion := FileEdition(name)
-	if channel == fileChannel {
-		version = fileVersion
-	} else if channel != JAXA || !jaxaVersion.MatchString(version) {
-		version = unknownVersion
+	if fileChannel != MAAP {
+		fileVersion = unknownVersion
 	}
-	return path.Join("EarthCARE", channel, productDirectory(product), version, observation.UTC().Format("2006/01/02"))
+	return path.Join("EarthCARE", MAAP, productDirectory(product), fileVersion, observation.UTC().Format("2006/01/02"))
+}
+
+// JAXADirectory mirrors the G-Portal standard hierarchy below EarthCARE.
+func JAXADirectory(assetURL, filename string, observation time.Time) (string, bool) {
+	remote, err := url.Parse(assetURL)
+	if err != nil || !sourceaccess.IsJAXAAssetURL(remote) {
+		return "", false
+	}
+	name, ok := strings.CutPrefix(remote.Path, "/product/Standard/EarthCARE/")
+	if !ok || path.Base(name) != filename || path.Clean(name) != name {
+		return "", false
+	}
+	directory := "EarthCARE/JAXA/" + path.Dir(name)
+	_, ok = jaxaProduct(directory, filename, observation)
+	return directory, ok
+}
+
+func jaxaProduct(relativeDir, filename string, observation time.Time) (string, bool) {
+	parts := strings.Split(relativeDir, "/")
+	match := jaxaName.FindStringSubmatch(filename)
+	if len(parts) != 8 || parts[0] != "EarthCARE" || parts[1] != JAXA || match == nil ||
+		!jaxaFolder.MatchString(parts[2]) || !jaxaFolder.MatchString(parts[3]) ||
+		parts[2] == "." || parts[2] == ".." || parts[3] == "." || parts[3] == ".." ||
+		parts[4] != match[3][:2] || strings.Join(parts[5:], "/") != observation.UTC().Format("2006/01/02") {
+		return "", false
+	}
+	if match[2] == "AX" || match[2] == "XX" {
+		return match[1], true
+	}
+	return match[1] + "_" + match[2], true
 }
 
 // Directory groups products by instrument and level, using the UTC observation day.
@@ -65,9 +96,20 @@ func productDirectory(product string) string {
 }
 
 // LegacyDayDirs returns the equivalent older locations in search order.
-func LegacyDayDirs(relativeDir string) []string {
+func LegacyDayDirs(relativeDir, filename string) []string {
 	parts := strings.Split(relativeDir, "/")
-	if len(parts) == 9 && parts[0] == "EarthCARE" && (parts[1] == MAAP || parts[1] == JAXA) {
+	if len(parts) == 8 && parts[1] == JAXA {
+		day, err := time.Parse("2006/01/02", strings.Join(parts[5:], "/"))
+		if err != nil {
+			return nil
+		}
+		product, ok := jaxaProduct(relativeDir, filename, day)
+		if !ok {
+			return nil
+		}
+		return []string{Directory(product, day), path.Join(product, day.Format("20060102"))}
+	}
+	if len(parts) == 9 && parts[0] == "EarthCARE" && parts[1] == MAAP {
 		parts = []string{parts[0], parts[2], parts[3], parts[4], parts[6], parts[7], parts[8]}
 	}
 	if len(parts) != 7 || parts[0] != "EarthCARE" {
@@ -92,9 +134,12 @@ func Product(relativeDir, filename string, observation time.Time) (string, bool)
 	if len(parts) == 7 {
 		product = parts[3]
 	}
-	if len(parts) == 9 && (parts[1] == MAAP || parts[1] == JAXA) {
+	if len(parts) == 8 && parts[1] == JAXA {
+		return jaxaProduct(relativeDir, filename, observation)
+	}
+	if len(parts) == 9 && parts[1] == MAAP {
 		product = parts[4]
-		return product, validProduct(product) && relativeDir == DistributedDirectory(parts[1], filename, parts[5], product, observation)
+		return product, validProduct(product) && relativeDir == MAAPDirectory(filename, product, observation)
 	}
 	if !validProduct(product) {
 		return "", false

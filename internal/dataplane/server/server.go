@@ -96,7 +96,7 @@ func (s *Server) adoptVerified(w http.ResponseWriter, r *http.Request) {
 	archiveTask := input.Task
 	archiveTask.RelativeDir = s.pipeline.ArchiveRelativeDir(input.Task.SourceID, input.Task.RelativeDir)
 	if input.Task.SourceID == "earthcare" {
-		for _, legacy := range earthcarearchive.LegacyDayDirs(archiveTask.RelativeDir) {
+		for _, legacy := range earthcarearchive.LegacyDayDirs(archiveTask.RelativeDir, archiveTask.Name) {
 			if filepath.Clean(input.ArchivePath) == filepath.Join(root, legacy, archiveTask.Name) {
 				archiveTask.RelativeDir = legacy
 				break

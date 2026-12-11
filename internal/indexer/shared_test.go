@@ -45,11 +45,11 @@ func TestNativeJAXAFilenameUsesObservationDay(t *testing.T) {
 	if actual, ok := i.earthCAREArchiveDay(record); !ok || actual != day {
 		t.Fatalf("canonical archive day differs from legacy: %+v (%t)", actual, ok)
 	}
-	record.Path = filepath.Join(root, "EarthCARE", "JAXA", "Auxiliary", "AUX", "AUX__3D", "vCc", "2026", "06", "20", name)
+	record.Path = filepath.Join(root, "EarthCARE", "JAXA", "Auxiliary", "AUX_3D", "vC", "2026", "06", "20", name)
 	if actual, ok := i.earthCAREArchiveDay(record); !ok || actual != day {
 		t.Fatalf("distributed archive day differs from legacy: %+v (%t)", actual, ok)
 	}
-	record.Path = filepath.Join(root, "EarthCARE", "JAXA", "Auxiliary", "AUX", "AUX__3D", "vCb", "2026", "06", "20", name)
+	record.Path = filepath.Join(root, "EarthCARE", "JAXA", "Auxiliary", "AUX_3D", "vD", "2026", "06", "20", name)
 	if _, ok := i.earthCAREArchiveDay(record); ok {
 		t.Fatal("accepted an edition different from the native JAXA filename")
 	}
