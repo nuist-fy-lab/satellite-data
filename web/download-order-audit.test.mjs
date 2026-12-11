@@ -66,6 +66,54 @@ test('verified EarthCARE access aliases share one card but CALIPSO releases rema
   assert.equal(h.run("state.downloads.confirmation.payload.options['earthcare:open'].related_collections"), true);
 });
 
+test('EarthCARE filters keep distributor, collection and file processing version independent', async () => {
+  const h = harness();
+  const open = 'earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B';
+  const calval = 'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B';
+  const jaxa = 'earthcare:GPortal:AC__TC__2B';
+  h.run(`const product = {source_id:'earthcare', satellite:'EarthCARE', data_type:'AC__TC__2B', time_profile:{kind:'observation'}};
+    const maap = {...product, collection_family:'EarthCAREL2:AC__TC__2B', shared_asset_family:'EarthCAREL2:AC__TC__2B'};
+    state.downloads.catalog=[
+      {...maap, product_key:'${open}', version:'4.0', metadata:{distributor:'ESA MAAP', access_class:'open'}},
+      {...maap, product_key:'${calval}', version:'2.0', metadata:{distributor:'ESA MAAP', access_class:'calval'}},
+      {...product, product_key:'${jaxa}', metadata:{distributor:'JAXA G-Portal', official_id:'16042001'}},
+    ];
+    state.downloads.filters.source=new Set(['earthcare']);`);
+  h.context.refreshDownloadFilters();
+  const filters = h.element('#dl-filters').innerHTML;
+  assert.match(filters, /分发渠道.*ESA MAAP.*JAXA G-Portal/);
+  assert.match(filters, /访问集合.*16042001.*Cal\/Val · EarthCAREL2InstChecked_MAAP/);
+  assert.match(filters, /目录版本.*value="2\.0".*value="4\.0"/);
+  h.context.selectDownloadProduct(open, true);
+  h.run("state.downloads.filters.version=new Set(['2.0']);");
+  h.context.refreshDownloadFilters();
+  assert.match(h.element('#dl-product-results').innerHTML, /EarthCAREL2InstChecked_MAAP/);
+  assert.doesNotMatch(h.element('#dl-product-results').innerHTML, /EarthCAREL2Validated_MAAP/);
+  h.run("state.downloads.filters.version.clear();");
+  h.run(`state.downloads.filters.distributor=new Set(['ESA MAAP']);
+    state.downloads.filters.collection=new Set(['EarthCAREL2InstChecked_MAAP']);`);
+  h.context.refreshDownloadFilters();
+  assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [calval]);
+  assert.match(h.element('#dl-product-results').innerHTML, /data-download-product="earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B".*Cal\/Val/);
+  assert.doesNotMatch(h.element('#dl-product-results').innerHTML, /EarthCAREL2Validated_MAAP/);
+  h.context.selectDownloadResults(true);
+  assert.deepEqual([...h.run('state.downloads.selectedProducts')], [calval]);
+  h.run('state.downloads.filters.collection.clear()');
+  h.element('#dl-earthcare-baseline').value = 'vCb';
+  h.element('#dl-start').value = h.element('#dl-end').value = '2026-01-01';
+  await h.context.submitDownload({preventDefault() {}});
+  const options = h.run(`state.downloads.confirmation.payload.options['${calval}']`);
+  assert.equal(options.processing_baseline, 'CB');
+  assert.equal(options.related_collections, undefined);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /ESA MAAP · Cal\/Val · EarthCAREL2InstChecked_MAAP/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /处理版本 CB/);
+  assert.match(h.context.downloadTaskDetails({downloads:[{source_id:'earthcare',collection_id:calval,
+    selection:options}]}), /ESA MAAP · Cal\/Val · 处理版本 CB/);
+  h.run("state.downloads.filters.distributor=new Set(['JAXA G-Portal']);");
+  h.context.refreshDownloadFilters();
+  assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [jaxa]);
+});
+
 test('actual granule snapshot retains ID and BJT instant across midnight', async () => {
   const h = harness();
   h.run(`state.downloads.catalog=[{product_key:'viirs:C3860041042-LAADS',source_id:'viirs',available_granules:true,time_profile:{kind:'observation'}}];

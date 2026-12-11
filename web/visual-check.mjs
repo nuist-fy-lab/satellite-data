@@ -213,6 +213,35 @@ window.downloadFilterLayoutFixture = function() {
     refreshDownloadFilters();
   }
 };
+window.earthcareFilterLayoutFixture = function() {
+  const original = state.downloads.catalog;
+  const filters = state.downloads.filters;
+  const product = {source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',time_profile:{kind:'observation'}};
+  state.downloads.catalog = [
+    {...product,product_key:'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B',version:'2.0',metadata:{access_class:'calval'}},
+    {...product,product_key:'earthcare:GPortal:AC__TC__2B',metadata:{official_id:'16042001'}},
+  ];
+  state.downloads.filters = {source:new Set(['earthcare'])};
+  try {
+    refreshDownloadFilters();
+    const input = $('#dl-earthcare-baseline');
+    const holder = $('#dl-filters');
+    const box = input.getBoundingClientRect();
+    const choose = holder.querySelector('[data-download-filter="distributor"][value="JAXA G-Portal"]');
+    choose.closest('details').open = true;
+    choose.focus();
+    choose.click();
+    return {width:box.width,right:box.right,viewport:innerWidth,
+      focused:document.activeElement?.value,
+      labels:[...holder.querySelectorAll('.download-filter-field')].map(field=>field.firstElementChild.textContent),
+      products:filteredDownloadProducts().map(value=>value.product_key)};
+  } finally {
+    state.downloads.catalog = original;
+    state.downloads.filters = filters;
+    closeDownloadFilters();
+    refreshDownloadFilters();
+  }
+};
 window.updateArchiveTransferFixture = function() {
   const provider = state.downloads.providers[1];
   provider.archive_check_bytes_per_second = 3 * 1024 * 1024;
@@ -882,6 +911,11 @@ try {
           assert.deepEqual(filterLayout.labels.slice(0,5),['数据源','卫星','传感器','级别','产品']);
           assert.deepEqual(filterLayout.labels.slice(5),['版本','区域','标称分辨率','时间组织形式','产品类别']);
         }
+        const earthcareFilters=await driver.executeScript('return window.earthcareFilterLayoutFixture()');
+        assert.ok(earthcareFilters.width > 0 && earthcareFilters.right <= earthcareFilters.viewport, JSON.stringify(earthcareFilters));
+        assert.ok(['分发渠道','访问集合'].every(label=>earthcareFilters.labels.includes(label)), JSON.stringify(earthcareFilters));
+        assert.equal(earthcareFilters.focused,'JAXA G-Portal');
+        assert.deepEqual(earthcareFilters.products,['earthcare:GPortal:AC__TC__2B']);
         const picker = await driver.executeScript(`
           const $=selector=>document.querySelector(selector);
           const checked=[...document.querySelectorAll('[data-download-product]:checked')].map(node=>node.dataset.downloadProduct);
