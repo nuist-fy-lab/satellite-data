@@ -116,6 +116,15 @@ class InstallTests(unittest.TestCase):
         restart.assert_not_called()
         self.assertEqual(self.link.resolve(), self.previous)
 
+    def test_process_status_reads_the_supervisor_socket_without_starting_a_cli(self):
+        rows = {"data": [
+            {"name": "satellited", "status": "Running", "pid": 42},
+            {"name": "satellite-checksum-sidecar", "status": "Stopped", "pid": 0},
+        ]}
+        with patch.object(installer, "read_json", return_value=rows) as request:
+            self.assertEqual(installer.process_executables(self.ctl), {"satellited": Path("/proc/42/exe")})
+        request.assert_called_once_with("http://localhost/processes", self.ctl[-1])
+
     def test_restart_allows_graceful_shutdown_before_checking_running_binary(self):
         name = "satellite-checksum-sidecar"
         with patch.object(installer.subprocess, "run") as run, \

@@ -55,9 +55,7 @@ def bundle_digests(bundle, revision):
 
 
 def process_executables(ctl):
-    rows = json.loads(subprocess.check_output(
-        [*ctl, "process", "list", "-o", "json"], stderr=subprocess.PIPE, timeout=5,
-    ))
+    rows = read_json("http://localhost/processes", ctl[-1])
     if isinstance(rows, dict):
         rows = rows.get("data", rows.get("processes", []))
     return {row["name"]: Path("/proc") / str(row["pid"]) / "exe" for row in rows
