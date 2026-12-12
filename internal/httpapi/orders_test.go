@@ -207,4 +207,39 @@ func TestOwnedERA5OrdersAndLegacyVisibility(t *testing.T) {
 	if status := call(key, http.MethodPost, "/api/v1/era5/requests", `{"collection":"era5:reanalysis-era5-single-levels","inputs":{"variable":["2m_temperature"]}}`); status.Code != http.StatusForbidden {
 		t.Fatalf("low-level CDS operation is no longer admin-only: %d", status.Code)
 	}
+
+	ctx := t.Context()
+	inputs := map[string]json.RawMessage{"archive_daily": json.RawMessage(`true`), "variable": json.RawMessage(`["skin_temperature"]`)}
+	day := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	order, err := s.EnqueueERA5OrderOwned(ctx, reader.ID, product, day, day.AddDate(0, 0, 1), inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ClaimERA5DailyRequest(ctx, product); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	part := state.OnDemandPart{Stage: "pending", Start: order.Start, End: order.End, Submission: copernicus.Submission{CollectionID: product, Inputs: inputs}}
+	if ok, err := s.ReserveERA5Batch(ctx, order, part); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	b, ok, err := s.ClaimERA5Batch(ctx, "submit")
+	if !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	b.JobID, b.Stage, b.ArchivedAt = "completed-job", "done", day.Format(time.RFC3339)
+	if err := s.UpdateERA5Batch(ctx, b, 0); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/downloads/" + strconv.FormatInt(order.ID, 10) + "?details=1"
+	if call(otherKey, http.MethodGet, path, "").Code != http.StatusNotFound {
+		t.Fatal("foreign batch history exposed")
+	}
+	res := call(key, http.MethodGet, path, "")
+	var details struct {
+		Timings []state.ERA5CDSHistory `json:"cds_timings"`
+		Parts   []any                  `json:"parts"`
+	}
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &details) != nil || len(details.Parts) != 0 || len(details.Timings) != 1 || details.Timings[0].ArchivedAt != b.ArchivedAt || strings.Contains(res.Body.String(), `"running_at"`) {
+		t.Fatal(res.Code, res.Body.String())
+	}
 }

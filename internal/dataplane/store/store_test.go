@@ -625,3 +625,43 @@ func TestReservedCapacityCountsOnlyUnarchivedFilesForProductYear(t *testing.T) {
 		t.Fatalf("EarthCARE capacity: %+v, %v", earthcare, err)
 	}
 }
+
+func TestERA5DownloadTimesSurviveRetry(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "queue.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	spec := model.TaskSpec{Key: "cds-timing", SourceID: "era5", CollectionID: "era5:reanalysis-era5-single-levels", GranuleID: "era5:item", AssetID: "result", Name: "result.nc", URL: "https://example.invalid/result.nc", RelativeDir: "era5/CDS", AuthRef: "cds", Size: 123}
+	task, _, err := s.Enqueue(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var start time.Time
+	for i := range 2 {
+		if _, ok, err := s.ClaimTransfer(ctx, "era5"); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		if err := s.StartERA5Download(ctx, task.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Task(ctx, task.ID)
+		if err != nil || got.DownloadStartedAt.IsZero() || !got.DownloadFinishedAt.IsZero() {
+			t.Fatal(got, err)
+		}
+		if i == 0 {
+			start = got.DownloadStartedAt
+			if err := s.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := s.MarkDownloaded(ctx, task.ID, "result.nc", 123); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Task(ctx, task.ID)
+	if err != nil || !got.DownloadStartedAt.Equal(start) || got.DownloadFinishedAt.Before(start) || got.State != "verifying" {
+		t.Fatal(got, err)
+	}
+}

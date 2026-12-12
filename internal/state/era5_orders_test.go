@@ -345,9 +345,25 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			if _, ok, err := s.ClaimERA5Batch(ctx, "submit"); ok || err != nil {
 				t.Fatalf("GEE fallback entered full CDS capacity: %t %v", ok, err)
 			}
-			restored.Stage = "done"
+			restored.Stage = "result_ready"
+			restored.SubmittedAt = formatTime(start)
+			restored.RunningAt = formatTime(start.Add(time.Minute))
+			restored.ReadyAt = formatTime(start.Add(2 * time.Minute))
 			if err := s.UpdateERA5Batch(ctx, restored, 0); err != nil {
 				t.Fatal(err)
+			}
+			// Releasing the upstream slot must not wait for download or merge.
+			ready := claim("result")
+			if ready.ERA5Timing != restored.ERA5Timing {
+				t.Fatal("lost official timestamps")
+			}
+			ready.Stage = "downloading"
+			if err := s.UpdateERA5Batch(ctx, ready, 0); err != nil {
+				t.Fatal(err)
+			}
+			pipeline, err = s.ERA5PipelineStatus(ctx, "")
+			if err != nil || pipeline.CDSInFlight != 0 || pipeline.Downloading != 1 {
+				t.Fatal(pipeline, err)
 			}
 			for day := 1; day <= 31; day++ {
 				at := fallback.Start.AddDate(0, 0, day)
@@ -376,6 +392,48 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			pipeline, err = s.ERA5PipelineStatus(ctx, "")
 			if err != nil || pipeline.CDSWaiting != 2 || pipeline.GEEInFlight != ERA5GEEBatchLimit-1 {
 				t.Fatalf("lost remainder: %+v: %v", pipeline, err)
+			}
+			for _, job := range []string{"ready-2", "ready-3"} {
+				if _, err := s.writer.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage,job_id) SELECT request_id,start_ts,end_ts,inputs_json,'result_ready',? FROM era5_daily_batches WHERE id=?`, job, ready.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			second := claim("result")
+			if _, ok, err := s.ClaimERA5Batch(ctx, "result"); err != nil || ok {
+				t.Fatal("third transfer admitted", err)
+			}
+			transfer := claim("transfer")
+			transfer.Stage = "archiving"
+			transfer.DownloadStartedAt = formatTime(start.Add(3 * time.Minute))
+			transfer.DownloadFinishedAt = formatTime(start.Add(4 * time.Minute))
+			if err := s.UpdateERA5Batch(ctx, transfer, 0); err != nil {
+				t.Fatal(err)
+			}
+			if third := claim("result"); third.ID == second.ID {
+				t.Fatal("duplicate transfer")
+			}
+			archive := claim("archive")
+			archive.Stage = "done"
+			archive.ArchivedAt = formatTime(start.Add(5 * time.Minute))
+			if err := s.UpdateERA5Batch(ctx, archive, 0); err != nil {
+				t.Fatal(err)
+			}
+			history, err := s.ERA5CDSTimings(ctx, archive.Order)
+			if err != nil || len(history) != 3 || history[0].ERA5Timing != archive.ERA5Timing || history[0].Stage != "done" {
+				t.Fatal(history, err)
+			}
+			// Simulate a crash after recording the downloader task but before saving the stage.
+			if err := s.RecordOnDemandResult(ctx, second.Order.ID, 93693, second.JobID, second.Order.CollectionID, "asset", "result.nc", 1024); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RecoverDownloadRequests(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if resumed := claim("transfer"); resumed.ID != second.ID || resumed.Stage != "transfer_queued" {
+				t.Fatal("lost transfer after restart", resumed.ID, resumed.Stage)
+			}
+			if next := claim("result"); next.ID == second.ID {
+				t.Fatal("re-enqueued existing transfer")
 			}
 		})
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
@@ -12,6 +13,28 @@ import (
 )
 
 // Retain the original table names for existing ERA5 orders and results.
+const era5TimingColumns = "submitted_at,running_at,ready_at,download_started_at,download_finished_at,archived_at"
+
+func ensureERA5TimingColumns(db *sql.DB, postgres bool) error {
+	for _, name := range strings.Split(era5TimingColumns, ",") {
+		clause := "IF NOT EXISTS "
+		if !postgres {
+			var exists bool
+			if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('era5_daily_batches') WHERE name=?)`, name).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				continue
+			}
+			clause = ""
+		}
+		if _, err := db.Exec(`ALTER TABLE era5_daily_batches ADD COLUMN ` + clause + name + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const era5OrderSchema = `
 CREATE TABLE IF NOT EXISTS era5_order_inputs(
  request_id INTEGER PRIMARY KEY REFERENCES download_requests(id) ON DELETE CASCADE,

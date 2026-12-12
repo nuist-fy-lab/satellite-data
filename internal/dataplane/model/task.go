@@ -20,7 +20,9 @@ type TaskSpec struct {
 }
 
 type Task struct {
-	ID int64 `json:"id"`
+	DownloadStartedAt  time.Time `json:"download_started_at,omitzero"`
+	DownloadFinishedAt time.Time `json:"download_finished_at,omitzero"`
+	ID                 int64     `json:"id"`
 	TaskSpec
 	State                     string    `json:"state"`
 	Attempts                  int       `json:"attempts"`

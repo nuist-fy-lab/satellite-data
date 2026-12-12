@@ -319,3 +319,22 @@ func TestUncertainERA5SubmissionIsNeverAutomaticallyRepeated(t *testing.T) {
 		t.Fatal("uncertain CDS POST was repeated")
 	}
 }
+
+func TestCDSObservationTimes(t *testing.T) {
+	var b state.ERA5Batch
+	observeCDSTimes(&b, copernicus.Job{Status: "running", Created: "2026-01-01T00:00:00"})
+	first := b.RunningAt
+	observeCDSTimes(&b, copernicus.Job{Status: "running"})
+	if first == "" || first != b.RunningAt || b.SubmittedAt != "2026-01-01T00:00:00Z" {
+		t.Fatal(b.ERA5Timing)
+	}
+	observeCDSTimes(&b, copernicus.Job{Status: "successful", Started: "2026-01-01T08:01:00+08:00", Finished: "2026-01-01T00:02:00Z"})
+	if b.RunningAt != "2026-01-01T00:01:00Z" || b.ReadyAt != "2026-01-01T00:02:00Z" {
+		t.Fatal(b.ERA5Timing)
+	}
+	var fast state.ERA5Batch
+	observeCDSTimes(&fast, copernicus.Job{Status: "successful"})
+	if fast.RunningAt != "" || fast.ReadyAt == "" {
+		t.Fatal(fast.ERA5Timing)
+	}
+}

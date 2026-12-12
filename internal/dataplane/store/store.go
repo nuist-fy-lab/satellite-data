@@ -110,7 +110,7 @@ func Open(path string) (*Store, error) {
 	}
 	// Online schema upgrade for existing 11k+ queued jobs; metadata is added
 	// without rebuilding the database or changing existing transfer states.
-	for _, column := range []string{"official_checksum_status", "official_checksum_algorithm", "official_checksum_value"} {
+	for _, column := range []string{"official_checksum_status", "official_checksum_algorithm", "official_checksum_value", "download_started_at", "download_finished_at"} {
 		var found bool
 		rows, err := db.Query("PRAGMA table_info(tasks)")
 		if err != nil {
@@ -477,12 +477,27 @@ func (s *Store) ClaimVerify(ctx context.Context, sourceID string) (model.Task, b
 	return task, err == nil, err
 }
 
+// Preserve the first transfer start across retries, independently of the claim timestamp.
+func (s *Store) StartERA5Download(ctx context.Context, id int64) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE tasks SET download_started_at=CASE WHEN download_started_at='' THEN ? ELSE download_started_at END,
+            download_finished_at='' WHERE id=? AND source_id='era5' AND state='downloading'`, stamp(time.Now()), id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
 func (s *Store) MarkDownloaded(ctx context.Context, id int64, stagingPath string, observedSize int64) error {
 	now := stamp(time.Now())
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
-		SET state='verifying',staging_path=?,observed_size=?,next_attempt_ns=0,last_error='',missing_404_count=0,first_404_at='',updated_at=?
-		WHERE id=?`, stagingPath, observedSize, now, id)
+		SET state='verifying',download_finished_at=CASE WHEN source_id='era5' THEN ? ELSE download_finished_at END,
+		    staging_path=?,observed_size=?,next_attempt_ns=0,last_error='',missing_404_count=0,first_404_at='',updated_at=?
+		WHERE id=?`, now, stagingPath, observedSize, now, id)
 	return err
 }
 
@@ -907,7 +922,7 @@ const taskSelect = `
 SELECT id,task_key,source_id,collection_id,granule_id,asset_id,filename,url,auth_ref,relative_dir,
        expected_size,etag,media_type,state,attempts,next_attempt_ns,observed_size,sha256,
        official_checksum_status,official_checksum_algorithm,official_checksum_value,staging_path,
-       archive_path,last_error,requested_at,started_at,completed_at,updated_at,missing_404_count,first_404_at
+       archive_path,last_error,requested_at,started_at,completed_at,updated_at,missing_404_count,first_404_at,download_started_at,download_finished_at
 FROM tasks`
 
 type scanner interface {
@@ -917,19 +932,21 @@ type scanner interface {
 func scanTask(row scanner) (model.Task, error) {
 	var task model.Task
 	var nextAttemptNS int64
-	var requested, started, completed, updated, first404 string
+	var requested, started, completed, updated, first404, downloadStart, downloadEnd string
 	err := row.Scan(
 		&task.ID, &task.Key, &task.SourceID, &task.CollectionID, &task.GranuleID, &task.AssetID,
 		&task.Name, &task.URL, &task.AuthRef, &task.RelativeDir, &task.Size, &task.ETag, &task.MediaType,
 		&task.State, &task.Attempts, &nextAttemptNS, &task.ObservedSize, &task.SHA256,
 		&task.OfficialChecksumStatus, &task.OfficialChecksumAlgorithm, &task.OfficialChecksumValue, &task.StagingPath,
-		&task.ArchivePath, &task.LastError, &requested, &started, &completed, &updated, &task.Missing404Count, &first404,
+		&task.ArchivePath, &task.LastError, &requested, &started, &completed, &updated, &task.Missing404Count, &first404, &downloadStart, &downloadEnd,
 	)
 	if err != nil {
 		return model.Task{}, err
 	}
 	task.RequestedAt = parseStamp(requested)
 	task.StartedAt = parseStamp(started)
+	task.DownloadStartedAt = parseStamp(downloadStart)
+	task.DownloadFinishedAt = parseStamp(downloadEnd)
 	task.CompletedAt = parseStamp(completed)
 	task.UpdatedAt = parseStamp(updated)
 	task.First404At = parseStamp(first404)

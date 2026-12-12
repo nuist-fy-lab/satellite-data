@@ -557,6 +557,17 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 				},
 			})
 		}
+		if task.SourceID == "era5" {
+			if err := r.store.StartERA5Download(ctx, task.ID); err != nil {
+				flow.finish(false, false, provider.TransferConcurrency)
+				if ctx.Err() != nil {
+					return
+				}
+				r.scheduleTransferRetry(ctx, provider.SourceID, task, err)
+				poll.Reset(time.Second)
+				continue
+			}
+		}
 		started := time.Now()
 		var transferred int64
 		result, err := transferClient.Download(ctx, task, r.cfg.DownloadRoot, route.Authorizer, func(n int64) {

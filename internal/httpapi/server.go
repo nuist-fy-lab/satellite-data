@@ -741,6 +741,12 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			payload["batch_summary"] = summary
+			timings, err := s.store.ERA5CDSTimings(r.Context(), item)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 CDS 批次时间"))
+				return
+			}
+			payload["cds_timings"] = timings
 			batches, err := s.store.ERA5OrderBatches(r.Context(), item)
 			if err != nil {
 				writeError(w, http.StatusServiceUnavailable, errors.New("无法读取 ERA5 批次"))
@@ -749,7 +755,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 			parts := make([]map[string]any, 0, len(batches))
 			for _, batch := range batches {
 				parts = append(parts, map[string]any{
-					"start": batch.Start, "end": batch.End, "stage": batch.Stage, "job_id": batch.JobID,
+					"batch_id": batch.ID, "start": batch.Start, "end": batch.End, "stage": batch.Stage, "job_id": batch.JobID,
 					"variable": batch.Submission.Inputs["variable"], "last_error": batch.LastError,
 					"time": batch.Submission.Inputs["time"], "pressure_level": batch.Submission.Inputs["pressure_level"],
 				})

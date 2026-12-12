@@ -8,17 +8,31 @@ import (
 	"time"
 )
 
+// Only requests still needing an upstream decision occupy the CDS slot.
 const ERA5BatchLimit = 1
+const ERA5TransferLimit = 2
+const ERA5ArchiveLimit = 1
 const ERA5GEEBatchLimit = 64
 
-const activeERA5CDS = "stage NOT IN ('done','failed','gee_pending','cds_wait')"
+const activeERA5CDS = "stage IN ('pending','submitting','submitted','upstream_queued','upstream_running','cancel_requested')"
+const era5Transfers = "'transfer_queued','downloading','waiting_auth','verifying'"
 const waitingERA5CDS = "stage='cds_wait' AND next_attempt_ns<=?"
 
 const activeERA5Batch = "stage NOT IN ('done','failed')"
 const liveERA5BatchOrder = "state NOT IN ('done','cancelled','canceled')"
 const liveERA5Order = "state NOT IN ('done','failed','cancelled','canceled')"
 
+type ERA5Timing struct {
+	SubmittedAt        string `json:"submitted_at,omitempty"`
+	RunningAt          string `json:"running_at,omitempty"`
+	ReadyAt            string `json:"ready_at,omitempty"`
+	DownloadStartedAt  string `json:"download_started_at,omitempty"`
+	DownloadFinishedAt string `json:"download_finished_at,omitempty"`
+	ArchivedAt         string `json:"archived_at,omitempty"`
+}
+
 type ERA5Batch struct {
+	ERA5Timing
 	OnDemandPart
 	Order     DownloadRequest
 	Failures  int
@@ -55,6 +69,13 @@ func recoverERA5Batches(ctx context.Context, tx *sql.Tx) error {
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM era5_order_parts WHERE request_id IN (
 		SELECT d.request_id FROM era5_daily_requests d JOIN download_requests r ON r.id=d.request_id WHERE r.`+liveERA5Order+`)`); err != nil {
+		return err
+	}
+	// A crash after enqueue can leave a ready batch with an existing task.
+	// Count it against transfer capacity immediately on restart.
+	if _, err := tx.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='transfer_queued'
+ WHERE stage='result_ready' AND EXISTS (SELECT 1 FROM era5_result_manifest m
+ WHERE m.request_id=era5_daily_batches.request_id AND m.job_id=era5_daily_batches.job_id)`); err != nil {
 		return err
 	}
 	// A claimed stage may be resumed. The submitting stage still requires its
@@ -117,12 +138,12 @@ func (s *Store) ERA5BatchSummary(ctx context.Context, order DownloadRequest) (ER
 	return summary, err
 }
 
-const era5BatchColumns = "id,start_ts,end_ts,inputs_json,stage,job_id,failure_count,last_error"
+const era5BatchColumns = "id,start_ts,end_ts,inputs_json,stage,job_id,failure_count,last_error," + era5TimingColumns
 
 func scanERA5Batch(row interface{ Scan(...any) error }, order DownloadRequest) (ERA5Batch, error) {
 	batch := ERA5Batch{Order: order}
 	var start, end, inputs string
-	err := row.Scan(&batch.ID, &start, &end, &inputs, &batch.Stage, &batch.JobID, &batch.Failures, &batch.LastError)
+	err := row.Scan(&batch.ID, &start, &end, &inputs, &batch.Stage, &batch.JobID, &batch.Failures, &batch.LastError, &batch.SubmittedAt, &batch.RunningAt, &batch.ReadyAt, &batch.DownloadStartedAt, &batch.DownloadFinishedAt, &batch.ArchivedAt)
 	if err != nil {
 		return batch, err
 	}
@@ -218,7 +239,7 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 		"cancel":   "'cancel_requested'",
 		"poll":     "'submitted','upstream_queued','upstream_running'",
 		"result":   "'result_ready'",
-		"transfer": "'transfer_queued','downloading','waiting_auth','verifying'",
+		"transfer": era5Transfers,
 		"archive":  "'archiving'",
 	}[phase]
 	if stages == "" {
@@ -243,6 +264,31 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 	order, err := s.DownloadRequest(ctx, orderID)
 	if err != nil {
 		return ERA5Batch{}, false, err
+	}
+	if stage == "result_ready" {
+		// Reserve capacity before enqueueing. A claimed result can already have a
+		// downloader task even if the worker has not committed transfer_queued yet.
+		tx, err := s.writer.BeginTx(ctx, nil)
+		if err != nil {
+			return ERA5Batch{}, false, err
+		}
+		defer tx.Rollback()
+		if err = s.lockERA5Admission(ctx, tx); err != nil {
+			return ERA5Batch{}, false, err
+		}
+		batch, err := scanERA5Batch(tx.QueryRowContext(ctx, `UPDATE era5_daily_batches SET claimed=1
+			WHERE id=? AND claimed=0 AND stage='result_ready' AND next_attempt_ns<=?
+			AND EXISTS (SELECT 1 FROM download_requests r WHERE r.id=era5_daily_batches.request_id AND r.`+liveERA5BatchOrder+`)
+			AND (SELECT count(*) FROM era5_daily_batches WHERE stage IN (`+era5Transfers+`) OR (stage='result_ready' AND claimed=1)) < ?
+			RETURNING `+era5BatchColumns, id, now, ERA5TransferLimit), order)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ERA5Batch{}, false, nil
+		}
+		if err != nil {
+			return ERA5Batch{}, false, err
+		}
+		err = tx.Commit()
+		return batch, err == nil, err
 	}
 	if stage == "cds_wait" {
 		tx, err := s.writer.BeginTx(ctx, nil)
@@ -354,8 +400,10 @@ func (s *Store) UpdateERA5Batch(ctx context.Context, batch ERA5Batch, delay time
 		return err
 	}
 	updated, err := s.writer.ExecContext(ctx, `UPDATE era5_daily_batches
-		SET stage=?,job_id=?,inputs_json=?,next_attempt_ns=?,failure_count=?,last_error=?,claimed=0 WHERE id=? AND claimed=1`,
-		batch.Stage, batch.JobID, string(encoded), time.Now().Add(delay).UnixNano(), batch.Failures, batch.LastError, batch.ID)
+		SET stage=?,job_id=?,inputs_json=?,next_attempt_ns=?,failure_count=?,last_error=?,claimed=0,
+		submitted_at=?,running_at=?,ready_at=?,download_started_at=?,download_finished_at=?,archived_at=? WHERE id=? AND claimed=1`,
+		batch.Stage, batch.JobID, string(encoded), time.Now().Add(delay).UnixNano(), batch.Failures, batch.LastError,
+		batch.SubmittedAt, batch.RunningAt, batch.ReadyAt, batch.DownloadStartedAt, batch.DownloadFinishedAt, batch.ArchivedAt, batch.ID)
 	if err != nil {
 		return err
 	}
@@ -464,7 +512,7 @@ type ERA5PipelineStatus struct {
 }
 
 func (s *Store) ERA5PipelineStatus(ctx context.Context, owner string) (ERA5PipelineStatus, error) {
-	status := ERA5PipelineStatus{Limit: ERA5BatchLimit + ERA5GEEBatchLimit, CDSLimit: ERA5BatchLimit, GEELimit: ERA5GEEBatchLimit}
+	status := ERA5PipelineStatus{Limit: ERA5BatchLimit + ERA5GEEBatchLimit + ERA5TransferLimit + ERA5ArchiveLimit, CDSLimit: ERA5BatchLimit, GEELimit: ERA5GEEBatchLimit}
 	err := s.db.QueryRowContext(ctx, `SELECT
 		COUNT(CASE WHEN b.stage='gee_pending' AND b.claimed=0 THEN 1 END),
 		COUNT(CASE WHEN b.stage IN ('pending','submitting') THEN 1 END),
@@ -482,10 +530,43 @@ func (s *Store) ERA5PipelineStatus(ctx context.Context, owner string) (ERA5Pipel
 		return status, err
 	}
 	status.InFlight = status.GEE + status.Submit + status.Preparing + status.Ready + status.Transfer + status.Downloading + status.Archiving
-	status.CDSInFlight = status.InFlight - status.GEEInFlight
+	status.CDSInFlight = status.Submit + status.Preparing
 	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM era5_daily_requests d JOIN download_requests r ON r.id=d.request_id
 		WHERE r.`+liveERA5Order+` AND NOT EXISTS (SELECT 1 FROM era5_daily_plans p JOIN era5_daily_gee_plans g ON g.request_id=p.request_id
 			 WHERE p.request_id=r.id AND p.through_ts=r.end_ts AND g.through_ts=r.end_ts)
 		AND (?='' OR r.owner_user_id=?)`, owner, owner).Scan(&status.Dedup)
 	return status, err
+}
+
+// Include finished CDS batches without feeding them back into the planner.
+type ERA5CDSHistory struct {
+	ID        int64    `json:"batch_id"`
+	Stage     string   `json:"stage"`
+	Variables []string `json:"variable"`
+	Start     string   `json:"start"`
+	End       string   `json:"end"`
+	ERA5Timing
+}
+
+func (s *Store) ERA5CDSTimings(ctx context.Context, order DownloadRequest) ([]ERA5CDSHistory, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+era5BatchColumns+` FROM era5_daily_batches WHERE request_id=? AND job_id<>'' ORDER BY id`, order.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ERA5CDSHistory{}
+	for rows.Next() {
+		b, err := scanERA5Batch(rows, order)
+		if err != nil {
+			return nil, err
+		}
+		item := ERA5CDSHistory{ID: b.ID, Stage: b.Stage, Start: formatTime(b.Start), End: formatTime(b.End), ERA5Timing: b.ERA5Timing}
+		if v := b.Submission.Inputs["variable"]; len(v) > 0 {
+			if err := json.Unmarshal(v, &item.Variables); err != nil {
+				return nil, err
+			}
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }

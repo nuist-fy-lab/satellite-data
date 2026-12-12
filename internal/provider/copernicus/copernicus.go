@@ -303,6 +303,8 @@ type Job struct {
 	ProcessID string `json:"processID,omitempty"`
 	Status    string `json:"status"`
 	Created   string `json:"created,omitempty"`
+	Started   string `json:"started,omitempty"`
+	Finished  string `json:"finished,omitempty"`
 	Updated   string `json:"updated,omitempty"`
 }
 

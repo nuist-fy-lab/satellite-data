@@ -25,16 +25,18 @@ type TaskSpec = dataplanemodel.TaskSpec
 type TaskStatus = dataplanemodel.TaskStatus
 
 type Task struct {
-	ID           int64  `json:"id"`
-	Key          string `json:"key"`
-	SourceID     string `json:"source_id"`
-	CollectionID string `json:"collection_id"`
-	GranuleID    string `json:"granule_id"`
-	AssetID      string `json:"asset_id"`
-	Name         string `json:"name"`
-	State        string `json:"state"`
-	LastError    string `json:"last_error,omitempty"`
-	ArchivePath  string `json:"archive_path,omitempty"`
+	DownloadStartedAt  time.Time `json:"download_started_at,omitzero"`
+	DownloadFinishedAt time.Time `json:"download_finished_at,omitzero"`
+	ID                 int64     `json:"id"`
+	Key                string    `json:"key"`
+	SourceID           string    `json:"source_id"`
+	CollectionID       string    `json:"collection_id"`
+	GranuleID          string    `json:"granule_id"`
+	AssetID            string    `json:"asset_id"`
+	Name               string    `json:"name"`
+	State              string    `json:"state"`
+	LastError          string    `json:"last_error,omitempty"`
+	ArchivePath        string    `json:"archive_path,omitempty"`
 }
 
 type ProviderStatus = dataplanemodel.ProviderStatus

@@ -621,6 +621,10 @@ func openPostgres(dsn, tempTablespace string) (*Store, error) {
 			return nil, fmt.Errorf("initialize PostgreSQL satellite state: %w", err)
 		}
 	}
+	if err := ensureERA5TimingColumns(db, true); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if _, err := db.ExecContext(ctx, `ALTER TABLE download_requests
 		ADD COLUMN IF NOT EXISTS selection_json TEXT NOT NULL DEFAULT '{}',
 		ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`); err != nil {

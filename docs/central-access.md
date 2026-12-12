@@ -219,14 +219,26 @@ The archive uses the 0.25° grid between 60°S and 60°N. Orders from the hourly
 ERA5 form extend these files and skip existing combinations of hour and level.
 Eligible fields use Earth Engine first. The CDS receives only outstanding
 selections. A coverage variable in each NetCDF records which slots have data.
-The daily ERA5 pipelines admit up to 64 GEE batches and one CDS batch across
+The daily ERA5 pipelines admit up to 64 GEE batches and one upstream CDS request across
 hourly single-level and pressure-level orders. GEE uses the supported cells
 of a pressure-level request and CDS plans the remaining pressure levels on a
 separate cursor. A GEE batch that needs CDS fallback releases its GEE slot
 and waits for a CDS slot. Existing upstream jobs keep their original selections.
-CDS batches keep individual job IDs and advance through submission, result
-preparation, transfer and archive independently. The reanalysis order details
-show the requested date range and the batches generated so far.
+A successful CDS result releases the upstream slot as soon as its state is
+persisted. Up to two result transfers (including verification) and one daily
+archive merge can run alongside the next upstream request. Only a successful
+merge completes the batch.
+
+`GET /api/v1/downloads/{id}?details=1` returns `cds_timings` for active and
+finished daily CDS jobs. Times are UTC. `submitted_at`, `running_at` and
+`ready_at` use CDS creation, start and finish timestamps when available,
+otherwise the first observed acceptance, running and successful states.
+Polling every 15 seconds can miss a short running phase. Missing times,
+including unavailable historical data, are omitted. `download_started_at`
+records the first transfer attempt, `download_finished_at` the successful
+transfer before verification, and `archived_at` the completed daily merge.
+The download interval includes retries. The interval from download completion
+to archive completion includes verification and waiting for the merge worker.
 
 For GEE failures, inspect `$XDG_STATE_HOME/satellite-data/era5-gee-failures.jsonl`
 (default `~/.local/state/satellite-data/era5-gee-failures.jsonl`) on the control

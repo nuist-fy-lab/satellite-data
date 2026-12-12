@@ -29,9 +29,9 @@ func (c *Coordinator) runERA5Batches(ctx context.Context) {
 		{"submit", 1, c.submitERA5Batch},
 		{"cancel", 1, c.cancelERA5Batch},
 		{"poll", 3, c.pollERA5Batch},
-		{"result", 2, c.queueERA5Transfer},
-		{"transfer", 2, c.pollERA5Transfer},
-		{"archive", 1, c.archiveERA5Batch},
+		{"result", state.ERA5TransferLimit, c.queueERA5Transfer},
+		{"transfer", state.ERA5TransferLimit, c.pollERA5Transfer},
+		{"archive", state.ERA5ArchiveLimit, c.archiveERA5Batch},
 	} {
 		for range phase.workers {
 			c.wg.Go(func() { c.era5BatchLoop(ctx, phase.name, phase.step) })
@@ -164,12 +164,51 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 	job, err := c.onDemand.Submit(ctx, part.Submission)
 	if job.ID != "" {
 		part.Stage, part.JobID = "submitted", job.ID
+		part.ERA5Timing = state.ERA5Timing{SubmittedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		observeCDSTimes(part, job)
+		if job.Status == "successful" {
+			part.Stage = "result_ready"
+			return 0, nil
+		}
+		if job.Status == "running" {
+			part.Stage = "upstream_running"
+		}
 		return era5CDSPollInterval, nil
 	}
 	if err == nil {
 		err = copernicus.ErrSubmissionUncertain
 	}
 	return 0, err
+}
+
+// CDS also emits timezone-less UTC timestamps. Never infer a running time
+// from completion when a short job skipped the running poll.
+func cdsTime(raw string) string {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, raw); err == nil && !t.IsZero() {
+			return t.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	return ""
+}
+
+func observeCDSTimes(part *state.ERA5Batch, job copernicus.Job) {
+	if created := cdsTime(job.Created); created != "" {
+		part.SubmittedAt = created
+	}
+	if started := cdsTime(job.Started); started != "" {
+		part.RunningAt = started
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if job.Status == "running" && part.RunningAt == "" {
+		part.RunningAt = now
+	}
+	if job.Status == "successful" && part.ReadyAt == "" {
+		part.ReadyAt = cdsTime(job.Finished)
+		if part.ReadyAt == "" {
+			part.ReadyAt = now
+		}
+	}
 }
 
 func (c *Coordinator) cancelERA5Batch(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
@@ -190,6 +229,7 @@ func (c *Coordinator) cancelERA5Batch(ctx context.Context, part *state.ERA5Batch
 			return 0, err
 		}
 	}
+	observeCDSTimes(part, job)
 	switch job.Status {
 	case "successful":
 		part.Stage = "result_ready"
@@ -199,6 +239,7 @@ func (c *Coordinator) cancelERA5Batch(ctx context.Context, part *state.ERA5Batch
 		}
 		slog.Info("retired ERA5 CDS job", "batch", part.ID, "status", job.Status)
 		part.JobID, part.Stage = "", "cds_wait"
+		part.ERA5Timing = state.ERA5Timing{}
 	default:
 		return 0, fmt.Errorf("unconfirmed CDS cancellation: %q", job.Status)
 	}
@@ -210,6 +251,7 @@ func (c *Coordinator) pollERA5Batch(ctx context.Context, part *state.ERA5Batch) 
 	if err != nil {
 		return 0, err
 	}
+	observeCDSTimes(part, job)
 	switch job.Status {
 	case "successful":
 		part.Stage = "result_ready"
@@ -243,7 +285,18 @@ func (c *Coordinator) era5TransferTask(ctx context.Context, part *state.ERA5Batc
 	if err != nil {
 		return downloader.Task{}, err
 	}
-	return c.downloader.Task(ctx, id)
+	task, err := c.downloader.Task(ctx, id)
+	if err == nil {
+		if !task.DownloadStartedAt.IsZero() {
+			part.DownloadStartedAt = task.DownloadStartedAt.UTC().Format(time.RFC3339Nano)
+		}
+		if !task.DownloadFinishedAt.IsZero() {
+			part.DownloadFinishedAt = task.DownloadFinishedAt.UTC().Format(time.RFC3339Nano)
+		} else if task.State != "done" {
+			part.DownloadFinishedAt = ""
+		}
+	}
+	return task, err
 }
 
 func (c *Coordinator) pollERA5Transfer(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
@@ -289,6 +342,7 @@ func (c *Coordinator) archiveERA5Batch(ctx context.Context, part *state.ERA5Batc
 		}
 		return 0, err
 	}
+	part.ArchivedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	part.Stage = "done"
 	return 0, nil
 }
