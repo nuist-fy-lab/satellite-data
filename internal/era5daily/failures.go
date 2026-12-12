@@ -12,12 +12,16 @@ import (
 
 // Only pass diagnostic codes here, never upstream error text or URLs.
 type GEEFailure struct {
-	Reason  string `json:"reason"`
-	Hours   []int  `json:"hours_utc"`
-	Attempt int    `json:"attempt,omitempty"`
-	Route   string `json:"route,omitempty"`
-	Status  int    `json:"http_status,omitempty"`
-	Outcome string `json:"outcome"`
+	DurationMS int64  `json:"duration_ms"`
+	Received   int64  `json:"received_bytes"`
+	Expected   int64  `json:"expected_bytes,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	Reason     string `json:"reason"`
+	Hours      []int  `json:"hours_utc"`
+	Attempt    int    `json:"attempt,omitempty"`
+	Route      string `json:"route,omitempty"`
+	Status     int    `json:"http_status,omitempty"`
+	Outcome    string `json:"outcome"`
 }
 
 func (p *GEEProgress) RecordFailure(event GEEFailure) {

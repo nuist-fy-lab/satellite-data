@@ -154,6 +154,7 @@ func TestGEERasterUsesSelectedEgressAndCountsAsERA5(t *testing.T) {
 	service.ConfigureDownloadEgress(&egress.Config{Routes: []egress.Route{
 		{ID: "vwan3", Proxy: "socks5://127.0.0.1:14883", PublicIP: "192.0.2.3"},
 	}})
+	raster := testGEERaster()
 	var routePorts []string
 	service.clientFactory = func(proxy *url.URL) *http.Client {
 		if proxy == nil || (proxy.Port() != "17981" && proxy.Port() != "17982") {
@@ -171,7 +172,7 @@ func TestGEERasterUsesSelectedEgressAndCountsAsERA5(t *testing.T) {
 			if proxy.Port() == "17981" {
 				return reply(http.StatusBadGateway, "proxy failure"), nil
 			}
-			return reply(http.StatusOK, "\x93NUMPYraster"), nil
+			return reply(http.StatusOK, raster), nil
 		})}
 	}
 	runtime := &era5daily.Runtime{FailureLog: filepath.Join(t.TempDir(), "failure.jsonl")}
@@ -200,7 +201,7 @@ func TestGEERasterUsesSelectedEgressAndCountsAsERA5(t *testing.T) {
 		t.Fatalf("incorrect failure history: %+v %+v", failed, recovered)
 	}
 	status := service.DownloadEgressStatus()[1]
-	if status.ActiveTransfers != 0 || status.ActiveBySrc["era5"] != 0 || runtime.GEEActivity()[0].Bytes != int64(len("\x93NUMPYraster")) {
+	if status.ActiveTransfers != 0 || status.ActiveBySrc["era5"] != 0 || runtime.GEEActivity()[0].Bytes != int64(len(raster)) {
 		t.Fatalf("GEE transfer not metered or released: %+v", status)
 	}
 }

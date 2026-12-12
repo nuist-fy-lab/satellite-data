@@ -1,10 +1,10 @@
 package central
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -105,9 +106,10 @@ func (s *Service) fetchERA5Hour(ctx context.Context, project string, token *oaut
 	for attempt := 0; ; attempt++ {
 		var status int
 		var route string
-		status, route, err = s.requestERA5Hour(ctx, project, token, at, batch, staging, progress)
+		event := era5daily.GEEFailure{Hours: []int{at.Hour()}, Attempt: attempt + 1}
+		status, route, err = s.requestERA5Hour(ctx, project, token, at, batch, staging, progress, &event)
 		transient := status == 0 || status == http.StatusOK || status == http.StatusTooManyRequests || status >= 500
-		event := era5daily.GEEFailure{Hours: []int{at.Hour()}, Attempt: attempt + 1, Status: status, Route: route}
+		event.Status, event.Route = status, route
 		if err == nil {
 			if attempt > 0 {
 				event.Reason, event.Outcome = "retry", "recovered"
@@ -135,11 +137,26 @@ func (s *Service) fetchERA5Hour(ctx context.Context, project string, token *oaut
 	}
 }
 
+type geeRasterError string
+
+func (e geeRasterError) Error() string { return string(e) }
+
 var (
-	errGEENetwork    = errors.New("GEE ERA5 pixel request failed")
-	errGEETimeout    = errors.New("GEE ERA5 pixel request timed out")
-	errGEEPayload    = errors.New("GEE ERA5 payload is not a supported NPY raster")
-	errGEEIncomplete = errors.New("GEE ERA5 raster incomplete")
+	errGEENetwork = errors.New("GEE ERA5 pixel request failed")
+	errGEETimeout = errors.New("GEE ERA5 pixel request timed out")
+)
+
+const (
+	errGEEPayload    geeRasterError = "invalid_npy"
+	errGEEIncomplete geeRasterError = "incomplete_raster"
+	errGEEShape      geeRasterError = "invalid_npy_shape"
+	errGEEDtype      geeRasterError = "invalid_npy_dtype"
+	errGEEBands      geeRasterError = "invalid_npy_bands"
+	errGEEExcess     geeRasterError = "extra_raster_bytes"
+	errGEETooLarge   geeRasterError = "raster_too_large"
+	errGEEOpen       geeRasterError = "local_open"
+	errGEEWrite      geeRasterError = "local_write"
+	errGEEClose      geeRasterError = "local_close"
 )
 
 type geeHTTPError struct {
@@ -183,6 +200,7 @@ func geeResponseError(response *http.Response) error {
 
 func geeFailureReason(ctx context.Context, err error, status int, route string) string {
 	var response *geeHTTPError
+	var raster geeRasterError
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "batch_timeout"
@@ -194,10 +212,8 @@ func geeFailureReason(ctx context.Context, err error, status int, route string) 
 		return "request_timeout"
 	case errors.Is(err, errGEENetwork):
 		return "network"
-	case errors.Is(err, errGEEPayload):
-		return "invalid_npy"
-	case errors.Is(err, errGEEIncomplete):
-		return "incomplete_raster"
+	case errors.As(err, &raster):
+		return string(raster)
 	case errors.As(err, &response):
 		return response.reason
 	case status >= 300:
@@ -207,7 +223,7 @@ func geeFailureReason(ctx context.Context, err error, status int, route string) 
 	}
 }
 
-func (s *Service) requestERA5Hour(ctx context.Context, project string, token *oauth2.Token, at time.Time, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress) (int, string, error) {
+func (s *Service) requestERA5Hour(ctx context.Context, project string, token *oauth2.Token, at time.Time, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress, event *era5daily.GEEFailure) (int, string, error) {
 	select {
 	case s.geeRequests <- struct{}{}:
 		defer func() { <-s.geeRequests }()
@@ -222,14 +238,16 @@ func (s *Service) requestERA5Hour(ctx context.Context, project string, token *oa
 	progress.StartRequest()
 	defer progress.FinishRequest()
 	file := filepath.Join(staging, fmt.Sprintf("%02d.npy", at.Hour()))
-	status, err := geeERA5Pixels(ctx, client, project, token, at, batch.Variable, batch.Levels, file, progress, func(n int) {
+	start := time.Now()
+	status, err := geeERA5Pixels(ctx, client, project, token, at, batch.Variable, batch.Levels, file, progress, event, func(n int) {
 		s.geeEgress.RecordSourceBytes(geeTraffic, routeID, n)
 	})
+	event.DurationMS = time.Since(start).Milliseconds()
 	if ctx.Err() == nil {
 		switch {
 		case status >= 500:
 			s.geeEgress.MarkSourceFailure(geeTraffic, routeID, status)
-		case status == 0 && err != nil:
+		case errors.Is(err, errGEENetwork) || errors.Is(err, errGEETimeout):
 			client.CloseIdleConnections()
 			s.geeEgress.MarkNetworkFailure(geeTraffic, routeID)
 		}
@@ -256,7 +274,7 @@ func geeRasterClient(client *http.Client) *http.Client {
 	return &isolated
 }
 
-func geeERA5Pixels(ctx context.Context, client *http.Client, project string, token *oauth2.Token, at time.Time, variable era5daily.Variable, levels []int, file string, progress io.Writer, record func(int)) (int, error) {
+func geeERA5Pixels(ctx context.Context, client *http.Client, project string, token *oauth2.Token, at time.Time, variable era5daily.Variable, levels []int, file string, progress io.Writer, event *era5daily.GEEFailure, record func(int)) (int, error) {
 	value := func(v any) any { return map[string]any{"constantValue": v} }
 	call := func(name string, arguments map[string]any) any {
 		return map[string]any{"functionInvocationValue": map[string]any{"functionName": name, "arguments": arguments}}
@@ -278,7 +296,7 @@ func geeERA5Pixels(ctx context.Context, client *http.Client, project string, tok
 	payload, err := json.Marshal(map[string]any{
 		"expression": map[string]any{"result": "0", "values": map[string]any{"0": root}},
 		"fileFormat": "NPY",
-		"grid": map[string]any{"crsCode": "EPSG:4326", "dimensions": map[string]int{"width": 1440, "height": 481},
+		"grid": map[string]any{"crsCode": "EPSG:4326", "dimensions": map[string]int{"width": geeWidth, "height": geeHeight},
 			"affineTransform": map[string]float64{"scaleX": .25, "scaleY": -.25, "translateX": -180.125, "translateY": 60.125}},
 	})
 	if err != nil {
@@ -292,33 +310,104 @@ func geeERA5Pixels(ctx context.Context, client *http.Client, project string, tok
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		var network net.Error
-		if errors.As(err, &network) && network.Timeout() {
-			return 0, errGEETimeout
-		}
-		return 0, errGEENetwork
+		return 0, geeTransportError(err, event)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, geeResponseError(resp)
 	}
-	const maxBytes = 16 << 20
-	body := bufio.NewReader(io.LimitReader(resp.Body, maxBytes+1))
-	magic, err := body.Peek(len("\x93NUMPY"))
-	if err != nil || !bytes.Equal(magic, []byte("\x93NUMPY")) {
-		return resp.StatusCode, errGEEPayload
+	return resp.StatusCode, saveGEERaster(resp.Body, file, bands, event, rasterBytes{progress, record})
+}
+
+// Only emit fixed codes. The underlying URL error may contain project or proxy details.
+func geeTransportError(err error, event *era5daily.GEEFailure) error {
+	var network net.Error
+	var dns *net.DNSError
+	var op *net.OpError
+	var cert *tls.CertificateVerificationError
+	var tlsRecord tls.RecordHeaderError
+	switch {
+	case errors.As(err, &network) && network.Timeout():
+		event.Detail = "timeout"
+		return errGEETimeout
+	case errors.As(err, &dns):
+		event.Detail = "dns"
+	case errors.Is(err, syscall.ECONNRESET):
+		event.Detail = "connection_reset"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		event.Detail = "connection_refused"
+	case errors.Is(err, syscall.EPIPE):
+		event.Detail = "broken_pipe"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		event.Detail = "unexpected_eof"
+	case errors.Is(err, io.EOF):
+		event.Detail = "eof"
+	case errors.As(err, &cert) || errors.As(err, &tlsRecord) || strings.Contains(err.Error(), "tls:"):
+		event.Detail = "tls"
+	case errors.As(err, &op) && (op.Op == "proxyconnect" || strings.Contains(op.Op, "socks")):
+		event.Detail = "proxy_connect"
+	default:
+		event.Detail = "transport_other"
 	}
+	return errGEENetwork
+}
+
+func saveGEERaster(body io.Reader, file string, bands []string, event *era5daily.GEEFailure, meter io.Writer) error {
 	out, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
-		return resp.StatusCode, err
+		return errGEEOpen
 	}
-	written, err := io.Copy(out, io.TeeReader(body, rasterBytes{progress, record}))
-	closeErr := out.Close()
-	if err != nil || closeErr != nil || written > maxBytes {
+	err = copyGEERaster(body, out, bands, event, meter)
+	if closeErr := out.Close(); closeErr != nil && err == nil {
+		err = errGEEClose
+	}
+	if err != nil {
 		_ = os.Remove(file)
-		return resp.StatusCode, fmt.Errorf("%w after %d bytes", errGEEIncomplete, written)
 	}
-	return resp.StatusCode, nil
+	return err
+}
+
+// Capture write errors separately from HTTP body errors, including during header reads.
+type geeRasterWriter struct {
+	out   io.Writer
+	event *era5daily.GEEFailure
+	err   error
+}
+
+func (w *geeRasterWriter) Write(p []byte) (int, error) {
+	w.event.Received += int64(len(p))
+	n, err := w.out.Write(p)
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
+}
+
+func copyGEERaster(body io.Reader, out io.Writer, bands []string, event *era5daily.GEEFailure, meter io.Writer) error {
+	writer := &geeRasterWriter{out: io.MultiWriter(meter, out), event: event}
+	r := io.TeeReader(io.LimitReader(body, geeMaxBytes+1), writer)
+	expected, err := geeNPYSize(r, bands)
+	event.Expected = expected
+	if err == nil && expected <= geeMaxBytes && writer.err == nil {
+		_, err = io.Copy(io.Discard, r)
+	}
+	var raster geeRasterError
+	switch {
+	case writer.err != nil:
+		return errGEEWrite
+	case errors.As(err, &raster):
+		return err
+	case err != nil:
+		return geeTransportError(err, event)
+	case expected > geeMaxBytes || event.Received > geeMaxBytes:
+		return errGEETooLarge
+	case event.Received < expected:
+		return errGEEIncomplete
+	case event.Received > expected:
+		return errGEEExcess
+	}
+	return nil
 }
 
 type rasterBytes struct {
