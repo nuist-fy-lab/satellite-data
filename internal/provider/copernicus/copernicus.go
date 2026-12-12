@@ -349,6 +349,14 @@ var validJobID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 func ValidJobID(id string) bool { return validJobID.MatchString(id) }
 
 func (p *Provider) Job(ctx context.Context, id string) (Job, error) {
+	return p.jobRequest(ctx, http.MethodGet, id)
+}
+
+func (p *Provider) CancelJob(ctx context.Context, id string) (Job, error) {
+	return p.jobRequest(ctx, http.MethodDelete, id)
+}
+
+func (p *Provider) jobRequest(ctx context.Context, method, id string) (Job, error) {
 	if !ValidJobID(id) {
 		return Job{}, fmt.Errorf("%w: invalid job id", ErrInvalidRequest)
 	}
@@ -356,7 +364,7 @@ func (p *Provider) Job(ctx context.Context, id string) (Job, error) {
 		return Job{}, ErrCredentialsRequired
 	}
 	var job Job
-	err := p.request(ctx, http.MethodGet, p.base+"/retrieve/v1/jobs/"+id, nil, p.token, &job)
+	err := p.request(ctx, method, p.base+"/retrieve/v1/jobs/"+id, nil, p.token, &job)
 	if err == nil && (job.ID != id || job.Status == "") {
 		err = errors.New(storeName(p.source) + " returned an invalid job")
 	}

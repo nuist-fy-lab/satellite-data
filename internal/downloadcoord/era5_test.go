@@ -27,6 +27,46 @@ type fakeCDS struct {
 	submitError error
 }
 
+type cancellingCDS struct {
+	fakeCDS
+	status    string
+	cancelled bool
+}
+
+func (f *cancellingCDS) Job(context.Context, string, string) (copernicus.Job, error) {
+	return copernicus.Job{ID: "old", Status: f.status}, nil
+}
+
+func (f *cancellingCDS) CancelERA5Job(context.Context, string) (copernicus.Job, error) {
+	f.cancelled = true
+	return copernicus.Job{ID: "old", Status: "dismissed"}, f.submitError
+}
+
+func TestCancelERA5Batch(t *testing.T) {
+	for _, tc := range []struct {
+		status, stage string
+		cancel, fail  bool
+	}{
+		{"accepted", "cds_wait", true, false}, {"successful", "result_ready", false, false},
+		{"running", "cancel_requested", true, true}, {"rejected", "cds_wait", false, false},
+	} {
+		source := &cancellingCDS{status: tc.status}
+		if tc.fail {
+			source.submitError = errors.New("unconfirmed")
+		}
+		c := Coordinator{onDemand: source}
+		var b state.ERA5Batch
+		b.Order.SourceID = copernicus.ERA5
+		b.Stage, b.JobID = "cancel_requested", "old"
+		b.Submission.Inputs = map[string]json.RawMessage{"day": json.RawMessage(`["01"]`)}
+		_, err := c.cancelERA5Batch(t.Context(), &b)
+		if (err != nil) != tc.fail || b.Stage != tc.stage || source.cancelled != tc.cancel ||
+			(b.JobID == "") != (tc.stage == "cds_wait") || (b.Submission.Inputs["day"] == nil) != (tc.stage == "cds_wait") {
+			t.Fatalf("%s: %+v %v", tc.status, b, err)
+		}
+	}
+}
+
 func (f *fakeCDS) Process(_ context.Context, collection string) (copernicus.Process, error) {
 	if collection == "cams:"+copernicus.EAC4 {
 		return copernicus.Process{

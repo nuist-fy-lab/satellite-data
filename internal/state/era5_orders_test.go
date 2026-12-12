@@ -74,22 +74,8 @@ func TestERA5DailyOrdersScheduleAlongsideOverlappingOrders(t *testing.T) {
 			t.Fatalf("could not reserve a CDS batch: %t %v", ok, err)
 		}
 	}
-	reserve(disjoint)
-	reserve(pressure)
-	if batch, ok, err := s.ClaimERA5Batch(ctx, "submit"); err != nil || !ok || batch.Order.ID != disjoint.ID {
-		t.Fatalf("a queued CDS job blocked a new submission: %+v %t %v", batch, ok, err)
-	}
-	batch, ok, err := s.ClaimERA5Batch(ctx, "submit")
-	if err != nil || !ok || batch.Order.ID != pressure.ID {
-		t.Fatalf("failed to claim the pressure batch: %+v %t %v", batch, ok, err)
-	}
-	batch.Stage, batch.JobID = "upstream_queued", "q-job"
-	if err := s.UpdateERA5Batch(ctx, batch, 0); err != nil {
-		t.Fatal(err)
-	}
-	status, err := s.RecentERA5Orders(ctx, "")
-	if err != nil || len(status) != 4 || status[1].ID != pressure.ID || status[1].Stage != "upstream_queued" {
-		t.Fatalf("ERA5 queue lost upstream state: %+v, %v", status, err)
+	if ok, err := s.ReserveERA5Batch(ctx, disjoint, OnDemandPart{Stage: "pending", Start: disjoint.Start, End: disjoint.End}); err != nil || ok {
+		t.Fatalf("accepted CDS job must block another submission: %t %v", ok, err)
 	}
 	if err := s.AdvanceERA5Plan(ctx, first, first.End, first.End, 1, 0); err != nil {
 		t.Fatal(err)
@@ -108,6 +94,28 @@ func TestERA5DailyOrdersScheduleAlongsideOverlappingOrders(t *testing.T) {
 	complete, err := s.DownloadRequest(ctx, first.ID)
 	if err != nil || complete.State != "done" || complete.FilesDone != 2 {
 		t.Fatalf("daily order lost archive progress: %+v, %v", complete, err)
+	}
+	reserve(disjoint)
+	next, ok, err := s.ClaimERA5Batch(ctx, "submit")
+	if err != nil || !ok || next.Order.ID != disjoint.ID {
+		t.Fatalf("next CDS job not admitted: %+v %v", next, err)
+	}
+	next.Stage = "done"
+	if err := s.UpdateERA5Batch(ctx, next, 0); err != nil {
+		t.Fatal(err)
+	}
+	reserve(pressure)
+	batch, ok, err := s.ClaimERA5Batch(ctx, "submit")
+	if err != nil || !ok || batch.Order.ID != pressure.ID {
+		t.Fatalf("failed to claim the pressure batch: %+v %t %v", batch, ok, err)
+	}
+	batch.Stage, batch.JobID = "upstream_queued", "q-job"
+	if err := s.UpdateERA5Batch(ctx, batch, 0); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.RecentERA5Orders(ctx, "")
+	if err != nil || len(status) != 4 || status[1].ID != pressure.ID || status[1].Stage != "upstream_queued" {
+		t.Fatalf("ERA5 queue lost upstream state: %+v, %v", status, err)
 	}
 
 }
@@ -323,10 +331,6 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			if err := s.UpdateERA5Batch(ctx, queued, 0); err != nil {
 				t.Fatal(err)
 			}
-			uncertain := claim("submit")
-			if err := s.CheckpointERA5Submission(ctx, uncertain, uncertain.End); err != nil {
-				t.Fatal(err)
-			}
 			if err := s.RecoverDownloadRequests(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -334,29 +338,44 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			if restored.ID != queued.ID || restored.JobID != queued.JobID {
 				t.Fatalf("lost accepted CDS job: %+v", restored)
 			}
-			restored = claim("submit")
-			if restored.ID != uncertain.ID || restored.Stage != "submitting" {
-				t.Fatalf("lost uncertain submission checkpoint: %+v", restored)
-			}
 			pipeline, err = s.ERA5PipelineStatus(ctx, "")
-			if err != nil || pipeline.CDSInFlight != ERA5BatchLimit || pipeline.GEEInFlight != ERA5GEEBatchLimit-1 ||
-				pipeline.CDSWaiting != 1 || pipeline.Preparing != 1 {
+			if err != nil || pipeline.CDSInFlight != 1 || pipeline.CDSWaiting != 1 || pipeline.Preparing != 1 {
 				t.Fatalf("pipeline status %+v: %v", pipeline, err)
-			}
-			for range ERA5BatchLimit - 2 {
-				if batch := claim("submit"); batch.ID == fallback.ID {
-					t.Fatal("GEE fallback entered full CDS capacity")
-				}
 			}
 			if _, ok, err := s.ClaimERA5Batch(ctx, "submit"); ok || err != nil {
 				t.Fatalf("GEE fallback entered full CDS capacity: %t %v", ok, err)
 			}
-			queued.Stage = "done"
-			if err := s.UpdateERA5Batch(ctx, queued, 0); err != nil {
+			restored.Stage = "done"
+			if err := s.UpdateERA5Batch(ctx, restored, 0); err != nil {
 				t.Fatal(err)
 			}
-			if batch := claim("submit"); batch.ID != fallback.ID || batch.Stage != "pending" {
-				t.Fatalf("fallback did not take free CDS slot: %+v", batch)
+			for day := 1; day <= 31; day++ {
+				at := fallback.Start.AddDate(0, 0, day)
+				if _, err := s.writer.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage)
+					SELECT request_id,?,?,inputs_json,'cds_wait' FROM era5_daily_batches WHERE id=?`, formatTime(at), formatTime(at.AddDate(0, 0, 1)), fallback.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			uncertain := claim("submit")
+			if uncertain.ID != fallback.ID || !uncertain.Start.Equal(fallback.Start) {
+				t.Fatalf("wrong fallback: %+v", uncertain)
+			}
+			if !uncertain.End.Equal(start.AddDate(0, 1, 0)) {
+				t.Fatalf("wrong month boundary: %v", uncertain.End)
+			}
+			if err := s.CheckpointERA5Submission(ctx, uncertain, uncertain.Start.AddDate(0, 0, 5)); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RecoverDownloadRequests(ctx); err != nil {
+				t.Fatal(err)
+			}
+			restored = claim("submit")
+			if restored.ID != uncertain.ID || restored.Stage != "submitting" || !restored.End.Equal(uncertain.Start.AddDate(0, 0, 5)) {
+				t.Fatalf("lost uncertain submission checkpoint: %+v", restored)
+			}
+			pipeline, err = s.ERA5PipelineStatus(ctx, "")
+			if err != nil || pipeline.CDSWaiting != 2 || pipeline.GEEInFlight != ERA5GEEBatchLimit-1 {
+				t.Fatalf("lost remainder: %+v: %v", pipeline, err)
 			}
 		})
 	}

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const ERA5BatchLimit = 64
+const ERA5BatchLimit = 1
 const ERA5GEEBatchLimit = 64
 
 const activeERA5CDS = "stage NOT IN ('done','failed','gee_pending','cds_wait')"
@@ -215,6 +215,7 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 	stages := map[string]string{
 		"gee":      "'gee_pending'",
 		"submit":   "'pending','submitting','cds_wait'",
+		"cancel":   "'cancel_requested'",
 		"poll":     "'submitted','upstream_queued','upstream_running'",
 		"result":   "'result_ready'",
 		"transfer": "'transfer_queued','downloading','waiting_auth','verifying'",
@@ -229,8 +230,10 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 	err := s.db.QueryRowContext(ctx, `SELECT b.id,b.request_id,b.stage FROM era5_daily_batches b
 		JOIN download_requests r ON r.id=b.request_id WHERE b.claimed=0 AND r.`+liveERA5BatchOrder+`
 		AND b.stage IN (`+stages+`) AND b.next_attempt_ns<=?
+		AND (b.stage<>'pending' OR NOT EXISTS (SELECT 1 FROM era5_daily_batches x
+			WHERE `+activeERA5CDS+` AND (x.stage<>'pending' OR x.id<b.id)))
 		AND (b.stage<>'cds_wait' OR (SELECT count(*) FROM era5_daily_batches WHERE `+activeERA5CDS+`)< ?)
-		ORDER BY b.next_attempt_ns,b.id LIMIT 1`, now, ERA5BatchLimit).Scan(&id, &orderID, &stage)
+		ORDER BY CASE WHEN b.stage='cds_wait' THEN b.start_ts ELSE '' END,b.next_attempt_ns,b.id LIMIT 1`, now, ERA5BatchLimit).Scan(&id, &orderID, &stage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ERA5Batch{}, false, nil
 	}
@@ -261,6 +264,9 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 		if err != nil {
 			return ERA5Batch{}, false, err
 		}
+		if err := mergeERA5Waiting(ctx, tx, &batch, now); err != nil {
+			return ERA5Batch{}, false, err
+		}
 		err = tx.Commit()
 		return batch, err == nil, err
 	}
@@ -272,6 +278,39 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 		return ERA5Batch{}, false, nil
 	}
 	return batch, err == nil, err
+}
+
+// Combine consecutive identical GEE gaps under the admission lock. The
+// submission checkpoint splits the range again if the live schema requires it.
+func mergeERA5Waiting(ctx context.Context, tx *sql.Tx, batch *ERA5Batch, now int64) error {
+	if _, dated := batch.Submission.Inputs["day"]; dated || batch.JobID != "" {
+		return nil
+	}
+	limit := time.Date(batch.Start.Year(), batch.Start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	original := batch.End
+	for batch.End.Before(limit) {
+		var end string
+		err := tx.QueryRowContext(ctx, `DELETE FROM era5_daily_batches WHERE id=(
+			SELECT id FROM era5_daily_batches WHERE request_id=? AND stage='cds_wait'
+			AND job_id='' AND claimed=0 AND next_attempt_ns<=? AND start_ts=? AND end_ts>start_ts AND end_ts<=?
+			AND inputs_json=(SELECT inputs_json FROM era5_daily_batches WHERE id=?) ORDER BY id LIMIT 1
+		) RETURNING end_ts`, batch.Order.ID, now, formatTime(batch.End), formatTime(limit), batch.ID).Scan(&end)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		next := parseDownloadTime(end)
+		if !next.After(batch.End) {
+			return errors.New("invalid ERA5 waiting range")
+		}
+		batch.End = next
+	}
+	if batch.End.Equal(original) {
+		return nil
+	}
+	return checkERA5Submission(tx.ExecContext(ctx, `UPDATE era5_daily_batches SET end_ts=? WHERE id=? AND claimed=1`, formatTime(batch.End), batch.ID))
 }
 
 func (s *Store) CheckpointERA5Submission(ctx context.Context, batch ERA5Batch, end time.Time) error {
@@ -429,7 +468,7 @@ func (s *Store) ERA5PipelineStatus(ctx context.Context, owner string) (ERA5Pipel
 	err := s.db.QueryRowContext(ctx, `SELECT
 		COUNT(CASE WHEN b.stage='gee_pending' AND b.claimed=0 THEN 1 END),
 		COUNT(CASE WHEN b.stage IN ('pending','submitting') THEN 1 END),
-		COUNT(CASE WHEN b.stage IN ('submitted','upstream_queued','upstream_running') THEN 1 END),
+		COUNT(CASE WHEN b.stage IN ('submitted','upstream_queued','upstream_running','cancel_requested') THEN 1 END),
 		COUNT(CASE WHEN b.stage='result_ready' THEN 1 END),
 		COUNT(CASE WHEN b.stage IN ('transfer_queued','waiting_auth') THEN 1 END),
 		COUNT(CASE WHEN b.stage='downloading' OR (b.stage='gee_pending' AND b.claimed=1) THEN 1 END),

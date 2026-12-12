@@ -114,6 +114,10 @@ func TestAsynchronousSubmissionJobAndResult(t *testing.T) {
 			if r.Header.Get("PRIVATE-TOKEN") != "test-only-placeholder" {
 				t.Error("unauthenticated job read")
 			}
+			if r.Method == http.MethodDelete {
+				fmt.Fprint(w, `{"jobID":"request-1","status":"dismissed"}`)
+				return
+			}
 			fmt.Fprint(w, `{"jobID":"request-1","status":"successful"}`)
 		case "/retrieve/v1/jobs/request-1/results":
 			if r.Header.Get("PRIVATE-TOKEN") != "test-only-placeholder" {
@@ -129,6 +133,9 @@ func TestAsynchronousSubmissionJobAndResult(t *testing.T) {
 	p := New(ERA5, server.Client())
 	p.base = server.URL
 	p.token = "test-only-placeholder"
+	if retired, err := p.CancelJob(t.Context(), "request-1"); err != nil || retired.Status != "dismissed" {
+		t.Fatalf("cancel: %+v %v", retired, err)
+	}
 	job, err := p.Submit(t.Context(), Submission{CollectionID: "era5:reanalysis-era5-pressure-levels", Inputs: map[string]json.RawMessage{
 		"variable": json.RawMessage(`["temperature"]`), "pressure_level": json.RawMessage(`["850"]`), "year": json.RawMessage(`["2025"]`),
 	}})

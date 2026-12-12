@@ -27,6 +27,7 @@ func (c *Coordinator) runERA5Batches(ctx context.Context) {
 	}{
 		{"gee", 8, c.fetchERA5BatchWithGEE},
 		{"submit", 1, c.submitERA5Batch},
+		{"cancel", 1, c.cancelERA5Batch},
 		{"poll", 3, c.pollERA5Batch},
 		{"result", 2, c.queueERA5Transfer},
 		{"transfer", 2, c.pollERA5Transfer},
@@ -63,6 +64,8 @@ func (c *Coordinator) era5BatchLoop(ctx context.Context, phase string, step era5
 			batch.LastError = err.Error()
 			var response *copernicus.HTTPError
 			switch {
+			case phase == "cancel":
+				// Keep the original job bound until the upstream outcome is known.
 			case errors.Is(err, copernicus.ErrSubmissionUncertain),
 				errors.Is(err, copernicus.ErrInvalidRequest),
 				errors.As(err, &response) && (response.Status == 400 || response.Status == 422):
@@ -169,6 +172,39 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 	return 0, err
 }
 
+func (c *Coordinator) cancelERA5Batch(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
+	source, ok := c.onDemand.(interface {
+		CancelERA5Job(context.Context, string) (copernicus.Job, error)
+	})
+	if !ok || part.Order.SourceID != copernicus.ERA5 || part.JobID == "" {
+		return 0, errors.New("cannot cancel unbound ERA5 job")
+	}
+	job, err := c.onDemand.Job(ctx, part.Order.SourceID, part.JobID)
+	if err != nil {
+		return 0, err
+	}
+	switch job.Status {
+	case "accepted", "running", "queued":
+		job, err = source.CancelERA5Job(ctx, part.JobID)
+		if err != nil {
+			return 0, err
+		}
+	}
+	switch job.Status {
+	case "successful":
+		part.Stage = "result_ready"
+	case "failed", "rejected", "dismissed", "cancelled":
+		for _, key := range []string{"year", "month", "day"} {
+			delete(part.Submission.Inputs, key)
+		}
+		slog.Info("retired ERA5 CDS job", "batch", part.ID, "status", job.Status)
+		part.JobID, part.Stage = "", "cds_wait"
+	default:
+		return 0, fmt.Errorf("unconfirmed CDS cancellation: %q", job.Status)
+	}
+	return 0, nil
+}
+
 func (c *Coordinator) pollERA5Batch(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
 	job, err := c.onDemand.Job(ctx, part.Order.SourceID, part.JobID)
 	if err != nil {
@@ -178,7 +214,7 @@ func (c *Coordinator) pollERA5Batch(ctx context.Context, part *state.ERA5Batch) 
 	case "successful":
 		part.Stage = "result_ready"
 		return 0, nil
-	case "failed", "dismissed", "cancelled":
+	case "failed", "rejected", "dismissed", "cancelled":
 		part.Stage = "failed"
 		return 0, fmt.Errorf("CDS job %s ended with status %s", part.JobID, job.Status)
 	case "accepted", "queued":

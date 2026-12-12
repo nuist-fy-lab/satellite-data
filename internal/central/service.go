@@ -476,6 +476,14 @@ func (s *Service) Process(ctx context.Context, collection string) (copernicus.Pr
 }
 
 func (s *Service) Job(ctx context.Context, source, id string) (copernicus.Job, error) {
+	return s.boundJob(ctx, source, id, false)
+}
+
+func (s *Service) CancelERA5Job(ctx context.Context, id string) (copernicus.Job, error) {
+	return s.boundJob(ctx, copernicus.ERA5, id, true)
+}
+
+func (s *Service) boundJob(ctx context.Context, source, id string, cancel bool) (copernicus.Job, error) {
 	binding, err := s.Store.Binding(ctx, source, id)
 	if err != nil {
 		return copernicus.Job{}, err
@@ -487,7 +495,12 @@ func (s *Service) Job(ctx context.Context, source, id string) (copernicus.Job, e
 	defer route.client.CloseIdleConnections()
 	s.Store.markUsed(ctx, route)
 	route.client.Timeout = 60 * time.Second
-	job, err := route.provider.Job(ctx, id)
+	var job copernicus.Job
+	if cancel {
+		job, err = route.provider.CancelJob(ctx, id)
+	} else {
+		job, err = route.provider.Job(ctx, id)
+	}
 	s.recordProviderOutcome(route, err)
 	return job, err
 }
