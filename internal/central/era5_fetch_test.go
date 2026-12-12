@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -172,7 +174,7 @@ func TestGEERasterUsesSelectedEgressAndCountsAsERA5(t *testing.T) {
 			return reply(http.StatusOK, "\x93NUMPYraster"), nil
 		})}
 	}
-	runtime := new(era5daily.Runtime)
+	runtime := &era5daily.Runtime{FailureLog: filepath.Join(t.TempDir(), "failure.jsonl")}
 	batch := era5daily.Batch{Start: "2024-01-01", Variable: era5daily.Variables[0], Hours: []int{0}, Levels: []int{0}}
 	progress, complete := runtime.StartGEE(1, 2, batch)
 	defer complete()
@@ -183,9 +185,43 @@ func TestGEERasterUsesSelectedEgressAndCountsAsERA5(t *testing.T) {
 	if len(routePorts) != 2 || routePorts[0] != "17981" || routePorts[1] != "17982" {
 		t.Fatalf("raster did not retry through a healthy proxy: %v", routePorts)
 	}
+	raw, err := os.ReadFile(runtime.FailureLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sensitive := range []string{"fixture", "proxy failure", "earthengine.googleapis.com", "192.0.2.3"} {
+		if strings.Contains(string(raw), sensitive) {
+			t.Fatal("sensitive request detail in journal")
+		}
+	}
+	var failed, recovered era5daily.GEEFailure
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	if decoder.Decode(&failed) != nil || decoder.Decode(&recovered) != nil || failed.Status != 502 || failed.Route != "gee-proxy-17981" || failed.Outcome != "retry" || failed.Attempt != 1 || recovered.Attempt != 2 || recovered.Outcome != "recovered" || recovered.Route != "gee-proxy-17982" {
+		t.Fatalf("incorrect failure history: %+v %+v", failed, recovered)
+	}
 	status := service.DownloadEgressStatus()[1]
 	if status.ActiveTransfers != 0 || status.ActiveBySrc["era5"] != 0 || runtime.GEEActivity()[0].Bytes != int64(len("\x93NUMPYraster")) {
 		t.Fatalf("GEE transfer not metered or released: %+v", status)
+	}
+}
+
+func TestGEEFailureReasonsRedactBody(t *testing.T) {
+	for _, tc := range []struct {
+		status        int
+		message, want string
+	}{
+		{400, "Image.select: Band pattern 'private' did not match any bands", "band_mismatch"},
+		{400, "Image.load: asset private not found", "image_missing_or_inaccessible"},
+		{403, "quota exceeded for private", "resource_exhausted"},
+		{429, "private", "rate_limited"},
+		{400, "private", "http_error"},
+	} {
+		res := reply(tc.status, `{"error":{"message":"`+tc.message+`"}}`)
+		err := geeResponseError(res)
+		res.Body.Close()
+		if got := geeFailureReason(t.Context(), err, tc.status, "gee-proxy-17981"); got != tc.want || strings.Contains(err.Error(), "private") {
+			t.Fatalf("got %s: %v", got, err)
+		}
 	}
 }
 

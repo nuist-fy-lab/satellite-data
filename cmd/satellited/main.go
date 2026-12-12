@@ -179,9 +179,10 @@ func main() {
 	centralService := central.NewService(centralStore)
 	centralService.ArchiveSHA256 = store.EarthCAREArchiveSHA256
 	centralService.DailyArchive = &era5daily.Runtime{
-		Root:   envOr("SATELLITE_ERA5_DAILY_ROOT", filepath.Join(*archiveRoot, "era5")),
-		Legacy: os.Getenv("SATELLITED_ERA5_ARCHIVE"),
-		Python: envOr("SATELLITE_ERA5_DAILY_PYTHON", "python3"),
+		FailureLog: filepath.Join(filepath.Dir(defaultStateDB()), "era5-gee-failures.jsonl"),
+		Root:       envOr("SATELLITE_ERA5_DAILY_ROOT", filepath.Join(*archiveRoot, "era5")),
+		Legacy:     os.Getenv("SATELLITED_ERA5_ARCHIVE"),
+		Python:     envOr("SATELLITE_ERA5_DAILY_PYTHON", "python3"),
 	}
 	centralService.DailyArchive.StartCalendarIndex(ctx, filepath.Join(filepath.Dir(runtimeConfig.AuthDB), "era5-calendar.json"))
 	centralService.ConfigureDownloadEgress(egressConfig)

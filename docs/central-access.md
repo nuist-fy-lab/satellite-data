@@ -219,7 +219,7 @@ The archive uses the 0.25° grid between 60°S and 60°N. Orders from the hourly
 ERA5 form extend these files and skip existing combinations of hour and level.
 Eligible fields use Earth Engine first. The CDS receives only outstanding
 selections. A coverage variable in each NetCDF records which slots have data.
-The two ERA5 download pipelines each admit up to 64 in-flight batches across
+The daily ERA5 pipelines admit up to 64 GEE batches and one CDS batch across
 hourly single-level and pressure-level orders. GEE uses the supported cells
 of a pressure-level request and CDS plans the remaining pressure levels on a
 separate cursor. A GEE batch that needs CDS fallback releases its GEE slot
@@ -227,6 +227,14 @@ and waits for a CDS slot. Existing upstream jobs keep their original selections.
 CDS batches keep individual job IDs and advance through submission, result
 preparation, transfer and archive independently. The reanalysis order details
 show the requested date range and the batches generated so far.
+
+For GEE failures, inspect `$XDG_STATE_HOME/satellite-data/era5-gee-failures.jsonl`
+(default `~/.local/state/satellite-data/era5-gee-failures.jsonl`) on the control
+plane. The journal rotates at 16 MiB and retains three previous files (.1 to .3).
+Group entries by order_id and batch_id. Each failed raster attempt records the
+UTC observation hours, variable, levels, route, HTTP status when available and
+reason code. A retry can recover; only `cds_fallback` lists the hours passed
+back to CDS. Batch-level failures such as OAuth and archive errors are separate.
 
 On the control-plane host, set `SATELLITE_ERA5_DAILY_PYTHON` to Python 3.11+
 with NumPy and netCDF4. `SATELLITE_ERA5_DAILY_ROOT` can override the default

@@ -145,22 +145,25 @@ func era5BatchSelection(collection string, part state.OnDemandPart) (era5daily.B
 }
 
 func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, orderID, batchID int64, batch era5daily.Batch) ([]int, error) {
+	progress, finish := c.daily.StartGEE(orderID, batchID, batch)
+	defer finish()
 	staging, err := os.MkdirTemp(c.daily.Root, ".gee-era5-")
 	if err != nil {
+		progress.RecordFailure(era5daily.GEEFailure{Reason: "staging_directory", Outcome: "batch_retry"})
 		return nil, err
 	}
 	defer os.RemoveAll(staging)
 	fetchCtx, cancel := context.WithTimeout(ctx, 14*time.Minute)
 	defer cancel()
-	progress, finish := c.daily.StartGEE(orderID, batchID, batch)
-	defer finish()
 	result, fetchErr := source.FetchDailyERA5(fetchCtx, batch, staging, progress)
 	if ctx.Err() != nil {
+		progress.RecordFailure(era5daily.GEEFailure{Reason: "interrupted", Outcome: "batch_retry"})
 		return nil, ctx.Err()
 	}
 	if len(result) > 0 {
 		progress.Archive()
 		if _, err := c.daily.MergeGEE(ctx, batch, result); err != nil {
+			progress.RecordFailure(era5daily.GEEFailure{Reason: "archive_merge", Outcome: "batch_retry"})
 			return nil, err
 		}
 	}
@@ -171,7 +174,15 @@ func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, 
 		}
 	}
 	if len(missing) > 0 {
-		slog.Info("ERA5 daily GEE fallback to CDS", "request", orderID, "batch", batchID, "day", batch.Start, "variable", batch.Variable.ID, "hours", len(missing), "error", fetchErr)
+		reason := "missing_hours"
+		if fetchErr != nil {
+			reason = "fetch_error"
+		}
+		if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+			reason = "batch_timeout"
+		}
+		progress.RecordFailure(era5daily.GEEFailure{Reason: reason, Hours: missing, Outcome: "cds_fallback"})
+		slog.Warn("ERA5 daily GEE fallback to CDS", "request", orderID, "batch", batchID, "day", batch.Start, "variable", batch.Variable.ID, "hours", missing, "reason", reason)
 	}
 	return missing, nil
 }

@@ -21,6 +21,9 @@ type GEEActivity struct {
 
 // GEEProgress counts the responses of one batch on the control plane.
 type GEEProgress struct {
+	runtime  *Runtime
+	batchID  int64
+	batch    Batch
 	mu       sync.Mutex
 	activity GEEActivity
 }
@@ -31,7 +34,7 @@ func (r *Runtime) StartGEE(orderID, batchID int64, batch Batch) (*GEEProgress, f
 	if r.gee == nil {
 		r.gee = make(map[int64]*GEEProgress)
 	}
-	progress := &GEEProgress{activity: GEEActivity{
+	progress := &GEEProgress{runtime: r, batchID: batchID, batch: batch, activity: GEEActivity{
 		OrderID: orderID, Variable: batch.Variable.Code, Day: batch.Start, StartedAt: time.Now().UTC(),
 		Stage: "downloading", Hours: len(batch.Hours),
 	}}

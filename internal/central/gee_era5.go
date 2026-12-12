@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +30,7 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 	files := make(map[int]string, len(batch.Hours))
 	credentials, err := s.Store.Pools(ctx)
 	if err != nil {
+		progress.RecordFailure(era5daily.GEEFailure{Reason: "credential_store", Outcome: "fetch_failed"})
 		return files, err
 	}
 	var ids []int64
@@ -37,15 +40,18 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 		}
 	}
 	if len(ids) == 0 {
+		progress.RecordFailure(era5daily.GEEFailure{Reason: "no_enabled_credential", Outcome: "fetch_failed"})
 		return files, errors.New("no enabled GEE credential")
 	}
 	slices.Sort(ids)
 	account, project, err := s.geeAccount(ctx, ids[0])
 	if err != nil {
+		progress.RecordFailure(era5daily.GEEFailure{Reason: "account_configuration", Outcome: "fetch_failed"})
 		return files, err
 	}
 	token, err := s.fetchGEEToken(ctx, account)
 	if err != nil {
+		progress.RecordFailure(era5daily.GEEFailure{Reason: "oauth_exchange", Outcome: "fetch_failed"})
 		return files, err
 	}
 	day, err := time.Parse(time.DateOnly, batch.Start)
@@ -98,9 +104,24 @@ func (s *Service) fetchERA5Hour(ctx context.Context, project string, token *oaut
 	defer func() { progress.FinishHour(err == nil) }()
 	for attempt := 0; ; attempt++ {
 		var status int
-		status, err = s.requestERA5Hour(ctx, project, token, at, batch, staging, progress)
+		var route string
+		status, route, err = s.requestERA5Hour(ctx, project, token, at, batch, staging, progress)
 		transient := status == 0 || status == http.StatusOK || status == http.StatusTooManyRequests || status >= 500
-		if err == nil || !transient || attempt == 2 || ctx.Err() != nil || s.geeConfigErr != nil {
+		event := era5daily.GEEFailure{Hours: []int{at.Hour()}, Attempt: attempt + 1, Status: status, Route: route}
+		if err == nil {
+			if attempt > 0 {
+				event.Reason, event.Outcome = "retry", "recovered"
+				progress.RecordFailure(event)
+			}
+			return nil
+		}
+		event.Reason = geeFailureReason(ctx, err, status, route)
+		event.Outcome = "retry"
+		if !transient || attempt == 2 || ctx.Err() != nil || s.geeConfigErr != nil {
+			event.Outcome = "fetch_failed"
+		}
+		progress.RecordFailure(event)
+		if event.Outcome == "fetch_failed" {
 			return err
 		}
 		timer := time.NewTimer(time.Duration(1<<attempt) * time.Second)
@@ -114,16 +135,88 @@ func (s *Service) fetchERA5Hour(ctx context.Context, project string, token *oaut
 	}
 }
 
-func (s *Service) requestERA5Hour(ctx context.Context, project string, token *oauth2.Token, at time.Time, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress) (int, error) {
+var (
+	errGEENetwork    = errors.New("GEE ERA5 pixel request failed")
+	errGEETimeout    = errors.New("GEE ERA5 pixel request timed out")
+	errGEEPayload    = errors.New("GEE ERA5 payload is not a supported NPY raster")
+	errGEEIncomplete = errors.New("GEE ERA5 raster incomplete")
+)
+
+type geeHTTPError struct {
+	status int
+	reason string
+}
+
+func (e *geeHTTPError) Error() string {
+	return fmt.Sprintf("GEE ERA5 pixel request returned HTTP %d (%s)", e.status, e.reason)
+}
+
+// The upstream message may include project identifiers. Keep only known categories.
+func geeResponseError(response *http.Response) error {
+	var body struct {
+		Error struct {
+			Message string
+			Status  string
+		}
+	}
+	_ = json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&body)
+	msg := strings.ToLower(body.Error.Message)
+	reason := "http_error"
+	switch {
+	case strings.Contains(msg, "band pattern") && strings.Contains(msg, "did not match"):
+		reason = "band_mismatch"
+	case strings.Contains(msg, "image.load") && strings.Contains(msg, "not found"):
+		reason = "image_missing_or_inaccessible"
+	case strings.Contains(msg, "quota") || body.Error.Status == "RESOURCE_EXHAUSTED":
+		reason = "resource_exhausted"
+	case response.StatusCode == http.StatusTooManyRequests:
+		reason = "rate_limited"
+	case response.StatusCode == http.StatusForbidden:
+		reason = "access_denied"
+	case response.StatusCode == http.StatusUnauthorized:
+		reason = "unauthorized"
+	case response.StatusCode >= 500:
+		reason = "upstream_unavailable"
+	}
+	return &geeHTTPError{response.StatusCode, reason}
+}
+
+func geeFailureReason(ctx context.Context, err error, status int, route string) string {
+	var response *geeHTTPError
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "batch_timeout"
+	case ctx.Err() != nil:
+		return "cancelled"
+	case route == "":
+		return "proxy_unavailable"
+	case errors.Is(err, errGEETimeout):
+		return "request_timeout"
+	case errors.Is(err, errGEENetwork):
+		return "network"
+	case errors.Is(err, errGEEPayload):
+		return "invalid_npy"
+	case errors.Is(err, errGEEIncomplete):
+		return "incomplete_raster"
+	case errors.As(err, &response):
+		return response.reason
+	case status >= 300:
+		return "http_error"
+	default:
+		return "local_io"
+	}
+}
+
+func (s *Service) requestERA5Hour(ctx context.Context, project string, token *oauth2.Token, at time.Time, batch era5daily.Batch, staging string, progress *era5daily.GEEProgress) (int, string, error) {
 	select {
 	case s.geeRequests <- struct{}{}:
 		defer func() { <-s.geeRequests }()
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return 0, "", ctx.Err()
 	}
 	client, routeID, release, err := s.geeRoute(ctx, true)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer release()
 	progress.StartRequest()
@@ -141,7 +234,7 @@ func (s *Service) requestERA5Hour(ctx context.Context, project string, token *oa
 			s.geeEgress.MarkNetworkFailure(geeTraffic, routeID)
 		}
 	}
-	return status, err
+	return status, routeID, err
 }
 
 func geeRasterClient(client *http.Client) *http.Client {
@@ -199,17 +292,21 @@ func geeERA5Pixels(ctx context.Context, client *http.Client, project string, tok
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, errors.New("GEE ERA5 pixel request failed")
+		var network net.Error
+		if errors.As(err, &network) && network.Timeout() {
+			return 0, errGEETimeout
+		}
+		return 0, errGEENetwork
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, fmt.Errorf("GEE ERA5 pixel request returned HTTP %d", resp.StatusCode)
+		return resp.StatusCode, geeResponseError(resp)
 	}
 	const maxBytes = 16 << 20
 	body := bufio.NewReader(io.LimitReader(resp.Body, maxBytes+1))
 	magic, err := body.Peek(len("\x93NUMPY"))
 	if err != nil || !bytes.Equal(magic, []byte("\x93NUMPY")) {
-		return resp.StatusCode, errors.New("GEE ERA5 payload is not a supported NPY raster")
+		return resp.StatusCode, errGEEPayload
 	}
 	out, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
@@ -219,7 +316,7 @@ func geeERA5Pixels(ctx context.Context, client *http.Client, project string, tok
 	closeErr := out.Close()
 	if err != nil || closeErr != nil || written > maxBytes {
 		_ = os.Remove(file)
-		return resp.StatusCode, fmt.Errorf("GEE ERA5 raster incomplete after %d bytes", written)
+		return resp.StatusCode, fmt.Errorf("%w after %d bytes", errGEEIncomplete, written)
 	}
 	return resp.StatusCode, nil
 }

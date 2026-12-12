@@ -17,9 +17,11 @@ import (
 var script string
 
 type Runtime struct {
-	Root   string
-	Legacy string
-	Python string
+	FailureLog string
+	logMu      sync.Mutex
+	Root       string
+	Legacy     string
+	Python     string
 
 	mu       sync.Mutex
 	gee      map[int64]*GEEProgress
