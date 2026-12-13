@@ -1,10 +1,12 @@
 package era5daily
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -23,9 +25,11 @@ type Runtime struct {
 	Legacy     string
 	Python     string
 
-	mu       sync.Mutex
-	gee      map[int64]*GEEProgress
-	calendar atomic.Pointer[CalendarSnapshot]
+	mu        sync.Mutex
+	gee       map[int64]*GEEProgress
+	calendar  atomic.Pointer[CalendarSnapshot]
+	indexMu   sync.Mutex
+	indexPath string
 }
 
 type Batch struct {
@@ -59,12 +63,44 @@ func (r *Runtime) run(ctx context.Context, action string, input any, result any)
 	payload["action"], _ = json.Marshal(action)
 	payload["root"], _ = json.Marshal(r.Root)
 	payload["archive_levels"], _ = json.Marshal(PressureLevels)
+	events := r.Calendar() != nil && (action == "cds" || action == "gee" || action == "plan")
+	if events {
+		payload["calendar_events"] = json.RawMessage("true")
+	}
 	data, _ = json.Marshal(payload)
 	command := exec.CommandContext(ctx, r.Python, "-c", script)
 	command.Stdin = bytes.NewReader(data)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
-	output, err := command.Output()
+	var output []byte
+	if events {
+		stream, e := command.StdoutPipe()
+		if e != nil {
+			return e
+		}
+		if e = command.Start(); e != nil {
+			return e
+		}
+		scanner := bufio.NewScanner(stream)
+		scanner.Buffer(nil, 16<<20)
+		for scanner.Scan() {
+			var message struct {
+				Update calendarFiles `json:"update"`
+			}
+			if e = json.Unmarshal(scanner.Bytes(), &message); e != nil {
+				break
+			}
+			if message.Update != nil {
+				r.applyDays(message.Update)
+				continue
+			}
+			output = append([]byte(nil), scanner.Bytes()...)
+		}
+		stream.Close()
+		err = errors.Join(e, scanner.Err(), command.Wait())
+	} else {
+		output, err = command.Output()
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

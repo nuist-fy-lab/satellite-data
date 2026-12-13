@@ -175,6 +175,13 @@ def daily_file(ds, var, day):
     return field, present, polar
 
 
+def coverage_masks(frames):
+    masks = {}
+    for _, hour, level in frames:
+        masks[level] = masks.get(level, 0) | (1 << hour)
+    return masks
+
+
 def merge_day(path, var, day, fields):
     path.parent.mkdir(parents=True, exist_ok=True)
     with (path.parent / ".era5-write.lock").open("a") as lock, ExitStack() as resources:
@@ -232,6 +239,8 @@ def merge_day(path, var, day, fields):
                 os.fsync(directory)
             finally:
                 os.close(directory)
+            if publish_day is not None:
+                publish_day(path, var, day, complete)
             return len(needed)
         finally:
             Path(temporary).unlink(missing_ok=True)
@@ -471,11 +480,12 @@ def calendar_index(request, root):
     latest = datetime.now(UTC).year
     for var in request["variables"]:
         identifier = var["id"]
-        old_days = previous.get(identifier, {})
+        old_days = previous.get(identifier) or {}
         directory = daily_path(root, var, date(2024, 1, 1)).parent.parent
         suffix = f'.{var["code"]}.nc'
         for year_dir in directory.glob("[0-9][0-9][0-9][0-9]"):
             for path in year_dir.glob(f"{year_dir.name}[0-9][0-9][0-9][0-9]{suffix}"):
+                old = None
                 try:
                     day = date.fromisoformat(path.name.removesuffix(suffix))
                     if not 1940 <= day.year <= latest:
@@ -499,16 +509,29 @@ def calendar_index(request, root):
                     files.setdefault(identifier, {})[key] = entry
                 except (OSError, ValueError, KeyError, AttributeError, IndexError, RuntimeError):
                     skipped += 1
+                    if old is not None:
+                        files.setdefault(identifier, {})[key] = old
     return {"files": files, "skipped": skipped}
 
 
+# The CLI emits committed days while still holding the writer lock, including
+# earlier days of a multi-day batch if a later conversion fails.
+publish_day = None
+
+
 def main():
-    global LEVELS
+    global LEVELS, publish_day
     request = json.load(sys.stdin)
     LEVELS = tuple(request["archive_levels"])
     root = Path(request["root"])
     if not root.is_dir():
         raise ValueError("ERA5 daily archive directory is unavailable")
+    if request.get("calendar_events"):
+        def publish_day(path, var, day, complete):
+            entry = {"file": str(path.relative_to(root)), "stamp": calendar_stamp(path),
+                     "masks": coverage_masks(complete)}
+            print(json.dumps({"update": {var["id"]: {day.isoformat(): entry}}}), flush=True)
+
     handlers = {"plan": plan, "missing_hours": missing_hours, "cds": merge_cds, "gee": merge_gee, "calendar": calendar_index}
     print(json.dumps(handlers[request["action"]](request, root)))
 

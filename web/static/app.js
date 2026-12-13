@@ -1156,6 +1156,7 @@ function era5ArchiveView() {
 }
 
 async function loadERA5Archive(day) {
+  clearTimeout(state.era5.indexRetry);
   const ticket = state.era5.archiveSeq = (state.era5.archiveSeq || 0) + 1;
   const status = $('#era5-archive-status');
   const frame = $('#era5-archive-frame');
@@ -1198,7 +1199,19 @@ async function loadERA5Archive(day) {
     year.value = String(result.year);
     year.disabled = false;
     const days = new Map(Object.entries(result.days));
-    renderERA5ArchiveYear({...era5ArchiveView(), year: result.year, days}, day);
+    renderERA5ArchiveYear({...era5ArchiveView(), year: result.year, days, building: result.building}, day);
+    if (result.building) {
+      const retry = () => {
+        if (request.signal.aborted || ticket !== state.era5.archiveSeq || location.pathname !== '/era5' ||
+            state.era5.tab !== 'inventory') return;
+        if (document.hidden || frame.contains(document.activeElement)) {
+          state.era5.indexRetry = setTimeout(retry, 30000);
+          return;
+        }
+        loadERA5Archive(state.era5.archiveView?.day);
+      };
+      state.era5.indexRetry = setTimeout(retry, 30000);
+    }
   } catch (error) {
     if (ticket === state.era5.archiveSeq && !request.signal.aborted) {
       frame.hidden = true;
@@ -1226,7 +1239,7 @@ function selectERA5ArchiveLevel() {
   if (!archive || $('#era5-archive-days').getAttribute('aria-busy') === 'true') return;
   const view = era5ArchiveView();
   if (view.query !== archive.query) return;
-  renderERA5ArchiveYear({...view, year: archive.year, days: archive.days}, archive.day);
+  renderERA5ArchiveYear({...view, year: archive.year, days: archive.days, building: archive.building}, archive.day);
 }
 
 function era5ArchiveStatus(present, expected) {
@@ -1286,7 +1299,8 @@ function renderERA5ArchiveYear(view, selectedDay) {
     button.className = 'c ' + status;
     button.dataset.era5Day = day;
     button.tabIndex = -1;
-    button.title = `${day} · ${coverage} · ${status === 'complete' ? '完整' : status === 'partial' ? '部分归档' : '未归档'}`;
+    button.title = view.building && !covered ? `${day} · 归档核对中` :
+      `${day} · ${coverage} · ${status === 'complete' ? '完整' : status === 'partial' ? '部分归档' : '未归档'}`;
     button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-pressed', 'false');
     cell.append(button);
@@ -1295,8 +1309,10 @@ function renderERA5ArchiveYear(view, selectedDay) {
   grid.replaceChildren(...rows);
   grid.setAttribute('aria-label', `${year} 年 ERA5 归档 · ${view.label}`);
   finishYearFrame(grid);
-  $('#era5-archive-status').textContent = `${archivedDays} / ${dayCount} 天有归档 · UTC`;
-  const focusDay = selectedDay || firstArchivedDay || `${year}-01-01`;
+  $('#era5-archive-status').textContent = view.building
+    ? `正在核对全球归档 · 已确认 ${archivedDays} 天 · UTC`
+    : `${archivedDays} / ${dayCount} 天有归档 · UTC`;
+  const focusDay = (selectedDay?.startsWith(year + '-') && selectedDay) || firstArchivedDay || `${year}-01-01`;
   grid.querySelector(`[data-era5-day="${focusDay}"]`).tabIndex = 0;
   if ((view.all && firstArchivedDay) || selectedDay) renderERA5ArchiveDay(focusDay);
 }

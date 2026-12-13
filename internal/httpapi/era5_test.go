@@ -284,3 +284,20 @@ func TestERA5CatalogueDaysDoNotQueueIndexWork(t *testing.T) {
 		t.Fatalf("implicit CDS index work: %#v err=%v", batch, err)
 	}
 }
+
+func TestERA5ColdCalendarGroupSummaries(t *testing.T) {
+	dir := t.TempDir()
+	runtime := &era5daily.Runtime{Root: dir}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	runtime.StartCalendarIndex(ctx, filepath.Join(dir, "index.json"))
+	s := &Server{central: &central.Service{DailyArchive: runtime}}
+	for _, group := range []string{"all", "single", "pressure"} {
+		w := httptest.NewRecorder()
+		s.era5DailyInventory(w, httptest.NewRequest(http.MethodGet, "/api/v1/era5/daily?view=summary&group="+group, nil))
+		var summary era5daily.CalendarSummary
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &summary) != nil || !summary.Building || summary.Days == nil {
+			t.Fatalf("%s: %s", group, w.Body.String())
+		}
+	}
+}
