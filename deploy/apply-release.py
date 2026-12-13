@@ -2,6 +2,7 @@
 """Install verified CI service binaries in the active production site."""
 
 import argparse
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
@@ -23,6 +24,27 @@ from urllib.parse import urlsplit
 SERVICES = ("satellited", "satellite-data-downloader", "satellite-checksum-sidecar")
 METRICS_PROCESS = "satellite-gost-metrics-production"
 METRICS_SOCKET = "east-hpc-metrics.sock"
+
+
+@dataclass(frozen=True)
+class RuntimePaths:
+    root: Path
+    central: Path
+    downloader: Path
+    archive_events: Path
+    metrics: Path
+
+
+def runtime_path(runtime, name):
+    """Use configured service sockets while keeping test Path values supported."""
+    if isinstance(runtime, RuntimePaths):
+        return getattr(runtime, name)
+    return {
+        "central": runtime / "satellite-data/central.sock",
+        "downloader": runtime / "satellite-data-downloader/downloader.sock",
+        "archive_events": runtime / "satellite-data/archive-events.sock",
+        "metrics": runtime / METRICS_SOCKET,
+    }[name]
 
 
 def digest(path):
@@ -65,11 +87,11 @@ def process_executables(ctl):
 def check_health(runtime, name):
     args = ["curl", "--noproxy", "*", "-fsS", "--max-time", "3"]
     if name == "satellited":
-        if not (runtime / "satellite-data/central.sock").is_socket():
+        if not runtime_path(runtime, "central").is_socket():
             raise RuntimeError("Control plane socket is unavailable")
         args.append("http://127.0.0.1:8787/healthz")
     elif name == "satellite-data-downloader":
-        args.extend(["--unix-socket", str(runtime / "satellite-data-downloader/downloader.sock"),
+        args.extend(["--unix-socket", str(runtime_path(runtime, "downloader")),
                      "http://localhost/healthz"])
     else:
         return
@@ -117,7 +139,7 @@ def proxy_snapshot(url, socket_path):
 def check_proxy_metrics(runtime):
     for attempt in range(4):
         try:
-            snapshot = proxy_snapshot("http://metrics/snapshot", runtime / METRICS_SOCKET)
+            snapshot = proxy_snapshot("http://metrics/snapshot", runtime_path(runtime, "metrics"))
         except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
             if attempt == 3:
                 raise RuntimeError("Proxy summary unavailable through the Satellite Unix socket") from error
@@ -130,7 +152,7 @@ def check_proxy_metrics(runtime):
 
 def metrics_command(command, runtime):
     prefix, separator, target = command.partition(" -F ")
-    if not separator or not prefix.endswith(f" -L unix://{runtime / METRICS_SOCKET}"):
+    if not separator or not prefix.endswith(f" -L unix://{runtime_path(runtime, 'metrics')}"):
         raise ValueError("Unexpected proxy summary forwarder command")
     if not re.fullmatch(r"tcp://[a-zA-Z0-9.-]+:(25195|25196)", target):
         raise ValueError("Unexpected proxy summary relay endpoint")
@@ -346,13 +368,48 @@ def satellite_runtime(ctl, job):
     env = process_environment(executable.parent)
     if env.get(b"SLURM_JOB_ID") != job.encode():
         raise RuntimeError("satellited belongs to a different Slurm allocation")
-    runtime = Path(os.fsdecode(env.get(b"XDG_RUNTIME_DIR", b"")))
+    configured = {
+        "central": env.get(b"SATELLITE_CENTRAL_SOCKET"),
+        "downloader": env.get(b"SATELLITE_DOWNLOADER_SOCKET"),
+        "archive_events": env.get(b"SATELLITE_ARCHIVE_EVENT_SOCKET"),
+        "metrics": env.get(b"SATELLITE_PROXY_EGRESS_METRICS_SOCKET"),
+    }
+    configured_paths = {
+        name: Path(os.fsdecode(value)).expanduser()
+        for name, value in configured.items() if value
+    }
+    if configured_paths.get("central") and configured_paths.get("downloader"):
+        try:
+            runtime = Path(os.path.commonpath([
+                str(configured_paths["central"].parent),
+                str(configured_paths["downloader"].parent),
+                str(configured_paths.get("archive_events", configured_paths["central"]).parent),
+                str(configured_paths.get("metrics", configured_paths["central"]).parent),
+            ]))
+        except ValueError as error:
+            raise RuntimeError("satellited socket paths do not share a runtime root") from error
+    else:
+        runtime = Path(os.fsdecode(env.get(b"XDG_RUNTIME_DIR", b"")))
     if not runtime.is_absolute() or runtime.is_symlink() or not runtime.is_dir() or runtime.stat().st_uid != os.getuid():
         raise RuntimeError("satellited has no owner-controlled runtime directory")
-    metrics = env.get(b"SATELLITE_PROXY_EGRESS_METRICS_SOCKET")
-    if metrics != os.fsencode(runtime / METRICS_SOCKET):
+    runtime = runtime.resolve(strict=True)
+    paths = RuntimePaths(
+        root=runtime,
+        central=configured_paths.get("central", runtime / "satellite-data/central.sock"),
+        downloader=configured_paths.get("downloader", runtime / "satellite-data-downloader/downloader.sock"),
+        archive_events=configured_paths.get("archive_events", runtime / "satellite-data/archive-events.sock"),
+        metrics=configured_paths.get("metrics", runtime / METRICS_SOCKET),
+    )
+    for path in (paths.central, paths.downloader, paths.archive_events, paths.metrics):
+        if not path.is_absolute() or path.is_symlink():
+            raise RuntimeError("satellited has an invalid configured socket path")
+        try:
+            path.resolve(strict=False).relative_to(runtime)
+        except ValueError as error:
+            raise RuntimeError("satellited socket path escapes its runtime directory") from error
+    if env.get(b"SATELLITE_PROXY_EGRESS_METRICS_SOCKET") != os.fsencode(paths.metrics):
         raise RuntimeError("satellited is not configured to read the proxy summary socket")
-    return runtime
+    return paths
 
 
 def main():
@@ -376,6 +433,8 @@ def main():
         site = pool_site(service_home, job)
         ctl = pool_supervisor(job)
         runtime = satellite_runtime(ctl, job)
+        print("Installing on host", socket.gethostname().split(".", 1)[0],
+              "for infra-pool job", job, "using runtime", runtime.root, flush=True)
         activate(args.bundle, args.revision, site, service_home / ".config" / site.name,
                  service_home / ".local/opt/satellite-data/releases", runtime, ctl)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:

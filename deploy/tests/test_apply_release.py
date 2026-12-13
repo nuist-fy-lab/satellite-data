@@ -125,6 +125,30 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(installer.process_executables(self.ctl), {"satellited": Path("/proc/42/exe")})
         request.assert_called_once_with("http://localhost/processes", self.ctl[-1])
 
+    def test_satellite_runtime_uses_service_socket_environment_over_login_defaults(self):
+        service = self.runtime / "release" / "satellited"
+        service.parent.mkdir()
+        service.write_text("binary")
+        configured = self.runtime / "service-runtime"
+        (configured / "satellite-data").mkdir(parents=True)
+        (configured / "satellite-data-downloader").mkdir()
+        env = {
+            b"SLURM_JOB_ID": b"99501",
+            b"XDG_RUNTIME_DIR": os.fsencode(self.runtime / "wrong-login-runtime"),
+            b"SATELLITE_CENTRAL_SOCKET": os.fsencode(configured / "satellite-data/central.sock"),
+            b"SATELLITE_DOWNLOADER_SOCKET": os.fsencode(configured / "satellite-data-downloader/downloader.sock"),
+            b"SATELLITE_ARCHIVE_EVENT_SOCKET": os.fsencode(configured / "satellite-data/archive-events.sock"),
+            b"SATELLITE_PROXY_EGRESS_METRICS_SOCKET": os.fsencode(configured / installer.METRICS_SOCKET),
+        }
+        with patch.object(installer, "process_executables", return_value={"satellited": service}), \
+                patch.object(installer, "process_environment", return_value=env):
+            paths = installer.satellite_runtime(self.ctl, "99501")
+        self.assertIsInstance(paths, installer.RuntimePaths)
+        self.assertEqual(paths.root, configured)
+        self.assertEqual(paths.central, configured / "satellite-data/central.sock")
+        self.assertEqual(paths.downloader, configured / "satellite-data-downloader/downloader.sock")
+        self.assertEqual(paths.metrics, configured / installer.METRICS_SOCKET)
+
     def test_restart_allows_graceful_shutdown_before_checking_running_binary(self):
         name = "satellite-checksum-sidecar"
         with patch.object(installer.subprocess, "run") as run, \
