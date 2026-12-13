@@ -24,7 +24,7 @@ against the local centre IPC socket, without exporting provider credentials.
 python3 verify-earthcare-archive.py \
   --state-db "$HOME/.local/state/satellite-data/state.sqlite3" \
   --progress-db "$HOME/.local/state/satellite-data/earthcare-verification.sqlite3" \
-  --root /misc/nuist_data1/public_sharing/Satellite_DATA/earthcare \
+  --root /srv/satellite/archive/earthcare \
   --socket "$HOME/.local/state/satellite-data/central.sock"
 ```
 

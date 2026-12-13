@@ -466,12 +466,12 @@
           <button type="button" class="icon-button guide-trigger" popovertarget="monitor-guide" aria-label="链路监控说明" title="链路监控说明"><svg class="icon" aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
           <div id="monitor-guide" popover="auto" class="guide-popover">
             <h4>链路探测说明</h4>
-            <p>从 c2ln1 每 15 秒探测上游对象存储与 API 端点（每次 4 次 TCP 连接），统计中位延迟、连续 RTT 抖动和丢包率。</p>
+            <p>从 服务节点 每 15 秒探测上游对象存储与 API 端点（每次 4 次 TCP 连接），统计中位延迟、连续 RTT 抖动和丢包率。</p>
             <p>Google 服务通过 GEE 的出口每分钟探测一次。项目权限可在「数据访问 → 凭据」验证。</p>
           </div>
         </div>
         <div class="monitor-head-actions">
-          <span class="monitor-origin"><i></i><strong id="monitor-origin-name">c2ln1</strong><span class="badge" id="monitor-link-count">—</span></span>
+          <span class="monitor-origin"><i></i><strong id="monitor-origin-name">服务节点</strong><span class="badge" id="monitor-link-count">—</span></span>
           <span class="live-pill" id="monitor-live-pill"><i></i><span id="monitor-live-text">实时</span></span>
           <button id="refresh-monitor" type="button">刷新</button>
         </div>

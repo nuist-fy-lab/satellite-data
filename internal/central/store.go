@@ -31,8 +31,8 @@ CREATE TABLE IF NOT EXISTS cds_jobs(job_id TEXT PRIMARY KEY,account_id INTEGER R
 `
 
 const (
-	rnMODISProxyAlias       = "RN-SOCKS5-MODIS"
-	rnMODISProxyEndpointURL = "socks5://rn.fyzure.fyi:18423"
+	rnMODISProxyAlias   = "RN-SOCKS5-MODIS"
+	rnMODISProxyHostEnv = "SATELLITE_MODIS_PROXY_HOST"
 )
 
 type Store struct {
@@ -310,6 +310,10 @@ func (s *Store) UpsertProxy(ctx context.Context, spec ProxySpec) (downloader.Pro
 			return item, err
 		}
 	}
+	expectedHost := strings.TrimSpace(os.Getenv(rnMODISProxyHostEnv))
+	if strings.EqualFold(item.Alias, rnMODISProxyAlias) {
+		expectedHost = item.EndpointHint
+	}
 	if spec.URL != "" || spec.ID == 0 {
 		u, err := url.Parse(strings.TrimSpace(spec.URL))
 		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
@@ -335,8 +339,8 @@ func (s *Store) UpsertProxy(ctx context.Context, spec ProxySpec) (downloader.Pro
 			candidate = string(plain)
 		}
 		u, err := url.Parse(candidate)
-		if err != nil || u.Scheme != "socks5" || !strings.EqualFold(u.Host, "rn.fyzure.fyi:18423") || u.Hostname() != "rn.fyzure.fyi" || u.Port() != "18423" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-			return item, errors.New("RN MODIS proxy endpoint must remain socks5://rn.fyzure.fyi:18423")
+		if err != nil || u.Scheme != "socks5" || u.Hostname() == "" || u.Port() == "" || !strings.EqualFold(u.Host, expectedHost) || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			return item, errors.New("RN MODIS proxy requires the configured SOCKS5 host and port")
 		}
 		if spec.Enabled {
 			if u.User == nil || strings.TrimSpace(u.User.Username()) == "" {
@@ -378,14 +382,18 @@ func (s *Store) EnsureRNMODISProxyPreset(ctx context.Context) (downloader.Proxy,
 		if !strings.EqualFold(existing.Alias, rnMODISProxyAlias) {
 			continue
 		}
-		if existing.Scheme != "socks5" || existing.EndpointHint != "rn.fyzure.fyi:18423" || len(existing.Providers) != 1 || existing.Providers[0] != "modis" {
+		if existing.Scheme != "socks5" || existing.EndpointHint == "" || len(existing.Providers) != 1 || existing.Providers[0] != "modis" {
 			return existing, false, errors.New("RN MODIS proxy alias already exists with a different endpoint or provider scope")
 		}
 		return existing, false, nil
 	}
+	host := strings.TrimSpace(os.Getenv(rnMODISProxyHostEnv))
+	if host == "" {
+		return downloader.Proxy{}, false, errors.New("set SATELLITE_MODIS_PROXY_HOST to host:port before creating the preset")
+	}
 	item, err := s.UpsertProxy(ctx, ProxySpec{
 		Alias:     rnMODISProxyAlias,
-		URL:       rnMODISProxyEndpointURL,
+		URL:       "socks5://" + host,
 		Providers: []string{"modis"},
 		Enabled:   false,
 	})

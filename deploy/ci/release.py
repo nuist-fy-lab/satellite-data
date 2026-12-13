@@ -129,7 +129,7 @@ def assemble(dist, target, previous_dir=None, previous_meta=None):
             shutil.copyfile(previous_dir / name, dist / name)
         entries[name] = {"source_sha": source, "sha256": digest(dist / name)}
     # History slots identify bundle targets, not individual build sources.
-    if previous_meta:
+    if old_manifest and old_manifest.get("public_bundle") is True:
         for name in plan.BINARIES.values():
             if (previous_dir / name).exists():
                 shutil.copyfile(previous_dir / name, dist / (name + "-prev1-" + previous[:12]))
@@ -142,7 +142,7 @@ def assemble(dist, target, previous_dir=None, previous_meta=None):
 
 def write_manifest(dist, target, entries, partial):
     (dist / "build-manifest.json").write_text(json.dumps({
-        "schema": 1, "target_sha": target, "partial": partial, "assets": entries,
+        "schema": 1, "public_bundle": True, "target_sha": target, "partial": partial, "assets": entries,
     }, indent=2, sort_keys=True) + "\n")
     files = sorted(p for p in dist.iterdir() if p.is_file() and p.name != "SHA256SUMS")
     (dist / "SHA256SUMS").write_text("".join(digest(p) + "  " + p.name + "\n" for p in files))

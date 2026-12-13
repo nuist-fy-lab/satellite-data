@@ -8,25 +8,6 @@ Unified multi-satellite scientific data discovery, ordering, archive indexing, a
 
 `satellite-data` provides a central web portal, HTTP API, and thin CLI (`satellite`) for discovering, ordering, and indexing multi-source earth observation and reanalysis datasets.
 
-The unified monorepo cleanly separates **catalogue discovery & order management** from **bulk data transfer** across cooperating local processes:
-
-- **`satellited`**: Manages official product catalogues, availability calendars, local archive indexing (SQLite or PostgreSQL), provider credentials/routes, and persistent acquisition orders.
-- **`satellite-data-downloader`**: Consumes approved asset tasks over a local Unix socket (`$XDG_RUNTIME_DIR`) and handles provider-isolated resumable downloads, checksum verification, staging, and atomic archive promotion.
-- **`satellite-checksum-sidecar`**: Independently audits historical archived granules against official upstream checksums at throttled I/O rates without blocking live downloads.
-- **`satellite` (thin CLI)**: Submits orders and queries catalogue or task status via Bearer API keys—never storing upstream provider credentials or executing transfers locally.
-
-```text
-Browser / satellite CLI
-          │
-          │ HTTPS (Session / CLI API Key)
-          ▼
-     satellited ◄───────────► SQLite (state & archive index)
-          │
-          │ Local Unix Sockets (tasks / routes / completion events)
-          ▼
-satellite-data-downloader ──► Verified Scientific Archive
-```
-
 ## Supported Data Sources
 
 All providers use official cloud object stores, STAC/CMR catalogues, or authenticated APIs—avoiding retired FTP endpoints and HTML scraping.
@@ -52,7 +33,6 @@ All providers use official cloud object stores, STAC/CMR catalogues, or authenti
 
 - **Download Tasks & Three-Layer Deduplication**: Submit up to 32 products once, with independent observation intervals, calendar periods, scan times and bands. The centre schedules them automatically. Deduplication covers identical user submissions, concurrent tasks targeting the same upstream asset, and verified archived files. See [product time selection](docs/download-tasks.md).
 - **Automated Availability Calendar & Archive Indexing**: Tracks daily and sub-daily band/slot coverage across fixed-cadence geostationary grids and event-based overpass timelines. Background indexers incrementally reconcile local filesystem changes and upstream availability with adaptive per-provider rate pacing.
-- **Centralized Credential & Route Governance**: Upstream tokens, OAuth2/OIDC credentials, CDS keys, and proxy routes are encrypted at rest inside `satellited` and managed exclusively by administrators.
 - **On-demand reanalysis orders.** Select variables, levels, times and area for ERA5, ERA5-Land or CAMS EAC4. The centre groups requests by UTC month, splits larger batches and archives verified results.
 
 ## CLI Usage
@@ -141,49 +121,3 @@ All portal pages and API endpoints require either an authenticated web session (
 | `GET /api/v1/monitor/downloads?window=1h` | Provider-isolated transfer throughput and worker metrics (`realtime` to `1w`) |
 | `GET /api/v1/reanalysis/schema` | Request schema for ERA5, ERA5-Land and CAMS EAC4 |
 | `GET /api/v1/reanalysis/inventory` | Local reanalysis archive inventory and request provenance |
-
-## Repository Layout
-
-```text
-cmd/
-  satellite/                   Thin user CLI
-  satellited/                  Central API and embedded web daemon
-  satellite-data-downloader/   Provider-isolated resumable transfer daemon
-  satellite-checksum-sidecar/  Low-priority historical archive checksum auditor
-internal/
-  app/                         Service orchestration and provider wiring
-  archiveevent/                Shared IPC contract for archive completion notifications
-  central/                     Encrypted credential vault & local authorization gateway
-  dataplane/                   Downloader queue, IPC server, transfer engine & worker pools
-  downloadcoord/               Persistent order scheduling, deduplication and reanalysis requests
-  httpapi/                     REST & SSE endpoints
-  indexer/                     Archive filesystem scanner & official calendar indexer
-  model/                       Source / Collection / Granule / Asset domain models
-  objectstore/                 Anonymous GCS and S3 listing clients
-  provider/                    Source adapters (calipso, cloudsat, copernicus, earthcare, eumetsat: MTG + IASI, goes, himawari, laads)
-  state/                       SQLite & lossless PostgreSQL persistence layer
-web/                           Embedded dependency-free web interface
-deploy/                        Legacy systemd units, historical c2ln1 host guards & maintenance tools
-docs/                          Architecture and operations documentation
-```
-
-## Deployment & Configuration
-
-GitHub Actions tests and builds affected modules (`CGO_ENABLED=0`, `GOAMD64=v1` static binaries). `ci-latest` always contains all four binaries plus `deployment.tar.gz`: unchanged assets are reused after digest and dependency checks, with each asset's actual source commit recorded in `build-manifest.json`. See [Module CI/CD](docs/ci-cd.md) for selection rules, release verification and manual full builds. The legacy [satellite-data-downloader repository](https://github.com/nuist-fy-lab/satellite-data-downloader) is archived; development and releases use this monorepo.
-
-The active Slurm `infra-pool` runs the production services under Process Compose. Use `deploy.sh` to discover the allocation and install a verified CI release. [Production installation](docs/ci-cd.md#production-install--生产安装)
-
-Production egress uses the node's direct connection, nine iStoreOS WAN routes, and the East-HPC proxy group. The iStoreOS paths use a single SSH hop to a scheduler-assigned HPC login node and a GOST RTCP reverse connection through the private c2ln4 relay. See [download egress transport](docs/download-egress-ssh.md) for port mappings and operational checks.
-
-Key environment variables for `satellited`:
-
-| Variable | Purpose | Example / Default |
-| :--- | :--- | :--- |
-| `SATELLITED_STATE_DB` | Central state & index SQLite database | `~/.local/state/satellite-data/state.sqlite3` |
-| `SATELLITE_CENTRAL_SOCKET` | Private IPC socket shared with downloader | `$XDG_RUNTIME_DIR/satellite-data/central.sock` |
-| `SATELLITED_ARCHIVE` | General satellite archive root | `/misc/nuist_data1/public_sharing/Satellite_DATA` |
-| `SATELLITED_EARTHCARE_ARCHIVE` | Dedicated EarthCARE archive root | `/misc/nuist_data1/public_sharing/Satellite_DATA/earthcare` |
-| `SATELLITED_ERA5_ARCHIVE` | Dedicated ERA5 archive root | `/data/archive/ERA5` |
-| `SATELLITED_HIMAWARI_ARCHIVE` | Historical Himawari archive root | `/misc/nuist_data1/public_sharing/Satellite_DATA/himawari/Himawari-9/AHI/historical` |
-
-Set `SATDOWN_ARCHIVE_ROOT` to the same general archive root. With `SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY=true`, the downloader publishes GOES and Himawari data under `goes/GOES-*` and `himawari/Himawari-*` and preserves its staging layout.

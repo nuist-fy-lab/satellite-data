@@ -3724,7 +3724,7 @@ function renderMonitorDetail(link) {
   const latest = link.latest || {};
   node.classList.remove('hidden');
   $('#monitor-detail-title').textContent = link.name;
-  $('#monitor-detail-target').textContent = 'c2ln1 → ' + link.target + ':' + link.port + (latest.resolved_ip ? ' · ' + latest.resolved_ip : '');
+  $('#monitor-detail-target').textContent = '服务节点 → ' + link.target + ':' + link.port + (latest.resolved_ip ? ' · ' + latest.resolved_ip : '');
   const stateNode = $('#monitor-detail-state');
   stateNode.className = 'monitor-state-pill ' + tone;
   stateNode.textContent = monitorToneLabel(tone);
@@ -3769,7 +3769,7 @@ function renderMonitor() {
   const payload = state.monitor.payload;
   if (!payload) return;
   renderGoogleServices(payload.google_services || []);
-  $('#monitor-origin-name').textContent = payload.origin || 'c2ln1';
+  $('#monitor-origin-name').textContent = payload.origin || '服务节点';
   const grouped = new Map();
   for (const link of payload.links || []) {
     const key = link.target + ':' + link.port;

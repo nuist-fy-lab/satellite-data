@@ -210,20 +210,21 @@ jobs:
           python-version: '3.11'
       - name: Test deployment and maintenance tools
         run: python3 -m unittest discover -s deploy/tests -p 'test_*.py'
-      - name: Verify user units and c2ln1 host guards
+      - name: Verify user units and example-host host guards
         run: |
           systemd-analyze verify deploy/systemd/earthcare-verification.service deploy/systemd/earthcare-verification.timer
-          for conf in deploy/systemd/c2ln1/*.conf; do
-            grep -qx 'ConditionHost=c2ln1' "$conf"
+          for conf in deploy/systemd/example-host/*.conf; do
+            grep -qx 'ConditionHost=example-host' "$conf"
           done
           for svc in satellited satellite-data-downloader satellite-checksum-sidecar; do
-            grep -qx 'Environment=SATELLITE_REQUIRE_HOST=c2ln1' "deploy/systemd/c2ln1/${svc}.conf"
+            grep -qx 'Environment=SATELLITE_REQUIRE_HOST=example-host' "deploy/systemd/example-host/${svc}.conf"
           done
       - name: Package deployment configuration and maintenance tools
         if: needs.changes.outputs.deployment == 'true'
         run: |
           mkdir -p dist
-          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf dist/deployment.tar.gz deploy/systemd deploy/*.py deploy/*.mjs
+          git ls-files --error-unmatch -- $(cat deploy/ci/public-files.txt) >/dev/null
+          tar --mtime=@0 --owner=0 --group=0 --numeric-owner -czf dist/deployment.tar.gz --no-recursion --verbatim-files-from -T deploy/ci/public-files.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: needs.changes.outputs.deployment == 'true'
         with:

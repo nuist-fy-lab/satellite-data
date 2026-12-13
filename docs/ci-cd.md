@@ -3,9 +3,7 @@
 The active repository is `nuist-fy-lab/satellite-data`. The legacy
 `nuist-fy-lab/satellite-data-downloader` repository is archived.
 
-This repository is public and uses GitHub-hosted runners. Private
-`nuist-fy-lab` repositories use the c2ln1 organization runner scale set
-`c2ln1-org`, fixed to Slurm partition `p1shr`, 4 CPUs and 16 GiB.
+This repository is public and uses GitHub-hosted runners.
 
 ## Local Git hooks / 本地 Git 钩子
 
@@ -13,6 +11,10 @@ This repository is public and uses GitHub-hosted runners. Private
 Go 文件运行 `gofmt` 检查，对 JavaScript、Python 和 Shell 文件检查语法。修改 Python
 文件时使用 Python 3.11 或更新版本，可通过 `SATELLITE_DEPLOY_PYTHON` 指定解释器。
 检查保留工作区和暂存区的内容，完整测试由开发者按改动范围运行，并由 CI 复验。
+
+Optional local guard: place one literal identifier per line in the ignored
+`.private-terms` file. The hook checks staged paths and blobs without printing
+matching content. Keep credentials out of this file.
 
 ## Selection / 模块触发
 
@@ -88,7 +90,7 @@ It independently checks the accumulated diff before allowing reuse. `ci-latest`
 contains:
 
 - `satellite`, `satellited`, `satellite-data-downloader`, `satellite-checksum-sidecar`;
-- `deployment.tar.gz`, containing `deploy/systemd/` and the maintenance Python/MJS tools;
+- `deployment.tar.gz`, containing only the templates and tools listed in `deploy/ci/public-files.txt`;
 - `build-manifest.json`, with the bundle target and actual source SHA/digest per current asset;
 - `SHA256SUMS`, covering every other asset, plus up to two prior binary bundle slots;
 - layout screenshots when the Web checks ran.
@@ -107,44 +109,14 @@ or restart production services.
 发布完成后会重新下载验证；若创建或读回校验失败，尝试恢复上一套发布。
 此流水线发布可部署产物，不会自动重启生产服务。
 
-## Production install / 生产安装
+## Deployment
 
-Run `deploy.sh` from the workstation with Bash, GitHub CLI, Python 3.11
-or newer, and SSH access to the Slurm login host. Use the full commit SHA
-of the CI release. The script discovers the running `infra-pool` allocation
-with an active stack and uses `srun` to reach its compute node.
-`SATELLITE_DEPLOY_GATEWAY` overrides the default login host `c2ln1`.
-`SATELLITE_DEPLOY_PYTHON` selects the local interpreter if needed.
-
-```sh
-./deploy.sh --dry-run ci-latest <full-commit-sha>
-./deploy.sh ci-latest <full-commit-sha>
-./deploy.sh --check
-./deploy.sh --repair-runtime
-./deploy.sh --proxy-metrics-only
-```
-
-常规部署自动检查并修复 Satellite 运行目录，然后执行发布。单独运行
-`--check` 只读验收，`--repair-runtime` 执行同一套修复并验收当前版本。
-脚本从活跃作业和服务进程识别节点、用户和 Socket，标准目录为
-`/tmp/satellite-runtime-<UID>`，权限为 0700。验收会比对进程与五个
-Socket 的实际监听者，检查 PostgreSQL、控制面、下载器、归档事件、校验进程及代理指标。
-
-旧目录迁移仅处理本站点启动脚本、网络探针、数据库 Socket 配置和指标转发命令。
-变更前在作业目录的 `runtime-backup-*` 下保存配置。需要移动数据库 Socket 时，
-先停校验进程、下载器和控制面，再停本站点数据库，启动时按相反顺序逐项验收。
-迁移失败时恢复配置和受影响服务。未知的 Compose 摘要变更会中止部署。
-运行目录迁移与二进制发布分别回滚。自定义运行目录保留原配置。
-
-脚本校验发布目标、资产 SHA-256、构建清单和 `SHA256SUMS`，然后在当前应用池
-原子切换 `release` 链接。发布阶段仅重启二进制有变化的服务，顺序为控制面、下载器、
-校验进程。运行版本和健康检查通过后，同步站点模板的 `release` 链接，供后续分配
-使用。发布前后检查代理汇总的数据新鲜度。激活失败时恢复上一版本。再次部署
-相同版本会校验运行状态并跳过重启。`--dry-run` 只在本地下载和校验制品。
-`--proxy-metrics-only` 单独修复并验收应用池的汇总转发。
-
-也可以指定 `ci-pr-<number>-<sha12>`。部分发布沿用当前版本中未提供的服务
-二进制，安装前须核对其与发布基线的兼容性。数据库迁移按各自运维流程执行。
+Run `./deploy.sh --dry-run ci-latest <full-commit-sha>` to verify a release
+without installing it. For installation, configure `SATELLITE_DEPLOY_ADAPTER`
+with the path of a trusted local Bash script (default `deploy/site.local.sh`).
+The adapter receives the verified commit SHA and a temporary bundle directory.
+It must finish before returning. For maintenance it receives the selected flag
+and an empty second argument. Keep site configuration outside version control.
 
 ## Operations / 操作
 
@@ -170,5 +142,4 @@ bash -n deploy.sh
 python3.11 deploy/ci/plan.py --base <published-or-merge-base-sha> --head HEAD
 ```
 
-Builds and service integration tests run in GitHub Actions. Production
-installations in `infra-pool` consume the verified CI artifacts.
+Builds and service integration tests run in GitHub Actions.

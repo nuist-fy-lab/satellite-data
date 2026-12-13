@@ -57,15 +57,20 @@ func addAccount(t *testing.T, store *Store, source, kind string, secret Secret) 
 
 func TestEnsureRNMODISProxyPresetIsScopedIdempotentAndPreservesCredentials(t *testing.T) {
 	store := testStore(t)
+	t.Setenv(rnMODISProxyHostEnv, "")
+	if _, _, err := store.EnsureRNMODISProxyPreset(t.Context()); err == nil {
+		t.Fatal("created preset without endpoint")
+	}
+	t.Setenv(rnMODISProxyHostEnv, "proxy.example.org:1080")
 	proxy, created, err := store.EnsureRNMODISProxyPreset(t.Context())
 	if err != nil || !created {
 		t.Fatalf("create RN MODIS preset: created=%t err=%v", created, err)
 	}
-	if proxy.Alias != rnMODISProxyAlias || proxy.Scheme != "socks5" || proxy.EndpointHint != "rn.fyzure.fyi:18423" || proxy.Enabled || proxy.State != "disabled" || len(proxy.Providers) != 1 || proxy.Providers[0] != "modis" {
+	if proxy.Alias != rnMODISProxyAlias || proxy.Scheme != "socks5" || proxy.EndpointHint != "proxy.example.org:1080" || proxy.Enabled || proxy.State != "disabled" || len(proxy.Providers) != 1 || proxy.Providers[0] != "modis" {
 		t.Fatalf("unexpected RN MODIS preset: %+v", proxy)
 	}
 	plain, err := store.readSecret(t.Context(), "proxies", proxy.ID)
-	if err != nil || string(plain) != rnMODISProxyEndpointURL {
+	if err != nil || string(plain) != "socks5://proxy.example.org:1080" {
 		t.Fatal("RN endpoint was not stored in the encrypted proxy secret")
 	}
 	if _, err := store.UpsertProxy(t.Context(), ProxySpec{
@@ -74,13 +79,13 @@ func TestEnsureRNMODISProxyPresetIsScopedIdempotentAndPreservesCredentials(t *te
 		t.Fatal("unconfigured RN MODIS proxy was enabled")
 	}
 	if _, err := store.UpsertProxy(t.Context(), ProxySpec{
-		ID: proxy.ID, Alias: proxy.Alias, URL: "socks5://rn.fyzure.fyi:18423",
+		ID: proxy.ID, Alias: proxy.Alias, URL: "socks5://proxy.example.org:1080",
 		Providers: []string{"modis"}, Enabled: true,
 	}); err == nil {
 		t.Fatal("RN MODIS proxy was enabled without authentication")
 	}
 	if _, err := store.UpsertProxy(t.Context(), ProxySpec{
-		ID: proxy.ID, Alias: proxy.Alias, URL: "socks5://fixture-user:fixture-password@rn.fyzure.fyi:18423",
+		ID: proxy.ID, Alias: proxy.Alias, URL: "socks5://fixture-user:fixture-password@proxy.example.org:1080",
 		Providers: []string{"*"}, Enabled: true,
 	}); err == nil {
 		t.Fatal("RN MODIS proxy provider scope was widened")
@@ -88,18 +93,19 @@ func TestEnsureRNMODISProxyPresetIsScopedIdempotentAndPreservesCredentials(t *te
 
 	configured, err := store.UpsertProxy(t.Context(), ProxySpec{
 		ID: proxy.ID, Alias: proxy.Alias,
-		URL:       "socks5://fixture-user:fixture-password@rn.fyzure.fyi:18423",
+		URL:       "socks5://fixture-user:fixture-password@proxy.example.org:1080",
 		Providers: []string{"modis"}, Enabled: true,
 	})
 	if err != nil || !configured.Enabled || configured.State != "ready" {
 		t.Fatalf("configure RN MODIS preset: %+v err=%v", configured, err)
 	}
+	t.Setenv(rnMODISProxyHostEnv, "")
 	again, created, err := store.EnsureRNMODISProxyPreset(t.Context())
 	if err != nil || created || !again.Enabled || again.ID != proxy.ID {
 		t.Fatalf("ensure overwrote existing configuration: created=%t proxy=%+v err=%v", created, again, err)
 	}
 	plain, err = store.readSecret(t.Context(), "proxies", again.ID)
-	if err != nil || string(plain) != "socks5://fixture-user:fixture-password@rn.fyzure.fyi:18423" {
+	if err != nil || string(plain) != "socks5://fixture-user:fixture-password@proxy.example.org:1080" {
 		t.Fatal("ensure replaced user-entered proxy credentials")
 	}
 }
@@ -107,6 +113,7 @@ func TestEnsureRNMODISProxyPresetIsScopedIdempotentAndPreservesCredentials(t *te
 func TestMODISCanSwitchBetweenDirectAndRNFixedProxy(t *testing.T) {
 	store := testStore(t)
 	credentialID, accountID := addAccount(t, store, "modis", "laads", Secret{Token: "fixture-laads"})
+	t.Setenv(rnMODISProxyHostEnv, "proxy.example.org:1080")
 	proxy, _, err := store.EnsureRNMODISProxyPreset(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +129,7 @@ func TestMODISCanSwitchBetweenDirectAndRNFixedProxy(t *testing.T) {
 
 	if _, err := store.UpsertProxy(t.Context(), ProxySpec{
 		ID: proxy.ID, Alias: proxy.Alias,
-		URL:       "socks5://fixture-user:fixture-password@rn.fyzure.fyi:18423",
+		URL:       "socks5://fixture-user:fixture-password@proxy.example.org:1080",
 		Providers: []string{"modis"}, Enabled: true,
 	}); err != nil {
 		t.Fatal(err)

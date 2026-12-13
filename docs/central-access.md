@@ -88,8 +88,7 @@ computations. The JSON key is stored in the central Vault.
 Operators can use `satellited --import-gee-credential <alias>` with the
 key file on standard input to provision and check a credential through
 the same vault. Set `SATELLITE_GEE_PROXIES` to the comma-separated loopback
-SOCKS5 URLs for the independent VWAN-to-proxy relay connections in the
-control-plane environment. For one listener, `SATELLITE_GEE_PROXY` is also
+SOCKS5 URLs. For one listener, `SATELLITE_GEE_PROXY` is also
 supported. OAuth, credential checks, health probes and raster downloads
 require one of those proxies. Raster downloads reuse HTTP/1.1 connections
 by relay, retry temporary failures and report bytes in the ERA5 outlet
@@ -116,27 +115,12 @@ non-interactive username/password token exchange. The central Vault stores
 the credential and refreshes the download tokens. The Sentinel download
 worker defaults to two concurrent transfers across all egress routes.
 
-## RN SOCKS5 for MODIS
+## Proxy configuration and access
 
-The centre can create the disabled `RN-SOCKS5-MODIS` preset with
-`satellited -ensure-rn-modis-proxy`. The preset is scoped only to `modis`, points
-to `rn.fyzure.fyi:18423`, and does not change the existing MODIS account route.
-The endpoint is encrypted in the central vault; the preset starts disabled so
-downloads continue to use the current direct route.
-
-To configure it, open **Access → IP Proxy Pool** and edit `RN-SOCKS5-MODIS`.
-Enter the proxy username and password in their separate fields, or provide the
-complete URL `socks5://USERNAME:PASSWORD@rn.fyzure.fyi:18423`. Enable the proxy
-and save. Then edit the MODIS access profile and select **Fixed** with
-`RN-SOCKS5-MODIS`. Select **Direct** to return MODIS to its direct route. The
-username and password remain write-only and encrypted at rest.
-
-Production reuses NSMC's `users` records for the portal password. Satellite owns
-separate `satellite_api_keys` and `satellite_web_sessions` tables and distinct
-token namespaces. NSMC Keys/sessions cannot be listed, authenticated or revoked
-through Satellite, even by rewriting a token prefix. Existing NSMC sessions and
-Keys are left untouched. Old Satellite access-page cookies must log in once at
-the new portal entry; thereafter the credential page uses that same session.
+To create the optional disabled MODIS preset, set `SATELLITE_MODIS_PROXY_HOST`
+to a SOCKS5 host and port, such as `proxy.example.org:1080`, and run
+`satellited -ensure-rn-modis-proxy`. Supply credentials through the access page.
+Existing presets keep their saved endpoint.
 
 ERA5 job submission and polling also accept Satellite CLI Keys belonging to an
 enabled administrator. Nonadmin Keys remain read-only for ordinary operational
@@ -166,50 +150,12 @@ sockets beneath that node-local directory. Do not place Unix sockets in a
 shared HOME/state filesystem such as GPFS or NFS: another node can otherwise
 unlink the pathname while the original process still holds the listener open.
 On shared-HOME clusters, also pin the user services to the intended service
-host. The c2ln1 deployment uses the drop-ins under
-`deploy/systemd/c2ln1/` for that purpose.
+host. See the generic host guards in `deploy/systemd/example-host/`.
 
 The private fetch endpoint accepts only provider-allowlisted HTTPS asset URLs,
 injects authentication centrally and streams the original status, Range, ETag
 and content headers. No credentials or proxy passwords are returned to the
 downloader. The centre must be reachable even for anonymous provider downloads.
-
-## Coordinated Migration
-
-Deploy only the matching, cloud-verified release artifacts. Do not rebuild on
-the server. This change does not auto-migrate, auto-deploy or delete old data.
-
-1. Keep both previous release binaries and service configurations for rollback.
-2. Stop centre and downloader, and take local protected backups of the legacy
-   SQLite database (including WAL state) and master key. Do not copy Secrets
-   across machines or print them. Keep the original legacy database/key.
-3. Set the centre paths above and import on the machine that already has the
-   legacy files. The destination access database must be empty:
-
-   ```sh
-   /opt/satellite-data/satellited -migrate-access \
-     -legacy-access-db "$HOME/.local/state/satellite-data-downloader/downloader.sqlite3" \
-     -legacy-access-key "$HOME/.config/satellite-data-downloader/master.key"
-   ```
-
-   Only paths are arguments. The importer reads the source in read-only mode,
-   decrypts in memory, re-encrypts under the centre key, preserves item IDs and
-   commits all records atomically. A nonempty target or invalid payload aborts
-   without overwriting anything. Counts, never Secret values, are reported.
-4. Remove old token environment entries from active service configuration;
-   credentials that only existed in environment files must be entered through
-   the centre access page by their owner. Do not paste values into commands.
-5. Start centre first, then downloader. Validate both systemd services,
-   processes, sockets, health checks, access pools and one actual resumable
-   transfer; inspect recent logs for new errors.
-
-## Rollback
-
-Stop both daemons, restore the previous binaries and service configuration,
-then start the previous centre/downloader pair using the untouched legacy
-database and key. Queue tables retain their existing layout. The new centre
-access database/key should be retained separately, not copied into the old
-downloader database. Do not remove either key until rollback is no longer needed.
 
 ## On-demand reanalysis orders
 

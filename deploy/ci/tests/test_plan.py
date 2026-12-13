@@ -82,7 +82,7 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(result["deployment"])
 
     def test_units_do_not_rebuild_go(self):
-        result = self.select("deploy/systemd/c2ln1/satellited.conf")
+        result = self.select("deploy/systemd/example-host/satellited.conf")
         self.assertEqual(self.modules(result), set())
         self.assertTrue(result["deploy"])
         self.assertTrue(result["release"])

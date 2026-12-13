@@ -30,3 +30,20 @@
 *.token
 *credentials*.json
 *credentials*.txt
+
+# Local instructions, site configuration and operational snapshots
+AGENTS.md
+/AGENTS.local.md
+/.satellite-deploy-gateway
+/docs/download-egress-ssh.md
+/docs/era5-network-*.md
+/docs/product-availability-*.md
+/deploy/systemd/*/
+!/deploy/systemd/example-host/
+/deploy/site.local.sh
+/deploy/apply-release.py
+/deploy/mihomo*.py
+/deploy/verify-era5-access.mjs
+/deploy/tests/test_apply_release.py
+/deploy/tests/test_mihomo*.py
+/.private-terms

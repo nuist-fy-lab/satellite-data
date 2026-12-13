@@ -52,7 +52,7 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(manifest["assets"]["satellited"]["source_sha"], OLD)
         self.assertEqual((self.dist / "satellite").read_text(), "new cli")
         self.assertEqual((self.dist / "satellited").read_text(), "old satellited")
-        self.assertTrue((self.dist / ("satellite-prev1-" + OLD[:12])).exists())
+        self.assertFalse(any("-prev" in p.name for p in self.dist.iterdir()))
 
     def test_inherited_source_is_preserved_across_multiple_bundles(self):
         entries = {name: {"source_sha": "c" * 40, "sha256": release.digest(self.old / name)}
@@ -89,6 +89,9 @@ class BundleTests(unittest.TestCase):
         for name in ("satellite", "satellited"):
             (self.old / (name + "-prev1-" + "c" * 12)).write_text("older")
             (self.old / (name + "-prev2-" + "d" * 12)).write_text("oldest")
+        entries = {name: {"source_sha": OLD, "sha256": release.digest(self.old / name)}
+                   for name in release.MANAGED}
+        release.write_manifest(self.old, OLD, entries, False)
         self.old_meta = meta(self.old)
         self.assemble(selection())
         self.assertTrue((self.dist / ("satellite-prev2-" + "c" * 12)).exists())

@@ -8,25 +8,6 @@
 
 `satellite-data` 提供统一的 Web 门户、HTTP API 与轻量级命令行工具（`satellite`），用于多源地球观测卫星及再分析资料的目录检索、持久订单提交与本地归档可用性追踪。
 
-系统采用统一的 Monorepo 仓库管理，并在运行时将**目录发现与订单管理**和**底层数据传输**解耦为协同进程：
-
-- **`satellited`**：负责维护官方产品目录、年度/日内可用性日历、本地归档索引（支持 SQLite 与无损 PostgreSQL）、数据源凭据与代理路由，以及持久化下载订单调度。
-- **`satellite-data-downloader`**：通过本机私有 Unix Socket（`$XDG_RUNTIME_DIR`）接收经中心批准的资产下载任务，按数据源隔离执行断点续传、完整性校验、暂存与原子归档。
-- **`satellite-checksum-sidecar`**：以低 I/O 优先级独立巡检历史已归档文件的官方校验和，不干扰实时下载队列。
-- **`satellite`（轻量 CLI）**：仅通过 API Key 提交任务或查询状态，不在客户端本地保存上游数据源凭据，也不直接承担文件下载。
-
-```text
-浏览器 / satellite CLI
-          │
-          │ HTTPS（网页会话 / CLI API Key）
-          ▼
-     satellited ◄───────────► SQLite（状态与归档索引）
-          │
-          │ 本机 Unix Socket（任务下发 / 路由授权 / 完成事件）
-          ▼
-satellite-data-downloader ──► 经校验的正式科研归档
-```
-
 ## 支持的数据源
 
 所有数据源均对接官方云存储对象接口、STAC/CMR 目录或标准认证 API，不依赖已废弃的旧版 FTP 或网页爬虫：
@@ -52,7 +33,6 @@ satellite-data-downloader ──► 经校验的正式科研归档
 
 - **下载任务与三层去重**：一次提交最多 32 个产品，各产品可分别设置观测区间、日历周期、扫描时次和波段，由中心自动调度。系统对同一用户重复提交、跨任务同文件请求和已核验归档文件分别去重。见[产品时间选择](docs/download-tasks.md)。
 - **自动可用性日历与增量归档索引**：支持静止卫星固定时次网格与极轨卫星过境事件时间轴的年度/日内通道级覆盖展示。后台索引器按数据源自适应限速，自动同步本地归档变更与上游官方目录。
-- **集中式凭据与路由管控**：所有上游账号、Token、CDS 密钥及代理策略均在 `satellited` 中心加密存储，由管理员统一维护，不对普通用户或下载器暴露明文凭据。
 - **按需申请与归档**。在网页「再分析数据」或 CLI 选择 ERA5、ERA5-Land 或 CAMS EAC4 的变量、层、时次和区域。中心按 UTC 月组织请求，按请求规模拆批，异步下载并核验归档。
 
 ## CLI 使用指南
@@ -140,49 +120,3 @@ CAMS EAC4 的气压层请求使用相同的数据集标识，增加 `--pressure-
 | `GET /api/v1/monitor/downloads?window=1h` | 获取按数据源隔离的吞吐率与活跃并发监控（`realtime` 至 `1w`） |
 | `GET /api/v1/reanalysis/schema` | ERA5、ERA5-Land 与 CAMS EAC4 的请求参数结构 |
 | `GET /api/v1/reanalysis/inventory` | 再分析数据本地库存与请求溯源 |
-
-## 仓库结构
-
-```text
-cmd/
-  satellite/                   轻量级用户 CLI
-  satellited/                  中心 API 与内嵌 Web 守护进程
-  satellite-data-downloader/   按数据源隔离的断点续传下载守护进程
-  satellite-checksum-sidecar/  低优先级历史归档官方校验和审计进程
-internal/
-  app/                         服务编排与数据源装配
-  archiveevent/                归档完成事件的统一本机 IPC 契约
-  central/                     加密凭据库与本机授权网关
-  dataplane/                   下载队列、IPC 服务、流式校验传输与并发工作池
-  downloadcoord/               持久化订单调度、去重与再分析请求编排
-  httpapi/                     REST 与 SSE 接口实现
-  indexer/                     本地归档扫描与官方可用性日历索引器
-  model/                       Source / Collection / Granule / Asset 领域模型
-  objectstore/                 匿名 GCS 与 S3 列表客户端
-  provider/                    各数据源适配器（calipso, cloudsat, copernicus, earthcare, eumetsat, goes, himawari, laads）
-  state/                       SQLite 与无损 PostgreSQL 持久化状态层
-web/                           内嵌零外部依赖前端界面
-deploy/                        历史 systemd 单元、主机绑定守卫与运维脚本
-docs/                          架构与运维说明文档
-```
-
-## 部署与配置
-
-项目通过 GitHub Actions 按改动涉及的模块测试并构建静态二进制（`CGO_ENABLED=0`，`GOAMD64=v1`）。`ci-latest` 始终包含全部四个二进制及 `deployment.tar.gz`；未受影响的产物经过摘要与依赖检查后复用，实际构建来源记录在 `build-manifest.json`。模块触发规则、发布校验与手动全量构建见 [模块化 CI/CD](docs/ci-cd.md)。旧 [satellite-data-downloader 仓库](https://github.com/nuist-fy-lab/satellite-data-downloader) 已归档，后续开发与发布统一使用本单仓。
-
-生产服务运行在 Slurm 的 `infra-pool`，由 Process Compose 管理。使用 `deploy.sh` 查找当前分配并安装经校验的 CI 发布。[生产安装](docs/ci-cd.md#production-install--生产安装)
-
-生产出口包括节点直连、iStoreOS 的九条 WAN 和 East-HPC 代理组。经 iStoreOS 的线路通过单层 SSH 接入调度器分配的 HPC 登录节点，再经 c2ln4 上的 GOST RTCP Relay 建立反向连接。端口映射和运维检查见[下载出口传输架构](docs/download-egress-ssh.md)。
-
-`satellited` 核心环境变量：
-
-| 变量名 | 用途 | 默认值 / 示例 |
-| :--- | :--- | :--- |
-| `SATELLITED_STATE_DB` | 中心状态与归档索引 SQLite 数据库 | `~/.local/state/satellite-data/state.sqlite3` |
-| `SATELLITE_CENTRAL_SOCKET` | 与下载器通信的私有 Unix Socket | `$XDG_RUNTIME_DIR/satellite-data/central.sock` |
-| `SATELLITED_ARCHIVE` | 通用卫星数据归档根目录 | `/misc/nuist_data1/public_sharing/Satellite_DATA` |
-| `SATELLITED_EARTHCARE_ARCHIVE` | EarthCARE 专用归档根目录 | `/misc/nuist_data1/public_sharing/Satellite_DATA/earthcare` |
-| `SATELLITED_ERA5_ARCHIVE` | ERA5 专用归档根目录 | `/data/archive/ERA5` |
-| `SATELLITED_HIMAWARI_ARCHIVE` | Himawari 历史归档根目录 | `/misc/nuist_data1/public_sharing/Satellite_DATA/himawari/Himawari-9/AHI/historical` |
-
-下载器通过 `SATDOWN_ARCHIVE_ROOT` 使用同一通用归档。设置 `SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY=true` 后，GOES 与 Himawari 分别归档至 `goes/GOES-*` 和 `himawari/Himawari-*`，暂存按原有目录规则继续运行。

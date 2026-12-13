@@ -43,8 +43,7 @@ selected time. Other collections retain their existing chunk behavior.
 
 ## Header samples
 
-On 2026-10-31, byte ranges of NOAA S3 Himawari-9 objects were saved under
-`/private/tmp/satellite-metadata/himawari`. These hashes cover the downloaded
+NOAA S3 Himawari-9 samples were collected on 2026-10-31. These hashes cover the downloaded
 compressed prefixes, not the full objects, except where marked full. The
 filenames below are under `AHI-L1b-Japan/2024/01/01/` or
 `AHI-L1b-Target/2024/01/01/` respectively. The block 1 start/end values are

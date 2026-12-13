@@ -186,7 +186,7 @@ func (s *Server) buildLinkMonitorPayload(ctx context.Context, windowName string,
 		items = append(items, item)
 	}
 	payload := map[string]any{
-		"origin":                  "c2ln1",
+		"origin":                  "服务节点",
 		"window":                  windowName,
 		"bucket_seconds":          int(window.bucket.Seconds()),
 		"sample_interval_seconds": 15,
