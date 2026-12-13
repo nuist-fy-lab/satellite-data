@@ -653,6 +653,10 @@ func Promote(task model.Task, archiveRoot string, groupWritable ...bool) (Promot
 // PromoteWithOfficial verifies authoritative provider digests *before* the
 // first archive write; local SHA-256 remains mandatory for every source.
 func PromoteWithOfficial(task model.Task, archiveRoot string, official []OfficialChecksum, groupWritable ...bool) (PromoteResult, error) {
+	return promoteVerified(task, archiveRoot, official, sha256AndVerifyOfficial, groupWritable...)
+}
+
+func promoteVerified(task model.Task, archiveRoot string, official []OfficialChecksum, hashFile func(string, []OfficialChecksum) (string, error), groupWritable ...bool) (PromoteResult, error) {
 	name, err := safeName(task.Name)
 	if err != nil {
 		return PromoteResult{}, err
@@ -684,9 +688,14 @@ func PromoteWithOfficial(task model.Task, archiveRoot string, official []Officia
 	if !info.Mode().IsRegular() {
 		return PromoteResult{}, errors.New("verified payload must be a regular file")
 	}
-	digest, err := sha256AndVerifyOfficial(source, official)
-	if err != nil {
-		return PromoteResult{}, err
+	proof, reuse := takeReadback(task)
+	reuse = reuse && source != target && len(official) == 0
+	digest := proof.digest
+	if !reuse {
+		digest, err = hashFile(source, official)
+		if err != nil {
+			return PromoteResult{}, err
+		}
 	}
 	if source == target && (digest != receipt.SHA256 || info.Size() != receipt.Size) {
 		return PromoteResult{}, &CollisionError{Path: target}
@@ -696,7 +705,7 @@ func PromoteWithOfficial(task model.Task, archiveRoot string, official []Officia
 		if err == nil && digest != identity.SHA256 {
 			return PromoteResult{}, &IntegrityError{Detail: "staged file SHA-256 does not match the completed download"}
 		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil && (reuse || !errors.Is(err, os.ErrNotExist)) {
 			return PromoteResult{}, err
 		}
 	}
@@ -721,6 +730,11 @@ func PromoteWithOfficial(task model.Task, archiveRoot string, official []Officia
 		return PromoteResult{}, err
 	}
 	defer unlock()
+	if reuse {
+		if now, ok := readyVersion(source); !ok || now != proof.version {
+			return PromoteResult{}, &IntegrityError{Detail: "CDS staging changed before publication"}
+		}
+	}
 	if source == target {
 		// Reconcile a rename whose database commit was interrupted.
 		current, err := os.Lstat(target)

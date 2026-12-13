@@ -17,6 +17,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/auth"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/spoolbudget"
+	"golang.org/x/sys/unix"
 )
 
 var errNoRanges = errors.New("CDS object cannot be safely segmented")
@@ -129,6 +130,10 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 		}
 		return DownloadResult{}, err
 	}
+	var before, after unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &before); err != nil {
+		return DownloadResult{}, err
+	}
 	digest, err := plan.verify(ctx, f, watch)
 	if err != nil {
 		var integrity *IntegrityError
@@ -139,10 +144,20 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 		}
 		return DownloadResult{}, err
 	}
+	if err = unix.Fstat(int(f.Fd()), &after); err != nil {
+		return DownloadResult{}, err
+	}
+	if version(&before) != version(&after) {
+		return DownloadResult{}, &IntegrityError{Detail: "CDS staging changed during readback"}
+	}
 	if err = f.Close(); err != nil {
 		return DownloadResult{}, err
 	}
-	return finishDownload(ctx, path, ready, size, readyIdentity{URLHash: plan.Object.URLHash, ETag: tag, SHA256: digest})
+	result, err := finishDownload(ctx, path, ready, size, readyIdentity{URLHash: plan.Object.URLHash, ETag: tag, SHA256: digest})
+	if err == nil {
+		rememberReadback(ready, task.ID, version(&after), digest)
+	}
+	return result, err
 }
 
 // Grow from four to eight only after clean completions. Each worker streams

@@ -89,7 +89,7 @@ func TestCDSSegments(t *testing.T) {
 				w.Write(data[start : end+1])
 			}))
 			defer server.Close()
-			task := model.Task{ID: 1, TaskSpec: model.TaskSpec{URL: server.URL, SourceID: "era5", Size: int64(len(data)), Name: "result.grib"}}
+			task := model.Task{ID: 1, TaskSpec: model.TaskSpec{URL: server.URL, SourceID: "era5", Size: int64(len(data)), RelativeDir: "era5", Name: "result.grib"}}
 			client := NewHTTP(server.Client(), 5*time.Second)
 			if client.segmentSize != 256<<20 {
 				t.Fatal(client.segmentSize)
@@ -153,6 +153,22 @@ func TestCDSSegments(t *testing.T) {
 			if err != nil || receipt.SHA256 != hex.EncodeToString(digest[:]) {
 				t.Fatal(receipt, err)
 			}
+			task.StagingPath = result.Path
+			calls := 0
+			promoted, err := promoteVerified(task, t.TempDir(), nil, func(path string, checks []OfficialChecksum) (string, error) {
+				calls++
+				return sha256AndVerifyOfficial(path, checks)
+			})
+			if err != nil || promoted.SHA256 != receipt.SHA256 {
+				t.Fatal(promoted, err)
+			}
+			want := 0
+			if mode == "fallback" || mode == "ignore-after-probe" {
+				want = 1
+			}
+			if calls != want {
+				t.Fatalf("extra full-file verification passes: got %d, want %d", calls, want)
+			}
 			if mode == "parallel" && (peak.Load() < 4 || peak.Load() > 8 || progress != task.Size) {
 				t.Fatal(peak.Load(), progress)
 			}
@@ -176,5 +192,71 @@ func TestCDSSegmentCancellation(t *testing.T) {
 	}, func(offset int64, hash string) error { p.Done[offset] = hash; cancel(); return nil })
 	if !errors.Is(err, context.Canceled) || len(p.Done) != 1 {
 		t.Fatal(err, p.Done)
+	}
+}
+
+func TestReadbackInvalidation(t *testing.T) {
+	for _, mode := range []string{"replace", "rewrite", "official", "restart", "other-task"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "result.grib.downloaded")
+			data := []byte("original")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			task := model.Task{ID: 1, StagingPath: path, TaskSpec: model.TaskSpec{SourceID: "era5", RelativeDir: "era5", Name: "result.grib", Size: int64(len(data))}}
+			digest := fmt.Sprintf("%x", sha256.Sum256(data))
+			meta, _ := json.Marshal(readyIdentity{SHA256: digest})
+			if err := os.WriteFile(path+".json", meta, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, ok := readyVersion(path)
+			if !ok {
+				t.Fatal("no version")
+			}
+			if mode != "restart" {
+				rememberReadback(path, task.ID, before, digest)
+			}
+			var checks []OfficialChecksum
+			switch mode {
+			case "replace", "rewrite":
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode == "replace" {
+					if err := os.Rename(path, path+".old"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(path, []byte("modified"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "replace" {
+					if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "official":
+				checks = []OfficialChecksum{{Algorithm: "SHA256", Value: "bad"}}
+			case "other-task":
+				task.ID++
+			}
+			calls := 0
+			_, err := promoteVerified(task, t.TempDir(), checks, func(path string, c []OfficialChecksum) (string, error) {
+				calls++
+				return sha256AndVerifyOfficial(path, c)
+			})
+			if calls != 1 {
+				t.Fatal("missing fallback verification")
+			}
+			if mode == "restart" || mode == "other-task" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil {
+				t.Fatal("accepted invalid payload")
+			}
+		})
 	}
 }
