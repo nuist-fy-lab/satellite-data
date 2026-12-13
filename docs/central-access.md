@@ -261,8 +261,9 @@ uses `netcdf_zip` for NetCDF. The centre archives the returned ZIP and records
 the request variables, levels, area, times and dates for the inventory.
 
 The centre batches hourly and three-hourly orders within a calendar month.
-The documented field limits and an estimated uncompressed grid-volume
-target determine when to split a month into shorter batches. Sources use
+ERA5 groups consecutive days with identical missing fields up to the month
+boundary, subject to field limits and the process date schema. Only CAMS
+also applies a local uncompressed grid-volume target. Sources use
 their own processes and credentials. See the [CDS efficiency guidance][cds]
 and [ADS documentation][ads] for upstream limits and formats.
 

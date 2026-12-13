@@ -105,7 +105,7 @@ func TestEAC4ExampleFitsLeapMonthAndUsesADSFormat(t *testing.T) {
 	}
 }
 
-func TestERA5HourlyBatchesRespectVolumeAndMonthBoundaries(t *testing.T) {
+func TestERA5HourlyBatchesRespectMonthBoundaries(t *testing.T) {
 	proc := Process{Inputs: map[string]json.RawMessage{"variable": {}, "time": {}, "day": {}, "area": {}}}
 	base := map[string]json.RawMessage{"variable": json.RawMessage(`["temperature"]`)}
 	first := time.Date(2020, 2, 18, 0, 0, 0, 0, time.UTC)
@@ -117,7 +117,38 @@ func TestERA5HourlyBatchesRespectVolumeAndMonthBoundaries(t *testing.T) {
 	}
 	base["variable"] = json.RawMessage(`["a","b","c","d","e","f","g","h","i","j"]`)
 	_, next, err = PlanOrderPart(ERA5, collection, first, end, base, proc)
-	if err != nil || !next.Equal(first.AddDate(0, 0, 2)) {
-		t.Fatalf("global volume target not respected: %s (%v)", next, err)
+	if err != nil || !next.Equal(time.Date(2020, 3, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("global grid split before month end: %s (%v)", next, err)
+	}
+}
+
+func TestERA5PressureMonthPlanningAndSubmission(t *testing.T) {
+	first := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := first.AddDate(0, 2, 0)
+	collection := "era5:reanalysis-era5-pressure-levels"
+	base := map[string]json.RawMessage{
+		"variable":       json.RawMessage(`["temperature"]`),
+		"area":           json.RawMessage(`[60,-180,-60,179.75]`),
+		"pressure_level": json.RawMessage(`["100","200","300","400","450","500","550","600","650","700","750","775","800","825","850","875","900","925","950","975","1000"]`),
+	}
+	proc := Process{Inputs: map[string]json.RawMessage{"variable": {}, "pressure_level": {}, "time": {}, "area": {}, "day": json.RawMessage(`{"schema":{"type":"array"}}`)}}
+	planned, err := ERA5ArchivePartEnd(collection, first, end, base)
+	if err != nil || !planned.Equal(first.AddDate(0, 1, 0)) {
+		t.Fatal(planned, err)
+	}
+	part, next, err := PlanOrderPart(ERA5, collection, first, planned, base, proc)
+	if err != nil || !next.Equal(planned) {
+		t.Fatal(next, err)
+	}
+	for key, count := range map[string]int{"day": 31, "time": 24, "pressure_level": 21} {
+		var values []string
+		if err := json.Unmarshal(part.Inputs[key], &values); err != nil || len(values) != count {
+			t.Fatal(key, values, err)
+		}
+	}
+	proc.Inputs["day"] = json.RawMessage(`{"schema":{"type":"string"}}`)
+	_, next, err = PlanOrderPart(ERA5, collection, first, planned, base, proc)
+	if err != nil || !next.Equal(first.AddDate(0, 0, 1)) {
+		t.Fatal(next, err)
 	}
 }

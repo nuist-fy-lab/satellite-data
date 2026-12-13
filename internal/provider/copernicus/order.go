@@ -12,10 +12,8 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 )
 
-// Bound estimated uncompressed bytes when combining days, so global grids
-// with many fields retain small batches. This is a planning target, not an
-// upstream limit or a prediction of the compressed result size.
-const targetBatchBytes int64 = 2 << 30
+// Only CAMS uses a local uncompressed grid-volume target.
+const camsTargetBatchBytes int64 = 2 << 30
 
 type orderSelection struct {
 	variables, pressure, model, times, types []string
@@ -152,6 +150,21 @@ func validateAllowedValues(process Process, key string, values []string) error {
 	return nil
 }
 
+func defaultOrderTimes(source string, monthly bool) []string {
+	if monthly {
+		return []string{"00:00"}
+	}
+	step := 1
+	if source == CAMS {
+		step = 3
+	}
+	var times []string
+	for hour := 0; hour < 24; hour += step {
+		times = append(times, fmt.Sprintf("%02d:00", hour))
+	}
+	return times
+}
+
 func PlanOrderPart(source, collection string, start, end time.Time, base map[string]json.RawMessage, process Process) (Submission, time.Time, error) {
 	item, selection, err := parseOrder(source, collection, start, end, base)
 	if err != nil {
@@ -184,16 +197,7 @@ func PlanOrderPart(source, collection string, start, end time.Time, base map[str
 	put := func(key string, value any) { inputs[key], _ = json.Marshal(value) }
 	monthly := item.cadence == "monthly"
 	if len(selection.times) == 0 {
-		selection.times = []string{"00:00"}
-		if !monthly {
-			step := 1
-			if source == CAMS {
-				step = 3
-			}
-			for hour := step; hour < 24; hour += step {
-				selection.times = append(selection.times, fmt.Sprintf("%02d:00", hour))
-			}
-		}
+		selection.times = defaultOrderTimes(source, monthly)
 		put("time", selection.times)
 	}
 	if _, ok := process.Inputs["product_type"]; ok && len(selection.types) == 0 {
@@ -254,6 +258,9 @@ func ERA5ArchivePartEnd(collection string, start, end time.Time, inputs map[stri
 	if err != nil {
 		return time.Time{}, err
 	}
+	if len(selection.times) == 0 {
+		selection.times = defaultOrderTimes(ERA5, item.cadence == "monthly")
+	}
 	return orderPartEnd(item, selection, start, end, false)
 }
 
@@ -264,8 +271,11 @@ func orderPartEnd(item dataset, selection orderSelection, start, end time.Time, 
 		if fields > item.fieldsPerJob {
 			return time.Time{}, fmt.Errorf("%w: %s allows at most %d fields per request; reduce variables, levels or times", ErrInvalidRequest, item.id, item.fieldsPerJob)
 		}
-		volumeDays := int(targetBatchBytes / 4 / int64(item.gridPoints(selection.area)) / int64(fields))
-		days := max(1, min(item.fieldsPerJob/fields, volumeDays))
+		days := item.fieldsPerJob / fields
+		if item.id == EAC4 {
+			volumeDays := int(camsTargetBatchBytes / 4 / int64(item.gridPoints(selection.area)) / int64(fields))
+			days = max(1, min(days, volumeDays))
+		}
 		if singleDay {
 			days = 1
 		}
