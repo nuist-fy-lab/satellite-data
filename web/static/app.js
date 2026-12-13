@@ -1199,16 +1199,32 @@ async function loadERA5Archive(day) {
     year.value = String(result.year);
     year.disabled = false;
     const days = new Map(Object.entries(result.days));
-    renderERA5ArchiveYear({...era5ArchiveView(), year: result.year, days, building: result.building}, day);
-    if (result.building) {
-      const retry = () => {
-        if (request.signal.aborted || ticket !== state.era5.archiveSeq || location.pathname !== '/era5' ||
-            state.era5.tab !== 'inventory') return;
-        if (document.hidden || frame.contains(document.activeElement)) {
-          state.era5.indexRetry = setTimeout(retry, 30000);
-          return;
+    renderERA5ArchiveYear({...era5ArchiveView(), year: result.year, days, activity: result.activity, building: result.building}, day);
+    if (result.building || result.activity) {
+      params.set('year', result.year);
+      const active = () => !request.signal.aborted && ticket === state.era5.archiveSeq &&
+        location.pathname === '/era5' && state.era5.tab === 'inventory';
+      const busy = () => document.hidden || frame.contains(document.activeElement) ||
+        $('#era5-archive-detail').contains(document.activeElement);
+      const retry = async () => {
+        if (!active()) return;
+        if (!busy()) {
+          try {
+            const next = await json('/api/v1/era5/daily?' + params, {signal: request.signal});
+            if (!active()) return;
+            if (!busy()) {
+              const view = state.era5.archiveView;
+              state.era5.archiveHourly = null;
+              renderERA5ArchiveYear({...view, days: new Map(Object.entries(next.days)),
+                activity: next.activity, building: next.building}, view.day);
+              if (!next.building && !next.activity) return;
+            }
+          } catch {
+            if (!active()) return;
+            status.textContent = '更新失败，保留上次归档状态，稍后重试';
+          }
         }
-        loadERA5Archive(state.era5.archiveView?.day);
+        state.era5.indexRetry = setTimeout(retry, 30000);
       };
       state.era5.indexRetry = setTimeout(retry, 30000);
     }
@@ -1239,7 +1255,7 @@ function selectERA5ArchiveLevel() {
   if (!archive || $('#era5-archive-days').getAttribute('aria-busy') === 'true') return;
   const view = era5ArchiveView();
   if (view.query !== archive.query) return;
-  renderERA5ArchiveYear({...view, year: archive.year, days: archive.days, building: archive.building}, archive.day);
+  renderERA5ArchiveYear({...view, year: archive.year, days: archive.days, activity: archive.activity, building: archive.building}, archive.day);
 }
 
 function era5ArchiveStatus(present, expected) {
@@ -1252,13 +1268,33 @@ function era5ArchiveHourCoverage(variable, row, hour) {
   return variable.levels.filter(level => available.includes(level));
 }
 
+const era5ArchiveLabels = {
+  complete: '完整', hourly_complete: '整点完整', partial: '部分', missing: '无数据',
+  processing: '处理中', downloading: '下载中', unknown: '待索引',
+};
+
+function era5DayStatus(counts, building) {
+  if (counts.every(item => item.present === item.expected)) return 'complete';
+  for (const status of ['downloading', 'processing']) {
+    if (counts.some(item => item.status === status)) return status;
+  }
+  if (counts.every(item => item.hours === 24)) return 'hourly_complete';
+  if (counts.some(item => item.present)) return 'partial';
+  return building ? 'unknown' : 'missing';
+}
+
 function era5ArchiveCounts(view, day) {
   const entries = view.days.get(day);
   return view.variables.map(variable => {
     const coverage = entries?.[variable.id];
     const present = variable.levels.reduce((sum, level) => sum + (coverage?.levels[level] || 0), 0);
     const hours = variable.levels.length === 1 ? present : coverage?.hours || 0;
-    return {...variable, present, hours, status: era5ArchiveStatus(present, variable.expected)};
+    const work = (view.activity?.[day] || []).filter(batch => batch.variable === variable.id &&
+      (!view.level || batch.levels?.includes(String(view.level))));
+    const status = work.some(batch => batch.status === 'downloading') ? 'downloading' : work[0]?.status;
+    const item = {...variable, present, hours, status};
+    item.status = era5DayStatus([item], view.building);
+    return item;
   });
 }
 
@@ -1285,12 +1321,13 @@ function renderERA5ArchiveYear(view, selectedDay) {
     const counts = era5ArchiveCounts(view, day);
     const covered = counts.filter(item => item.present).length;
     const complete = counts.filter(item => item.status === 'complete').length;
-    const status = complete === counts.length ? 'complete' : covered ? 'partial' : 'missing';
+    const status = era5DayStatus(counts, view.building);
     if (covered) {
       firstArchivedDay ||= day;
       archivedDays++;
     }
-    const coverage = view.all ? `${covered} / ${counts.length} 个变量有归档` : `${counts[0].hours} / 24 时次`;
+    const coverage = view.all ? `${complete} / ${counts.length} 个变量完整 · ${covered} 个有归档` :
+      `${counts[0].hours} / 24 时次` + (counts[0].levels.length > 1 ? ` · ${counts[0].present} / ${counts[0].expected} 时次 × 层` : '');
     const cell = document.createElement('div');
     cell.setAttribute('role', 'gridcell');
     cell.style.gridColumn = String(Math.floor((offset + firstWeekday) / 7) + 1);
@@ -1299,8 +1336,7 @@ function renderERA5ArchiveYear(view, selectedDay) {
     button.className = 'c ' + status;
     button.dataset.era5Day = day;
     button.tabIndex = -1;
-    button.title = view.building && !covered ? `${day} · 归档核对中` :
-      `${day} · ${coverage} · ${status === 'complete' ? '完整' : status === 'partial' ? '部分归档' : '未归档'}`;
+    button.title = `${day} · ${era5ArchiveLabels[status]} · ${coverage}`;
     button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-pressed', 'false');
     cell.append(button);
@@ -1328,11 +1364,11 @@ async function renderERA5ArchiveDay(day) {
     button.tabIndex = selected ? 0 : -1;
   }
   const counts = era5ArchiveCounts(view, day);
-  const title = `${day} · UTC${view.level ? ` · ${view.level} hPa` : ''}`;
+  const title = `${day} · UTC${view.level ? ` · ${view.level} hPa` : ''} · ${era5ArchiveLabels[era5DayStatus(counts, view.building)]}`;
   if (view.all) {
     const unit = counts.some(item => item.levels.length > 1) ? '时次 × 层' : '时次';
     detail.innerHTML = `<header><h2>${esc(title)}</h2></header><table class="era5-archive-variables" aria-label="各变量归档覆盖"><thead><tr><th scope="col">变量</th><th scope="col">归档覆盖（${unit}）</th></tr></thead><tbody>${counts.map(item =>
-      `<tr><th scope="row"><button type="button" data-era5-archive-variable="${esc(item.id)}" data-era5-day="${esc(day)}"><i class="c ${item.status}" aria-hidden="true"></i>${esc(reanalysisVariableText(item.id))}</button></th><td>${item.present} / ${item.expected}</td></tr>`).join('')}</tbody></table>`;
+      `<tr><th scope="row"><button type="button" data-era5-archive-variable="${esc(item.id)}" data-era5-day="${esc(day)}"><i class="c ${item.status}" aria-hidden="true"></i>${esc(reanalysisVariableText(item.id))}</button></th><td>${era5ArchiveLabels[item.status]} · ${item.present} / ${item.expected}</td></tr>`).join('')}</tbody></table>`;
     return;
   }
   const variable = counts[0];
@@ -1354,11 +1390,11 @@ async function renderERA5ArchiveDay(day) {
   const levelCount = variable.levels.length;
   const hours = Array.from({length: 24}, (_, hour) => era5ArchiveHourCoverage(variable, row, hour));
   const complete = hours.every(levels => levels.length === levelCount);
-  detail.innerHTML = `<header><h2>${esc(title)}</h2>${complete ? '' : `<button type="button" data-era5-extend="${esc(day)}">补齐本日</button>`}</header>` +
+  detail.innerHTML = `<header><h2>${esc(title)}</h2>${complete || variable.status === 'unknown' ? '' : `<button type="button" data-era5-extend="${esc(day)}">补齐本日</button>`}</header>` +
     '<div class="era5-archive-hours" role="list" aria-label="逐小时归档时次">' + hours.map((available, hour) => {
       const time = `${String(hour).padStart(2, '0')}:00`;
-      const status = era5ArchiveStatus(available.length, levelCount);
-      const coverage = variable.pressure && available.length ? available.join('、') + ' hPa' : available.length ? '已归档' : '未归档';
+      const status = !available.length && view.building ? 'unknown' : era5ArchiveStatus(available.length, levelCount);
+      const coverage = variable.pressure && available.length ? available.join('、') + ' hPa' : available.length ? '已归档' : era5ArchiveLabels[status];
       const levelLabel = levelCount > 1 ? `<span>${available.length}/${levelCount}</span>` : '';
       return `<div class="era5-archive-hour" role="listitem" aria-label="${time} · ${esc(coverage)}" title="${esc(coverage)}"><i class="day-hour-slot ${status}" aria-hidden="true"></i><span>${time}</span>${levelLabel}</div>`;
     }).join('') + '</div>' + (row?.file ? `<code class="era5-file-path">${esc(row.file)}</code>` : '');

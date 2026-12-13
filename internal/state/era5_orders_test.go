@@ -517,3 +517,45 @@ func TestRejectedERA5VariablesBeforeDates(t *testing.T) {
 		}
 	}
 }
+
+func TestERA5CalendarActivityScope(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	start := time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 2)
+	inputs := map[string]json.RawMessage{era5daily.Mode: json.RawMessage("true"), "variable": json.RawMessage(`["specific_humidity","temperature"]`), "pressure_level": json.RawMessage(`["850"]`)}
+	_, err = s.EnqueueERA5OrderOwned(ctx, "alice", era5daily.PressureCollection, start, end, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, ok, err := s.ClaimERA5DailyRequest(ctx, era5daily.PressureCollection)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	ok, err = s.ReserveERA5Batch(ctx, order, OnDemandPart{Stage: "pending", Start: start, End: end, Submission: copernicus.Submission{Inputs: inputs}})
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	check := func(owner string, from time.Time, n int) {
+		t.Helper()
+		items, err := s.ERA5CalendarActivity(ctx, owner, from, end.AddDate(0, 0, 1))
+		if err != nil || len(items) != n {
+			t.Fatalf("%+v %v", items, err)
+		}
+		if n > 0 && (!items[0].Start.Equal(from) || !items[0].End.Equal(end) || len(items[0].Variables) != 2 || items[0].Levels[0] != "850") {
+			t.Fatal(items)
+		}
+	}
+	check("alice", start, 0)
+	if _, err = s.writer.Exec("UPDATE era5_daily_batches SET stage='downloading' WHERE request_id=?", order.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("bob", start, 0)
+	check("alice", start, 1)
+	check("", start.AddDate(0, 0, 1), 1)
+	check("", end, 0)
+}

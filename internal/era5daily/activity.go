@@ -7,6 +7,7 @@ import (
 )
 
 type GEEActivity struct {
+	BatchID   int64     `json:"-"`
 	OrderID   int64     `json:"order_id"`
 	Variable  string    `json:"variable"`
 	Day       string    `json:"day"`
@@ -35,7 +36,7 @@ func (r *Runtime) StartGEE(orderID, batchID int64, batch Batch) (*GEEProgress, f
 		r.gee = make(map[int64]*GEEProgress)
 	}
 	progress := &GEEProgress{runtime: r, batchID: batchID, batch: batch, activity: GEEActivity{
-		OrderID: orderID, Variable: batch.Variable.Code, Day: batch.Start, StartedAt: time.Now().UTC(),
+		BatchID: batchID, OrderID: orderID, Variable: batch.Variable.Code, Day: batch.Start, StartedAt: time.Now().UTC(),
 		Stage: "downloading", Hours: len(batch.Hours),
 	}}
 	r.gee[batchID] = progress

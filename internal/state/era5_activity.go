@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
@@ -84,4 +85,45 @@ func (s *Store) reanalysisOrderPage(ctx context.Context, owner string, page int,
 		items = append(items, item)
 	}
 	return items, pages, rows.Err()
+}
+
+// ERA5CalendarWork describes an active batch over a half-open UTC interval.
+type ERA5CalendarWork struct {
+	ID         int64
+	Start, End time.Time
+	Stage      string
+	Variables  []string `json:"variable"`
+	Levels     []string `json:"pressure_level"`
+}
+
+func (s *Store) ERA5CalendarActivity(ctx context.Context, owner string, start, end time.Time) ([]ERA5CalendarWork, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT b.id,b.start_ts,b.end_ts,b.stage,b.inputs_json
+	FROM era5_daily_batches b JOIN download_requests r ON r.id=b.request_id
+	WHERE (b.stage IN ('upstream_running','downloading','verifying','archiving') OR (b.stage='gee_pending' AND b.claimed=1))
+	AND b.start_ts<? AND b.end_ts>? AND r.`+liveERA5Order+` AND (?='' OR r.owner_user_id=?)`, formatTime(end), formatTime(start), owner, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var work []ERA5CalendarWork
+	for rows.Next() {
+		var item ERA5CalendarWork
+		var first, last, inputs string
+		if err := rows.Scan(&item.ID, &first, &last, &item.Stage, &inputs); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(inputs), &item); err != nil {
+			continue
+		}
+		item.Start = parseDownloadTime(first)
+		if item.Start.Before(start) {
+			item.Start = start
+		}
+		item.End = parseDownloadTime(last)
+		if item.End.After(end) {
+			item.End = end
+		}
+		work = append(work, item)
+	}
+	return work, rows.Err()
 }

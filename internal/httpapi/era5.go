@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -170,11 +171,14 @@ func (s *Server) era5DailyInventory(w http.ResponseWriter, r *http.Request) {
 	case day != "":
 		writeJSON(w, http.StatusOK, calendar.Day(variables[0], day))
 	case summary || group != "":
+		summary := calendar.Summary(variables, year, month)
+		activity := s.era5CalendarActivity(r, variables, summary.Year, month)
 		writeJSON(w, http.StatusOK, struct {
 			era5daily.CalendarSummary
-			Variables []era5daily.Variable `json:"variables"`
-			Levels    []int                `json:"levels"`
-		}{calendar.Summary(variables, year, month), era5daily.Variables, era5daily.PressureLevels})
+			Activity  map[string][]calendarActivity `json:"activity,omitempty"`
+			Variables []era5daily.Variable          `json:"variables"`
+			Levels    []int                         `json:"levels"`
+		}{summary, activity, era5daily.Variables, era5daily.PressureLevels})
 	case year == 0:
 		writeJSON(w, http.StatusOK, map[string]any{"years": calendar.Years(variables)})
 	default:
@@ -375,4 +379,65 @@ func writeReanalysisError(w http.ResponseWriter, err error) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeError(w, status, err)
+}
+
+type calendarActivity struct {
+	Variable string   `json:"variable"`
+	Levels   []string `json:"levels,omitempty"`
+	Status   string   `json:"status"`
+}
+
+// Live progress is optional. A slow scheduler must not block the persisted calendar.
+func (s *Server) era5CalendarActivity(r *http.Request, variables []era5daily.Variable, year, month int) map[string][]calendarActivity {
+	if s.store == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+	defer cancel()
+	owner := ""
+	if s.portalAuth {
+		user, err := s.webUser(r.WithContext(ctx))
+		if err != nil || user.ID == "" {
+			return nil
+		}
+		if user.Role != "admin" {
+			owner = user.ID
+		}
+	}
+	start := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(1, 0, 0)
+	if month > 0 {
+		start = start.AddDate(0, month-1, 0)
+		end = start.AddDate(0, 1, 0)
+	}
+	work, err := s.store.ERA5CalendarActivity(ctx, owner, start, end)
+	if err != nil {
+		return nil
+	}
+	gee := s.central.DailyArchive.GEEActivity()
+	result := make(map[string][]calendarActivity)
+	for _, item := range work {
+		stage := item.Stage
+		if stage == "gee_pending" {
+			i := slices.IndexFunc(gee, func(g era5daily.GEEActivity) bool { return g.BatchID == item.ID })
+			if i < 0 {
+				continue
+			}
+			stage = gee[i].Stage
+		}
+		status := "processing"
+		if stage == "downloading" {
+			status = "downloading"
+		}
+		for _, v := range variables {
+			if !slices.Contains(item.Variables, v.ID) {
+				continue
+			}
+			for date := item.Start; date.Before(item.End); date = date.AddDate(0, 0, 1) {
+				key := date.Format(time.DateOnly)
+				result[key] = append(result[key], calendarActivity{v.ID, item.Levels, status})
+			}
+		}
+	}
+	return result
 }

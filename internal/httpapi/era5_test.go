@@ -301,3 +301,52 @@ func TestERA5ColdCalendarGroupSummaries(t *testing.T) {
 		}
 	}
 }
+
+func TestERA5CalendarLiveGEE(t *testing.T) {
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := t.Context()
+	start := time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 1)
+	inputs := map[string]json.RawMessage{era5daily.Mode: json.RawMessage("true"), "variable": json.RawMessage(`["specific_humidity"]`), "pressure_level": json.RawMessage(`["850"]`)}
+	collection := era5daily.PressureCollection
+	if _, err := store.EnqueueERA5Order(ctx, collection, start, end, inputs); err != nil {
+		t.Fatal(err)
+	}
+	order, ok, err := store.ClaimERA5DailyRequest(ctx, collection)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	ok, err = store.ReserveERA5Batch(ctx, order, state.OnDemandPart{Start: start, End: end, Stage: "gee_pending", Submission: copernicus.Submission{Inputs: inputs}})
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	part, ok, err := store.ClaimERA5Batch(ctx, "gee")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	runtime := &era5daily.Runtime{}
+	s := &Server{store: store, central: &central.Service{DailyArchive: runtime}}
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/era5/daily", nil)
+	check := func(want string) {
+		t.Helper()
+		items := s.era5CalendarActivity(r, era5daily.Variables, 2024, 2)
+		if want == "" && len(items) == 0 {
+			return
+		}
+		rows := items["2024-02-29"]
+		if len(items) != 1 || len(rows) != 1 || rows[0].Variable != "specific_humidity" || rows[0].Status != want || len(rows[0].Levels) != 1 || rows[0].Levels[0] != "850" {
+			t.Fatalf("want %q: %+v", want, items)
+		}
+	}
+	check("")
+	progress, finish := runtime.StartGEE(order.ID, part.ID, era5daily.Batch{Start: "2024-02-29", End: "2024-03-01"})
+	check("downloading")
+	progress.Archive()
+	check("processing")
+	finish()
+	check("")
+}
