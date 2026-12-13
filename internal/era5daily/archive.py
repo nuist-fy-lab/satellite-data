@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+from statistics import median
 import stat
 import sys
 import tempfile
@@ -270,6 +271,85 @@ def reuse_hourly(source, target, var, day, hours):
         merge_day(target, var, day, fields)
 
 
+def cds_rates(capacity):
+    # Seconds per request, then seconds per global field. Seed sparse stages
+    # with two observations so one interrupted transfer cannot set the policy.
+    samples = capacity.get("Samples") or []
+
+    def rate(stage, seed):
+        values = [s[stage] / (1 if stage == "Queue" else s["Fields"])
+                  for s in samples if s.get(stage, 0) > 0 and s["Fields"] > 0]
+        if len(values) < 3:
+            values.extend([seed, seed])
+        return median(values)
+
+    return rate("Queue", 7457), rate("Process", .114), rate("Download", .268), rate("Archive", .2)
+
+
+def cds_blocks(variables, day, end, missing, first):
+    # Group identical rectangles only. Uneven hourly coverage stays separate.
+    groups = {}
+    for var in variables:
+        todo = first if var is variables[0] else missing(var, day)[0]
+        if not todo:
+            continue
+        until = day + timedelta(days=1)
+        while until < end and missing(var, until)[0] == todo:
+            until += timedelta(days=1)
+        by_hour = {}
+        for hour, level in sorted(todo):
+            by_hour.setdefault(hour, []).append(level)
+        by_levels = {}
+        for hour, levels in by_hour.items():
+            by_levels.setdefault(tuple(levels), []).append(hour)
+        for levels, hours in by_levels.items():
+            groups.setdefault(((until - day).days, tuple(hours), levels), []).append(var)
+    return [(group, days, list(hours), list(levels))
+            for (days, hours, levels), group in groups.items()]
+
+
+def cds_partition(blocks, capacity):
+    """Compare balanced partitions over the remaining monthly planning windows."""
+    queue, process, download, archive = cds_rates(capacity)
+    horizon = max(1, capacity.get("Months", 1))
+    variables, days, hours, levels = blocks[0]
+    count, per_day = len(variables), len(hours) * len(levels)
+
+    def split(n, parts):
+        size, extra = divmod(n, parts)
+        return [size + 1] * extra + [size] * (parts - extra)
+
+    # Include other outstanding rectangles (e.g. full-depth geopotential)
+    # in the cycle load. Their exact partitions are reconsidered next turn.
+    rest = []
+    for group, span, times, pressure in blocks[1:]:
+        n = len(group) * span * len(times) * len(pressure)
+        rest.extend(split(n, (n + 119999) // 120000))
+
+    def candidates():
+        for groups in range(1, count + 1):
+            widths = split(count, groups)
+            for periods in range(1, days + 1):
+                spans = split(days, periods)
+                peak = widths[0] * spans[0] * per_day
+                if peak > 120000:
+                    continue
+                sizes = [w * d * per_day for d in spans for w in widths] + rest
+                # Earliest completion at each serial stage is constrained by
+                # its predecessor and the previous job on the same resource.
+                upstream = transfer = merged = 0
+                for n in sizes:
+                    upstream += queue + process * n
+                    transfer = max(upstream, transfer) + download * n
+                    merged = max(transfer, merged) + archive * n
+                fields = sum(sizes)
+                cycle = max(upstream, fields * download, fields * archive)
+                cost = merged + (horizon - 1) * cycle
+                yield (cost, len(sizes), peak, periods), (widths[0], spans[0])
+
+    return min(candidates())[1]
+
+
 def plan(request, root):
     start, end = date.fromisoformat(request["start"]), date.fromisoformat(request["end"])
     selected = request["selection"]
@@ -309,30 +389,23 @@ def plan(request, root):
                 first_held = day
             if not todo:
                 continue
-            first_hour = min(todo)[0]
-            by_hour = {}
-            for hour, level in todo:
-                by_hour.setdefault(hour, set()).add(level)
-            group = by_hour[first_hour]
-            levels = sorted(group)
-            hours = [hour for hour in selected["hours"] if by_hour.get(hour) == group]
-            block_end = day + timedelta(days=1)
-            while provider == "cds" and block_end < end and missing(var, block_end)[0] == todo:
-                block_end += timedelta(days=1)
-            result = {"start": day.isoformat(), "end": block_end.isoformat(), "variable": var,
-                      "hours": hours, "levels": levels}
             if provider == "cds":
-                variables = [var]
-                for other in selected["variables"][index + 1:]:
-                    if len(variables) == 4:
-                        break
-                    if any(missing(other, day + timedelta(days=i))[0] != todo
-                           for i in range((block_end - day).days)):
-                        continue
-                    if block_end < end and missing(other, block_end)[0] == todo:
-                        continue
-                    variables.append(other)
-                result["variables"] = variables
+                blocks = cds_blocks(selected["variables"][index:], day, end, missing, todo)
+                variables, _, hours, levels = blocks[0]
+                width, span = cds_partition(blocks, request.get("capacity", {}))
+                result = {"variable": var, "variables": variables[:width]}
+            else:
+                first_hour = min(todo)[0]
+                by_hour = {}
+                for hour, level in todo:
+                    by_hour.setdefault(hour, set()).add(level)
+                group = by_hour[first_hour]
+                levels = sorted(group)
+                hours = [hour for hour in selected["hours"] if by_hour.get(hour) == group]
+                span = 1
+                result = {"variable": var}
+            result.update(start=day.isoformat(), end=(day + timedelta(days=span)).isoformat(),
+                          hours=hours, levels=levels)
             if first_held is not None:
                 result["through"] = first_held.isoformat()
             return result

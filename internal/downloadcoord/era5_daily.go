@@ -100,7 +100,15 @@ func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRe
 			}
 		}
 	}
-	batch, err := c.daily.Plan(ctx, start, end, selection, reserved, provider)
+	var capacity *era5daily.Capacity
+	if provider == "cds" {
+		stats, err := c.store.ERA5Capacity(ctx, request.CollectionID)
+		if err != nil {
+			return start, false, err
+		}
+		capacity = &stats
+	}
+	batch, err := c.daily.Plan(ctx, start, end, selection, reserved, provider, capacity)
 	if err != nil {
 		return start, false, err
 	}
@@ -141,7 +149,7 @@ func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRe
 func era5BatchSelection(collection string, part state.OnDemandPart) (era5daily.Batch, error) {
 	selection, err := era5daily.Parse(collection, part.Submission.Inputs)
 	grib := string(part.Submission.Inputs["data_format"]) == `"grib"`
-	if err != nil || len(selection.Variables) == 0 || len(selection.Variables) > 4 || (len(selection.Variables) > 1 && (!grib || strings.HasPrefix(part.Stage, "gee_"))) {
+	if err != nil || len(selection.Variables) == 0 || (len(selection.Variables) > 1 && (!grib || strings.HasPrefix(part.Stage, "gee_"))) {
 		return era5daily.Batch{}, fmt.Errorf("%w: invalid persisted ERA5 batch", copernicus.ErrInvalidRequest)
 	}
 	return era5daily.Batch{Start: part.Start.Format(time.DateOnly), End: part.End.Format(time.DateOnly),

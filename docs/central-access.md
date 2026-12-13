@@ -220,10 +220,27 @@ The daily archive uses the global 0.25° grid (721 × 1440). Existing
 Engine requests just the two missing 120-row strips for these fields.
 `archive_source` tracks the centre and `archive_polar_source` tracks both
 caps. Only global fields count toward the calendar. Daily CDS jobs use
-global GRIB in `.cds-staging/<job-id>/`. Within a calendar month, up to four
-variables with identical outstanding dates, UTC hours and levels share one
-request. Explicit size rejections split variables first, then days. The
-worker checks the complete set of fields before writing any day. After atomic
+global GRIB in `.cds-staging/<job-id>/`. Within a calendar month, variables
+with matching missing dates, UTC hours and levels can share one request.
+At each free CDS slot the planner compares balanced variable and day partitions
+of the earliest gap, keeping each request within 120,000 fields. Explicit size
+rejections split variables first, then days.
+
+The planner uses the latest 16 ready batches for the collection, filtering
+for global GRIB. It takes stage medians for queue seconds per job and
+processing, transfer and archive seconds per field. With fewer than three
+observations at a stage, two seed values stabilize its median (7,457 seconds
+in queue and 0.114, 0.268 and 0.2 seconds per field respectively).
+Transfer time represents shared bandwidth. Archive time includes the wait
+between download completion and publication.
+
+The score adds the simulated time to drain the current blocks and the
+bottleneck stage load for each additional active order-month. This estimates
+long-run throughput using the current gaps as a proxy for future months.
+Only the first batch is reserved. Later decisions use updated observations
+and coverage. Accepted jobs and GEE reservations remain in place.
+
+The worker checks the complete set of fields before writing any day. After atomic
 NetCDF publication and a durable cleanup checkpoint, the worker removes
 only that job's staged file. Ordinary non-daily orders keep their format. Orders from the hourly
 ERA5 form extend these files and skip existing combinations of hour and level.

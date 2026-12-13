@@ -559,3 +559,31 @@ func TestERA5CalendarActivityScope(t *testing.T) {
 	check("", start.AddDate(0, 0, 1), 1)
 	check("", end, 0)
 }
+
+func TestERA5CapacityAcrossYears(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	inputs := map[string]json.RawMessage{era5daily.Mode: json.RawMessage("true"), "variable": json.RawMessage(`["specific_humidity","temperature"]`), "pressure_level": json.RawMessage(`["100","200"]`), "time": json.RawMessage(`["00:00","12:00"]`), "area": json.RawMessage(`[90,-180,-90,179.75]`), "data_format": json.RawMessage(`"grib"`)}
+	for _, year := range []int{2024, 2025} {
+		start := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
+		order, err := s.EnqueueERA5Order(ctx, era5daily.PressureCollection, start, start.AddDate(1, 0, 0), inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if year == 2025 {
+			break
+		}
+		raw, _ := json.Marshal(inputs)
+		if _, err = s.writer.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage,submitted_at,running_at,ready_at,download_started_at,download_finished_at,archived_at) VALUES(?,?,?,?,'done',?,?,?,?,?,?)`, order.ID, formatTime(start), formatTime(start.AddDate(0, 0, 2)), string(raw), formatTime(start), formatTime(start.Add(time.Hour)), formatTime(start.Add(time.Hour+5*time.Second)), formatTime(start.Add(2*time.Hour)), formatTime(start.Add(2*time.Hour+8*time.Second)), formatTime(start.Add(2*time.Hour+11*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := s.ERA5Capacity(ctx, era5daily.PressureCollection)
+	if err != nil || c.Months != 24 || len(c.Samples) != 1 || c.Samples[0] != (era5daily.Sample{Fields: 16, Queue: 3600, Process: 5, Download: 8, Archive: 3}) {
+		t.Fatal(c, err)
+	}
+}

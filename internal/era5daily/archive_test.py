@@ -157,7 +157,7 @@ class DailyERA5Test(unittest.TestCase):
         variables = [dict(Q, id=name, code=name, band="" if name == "Z" else name) for name in "QRTUVWZD"]
         req = dict(provider="cds", start="2024-01-01", end="2024-02-01", reserved=[],
                    selection=dict(variables=variables, hours=list(range(24)), levels=[100, 500, 850, 1000]))
-        for names in ("QRTU", "VWD", "Z"):
+        for names in ("QRTUVWD", "Z"):
             batch = archive.plan(req, self.root)
             self.assertEqual("".join(v["id"] for v in batch["variables"]), names)
             self.assertEqual(batch["end"], req["end"])
@@ -166,8 +166,43 @@ class DailyERA5Test(unittest.TestCase):
                                             hours=batch["hours"], levels=batch["levels"]))
         self.assertEqual(archive.plan(req, self.root), {"start": req["end"]})
         req["reserved"] = [dict(start="2024-01-10", end="2024-01-11", variable="R", hours=[0], levels=[100])]
-        self.assertEqual([v["id"] for v in archive.plan(req, self.root)["variables"]], list("QTUV"))
+        self.assertEqual([v["id"] for v in archive.plan(req, self.root)["variables"]], list("QTUVWD"))
         self.assertNotIn("variables", archive.plan(dict(req, provider="gee"), self.root))
+
+    def test_adaptive_cds_horizon_and_rates(self):
+        blocks = [(range(7), 31, range(24), range(19)), ([1], 31, range(24), range(21))]
+        self.assertEqual(archive.cds_partition(blocks, {"Months": 24}), (7, 31))
+        self.assertLess(archive.cds_partition(blocks, {"Months": 1})[0], 7)
+        slow = {"Fields": 10000, "Download": 4153}
+        self.assertEqual(archive.cds_partition(blocks, {"Months": 24, "Samples": [slow]}), (7, 31))
+        self.assertLess(archive.cds_partition(blocks, {"Months": 24, "Samples": [slow] * 3})[1], 31)
+        for stage, seconds in (("Queue", 300), ("Archive", 5000), ("Process", 500)):
+            choice = archive.cds_partition(blocks, {"Months": 24, "Samples": [
+                {"Fields": 10000, stage: seconds}] * 3})
+            self.assertNotEqual(choice, (7, 31), stage)
+
+    def test_cds_replan_exact_cover(self):
+        variables = [dict(Q, id=name, code=name, band="") for name in "QRTUVWZD"]
+        req = dict(provider="cds", start="2024-01-01", end="2024-02-01", reserved=[],
+                   capacity={"Months": 24},
+                   selection=dict(variables=variables, hours=list(range(24)), levels=list(range(21))))
+        cells = set()
+        for _ in range(40):
+            batch = archive.plan(req, self.root)
+            if batch["start"] == req["end"]:
+                break
+            a, b = map(date.fromisoformat, (batch["start"], batch["end"]))
+            fields = {(v["id"], day, h, level) for v in batch["variables"]
+                      for day in range(a.toordinal(), b.toordinal())
+                      for h in batch["hours"] for level in batch["levels"]}
+            self.assertLessEqual(len(fields), 120000)
+            self.assertTrue(cells.isdisjoint(fields))
+            cells.update(fields)
+            for var in batch["variables"]:
+                req["reserved"].append(dict(start=batch["start"], end=batch["end"], variable=var["id"],
+                                            hours=batch["hours"], levels=batch["levels"]))
+        self.assertEqual(len(cells), 124992)
+        self.assertEqual(batch["start"], req["end"])
 
     def test_global_grib_increment(self):
         try:

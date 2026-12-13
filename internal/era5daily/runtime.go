@@ -119,7 +119,17 @@ type ReservedBatch struct {
 	Levels   []int  `json:"levels"`
 }
 
-func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection, reserved []ReservedBatch, provider string) (Batch, error) {
+type Sample struct {
+	Fields                            int
+	Queue, Process, Download, Archive float64
+}
+
+type Capacity struct {
+	Months  int
+	Samples []Sample
+}
+
+func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection, reserved []ReservedBatch, provider string, capacity *Capacity) (Batch, error) {
 	var batch Batch
 	err := r.run(ctx, "plan", struct {
 		Start     string          `json:"start"`
@@ -128,7 +138,8 @@ func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Sele
 		Selection Selection       `json:"selection"`
 		Reserved  []ReservedBatch `json:"reserved,omitempty"`
 		Provider  string          `json:"provider"`
-	}{start.Format(time.DateOnly), end.Format(time.DateOnly), r.Legacy, selection, reserved, provider}, &batch)
+		Capacity  *Capacity       `json:"capacity,omitempty"`
+	}{start.Format(time.DateOnly), end.Format(time.DateOnly), r.Legacy, selection, reserved, provider, capacity}, &batch)
 	return batch, err
 }
 

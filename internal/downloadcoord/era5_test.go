@@ -342,7 +342,7 @@ func TestCDSObservationTimes(t *testing.T) {
 func TestDailyGRIBBatchRoundTrip(t *testing.T) {
 	part := state.OnDemandPart{Stage: "upstream_queued", Submission: copernicus.Submission{Inputs: map[string]json.RawMessage{
 		"data_format":    json.RawMessage(`"grib"`),
-		"variable":       json.RawMessage(`["specific_humidity","relative_humidity","temperature","u_component_of_wind"]`),
+		"variable":       json.RawMessage(`["specific_humidity","relative_humidity","temperature","u_component_of_wind","v_component_of_wind","vertical_velocity","divergence"]`),
 		"pressure_level": json.RawMessage(`["100","200"]`),
 		"time":           json.RawMessage(`["02:00"]`),
 	}}}
