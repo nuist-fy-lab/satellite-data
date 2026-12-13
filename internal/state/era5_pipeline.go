@@ -242,6 +242,7 @@ func (s *Store) ClaimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 		"result":   "'result_ready'",
 		"transfer": era5Transfers,
 		"archive":  "'archiving'",
+		"cleanup":  "'cleanup'",
 	}[phase]
 	if stages == "" {
 		return ERA5Batch{}, false, errors.New("invalid ERA5 batch phase")

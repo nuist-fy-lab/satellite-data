@@ -24,7 +24,7 @@ class DailyERA5Test(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         archive.LEVELS = (100, 500, 850, 1000)
-        self.field = np.arange(481 * 1440, dtype=np.float32).reshape(481, 1440)
+        self.field = np.arange(721 * 1440, dtype=np.float32).reshape(721, 1440)
 
     def put(self, var, hour, level, slab, source):
         path = archive.daily_path(self.root, var, DAY)
@@ -43,7 +43,7 @@ class DailyERA5Test(unittest.TestCase):
         self.assertEqual(self.put(BLH, 0, 0, missing, archive.CDS), 1)
         path = archive.daily_path(self.root, BLH, DAY)
         with Dataset(path) as data:
-            self.assertEqual(data["BLH"].shape, (24, 481, 1440))
+            self.assertEqual(data["BLH"].shape, (24, 721, 1440))
             np.testing.assert_array_equal(data["BLH"][12], self.field)
             self.assertTrue(data["BLH"][0, 0, 0] is np.ma.masked)
             self.assertEqual(list(data[archive.PROVENANCE][[0, 12]]), [archive.CDS, archive.GEE])
@@ -125,6 +125,65 @@ class DailyERA5Test(unittest.TestCase):
             output = data["Q"][12, archive.LEVELS.index(500)]
             self.assertTrue(output.mask[9, 730])
             np.testing.assert_array_equal(output[0], np.roll(self.field[0], 720))
+
+
+    def test_polar_increment_keeps_regional_values_and_partial_hours(self):
+        path = archive.daily_path(self.root, BLH, DAY)
+        path.parent.mkdir(parents=True)
+        with Dataset(path, "w") as ds:
+            archive.axis(ds, "valid_time", "i4", [0, 1], units="hours since 2024-02-29")
+            archive.axis(ds, "latitude", "f8", archive.LAT[120:601])
+            archive.axis(ds, "longitude", "f8", archive.LON)
+            ds.createVariable("BLH", "f4", ("valid_time", "latitude", "longitude"))[:] = 17
+        self.assertFalse(archive.read_coverage(path, BLH, DAY))
+        request = dict(variable=BLH, start=DAY.isoformat(), hours=[0, 1, 2], levels=[0])
+        self.assertEqual(archive.missing_hours(request, self.root)["caps"], [0, 1])
+        name = str(self.root / "00.npy.north")
+        for suffix, value in [("", 2), (".south", 3)]:
+            array = np.ones((120, 1440), dtype=[(BLH["band"], "f4"), (BLH["band"] + "_valid", "u1")])
+            array[BLH["band"]] = value
+            with open(name + suffix, "wb") as output:
+                np.save(output, array)
+        archive.merge_gee(dict(request, rasters={"0": name}), self.root)
+        with Dataset(path) as ds:
+            np.testing.assert_array_equal(ds["BLH"][0, :120], 2)
+            np.testing.assert_array_equal(ds["BLH"][0, 601:], 3)
+            np.testing.assert_array_equal(ds["BLH"][:2, 120:601], 17)
+            self.assertEqual(ds[archive.POLAR][:2].tolist(), [archive.GEE, 0])
+        self.assertEqual(archive.read_coverage(path, BLH, DAY), {(0, 0)})
+        self.assertEqual(archive.missing_hours(request, self.root)["caps"], [1])
+
+    def test_global_grib_increment(self):
+        try:
+            import eccodes as ec
+        except ImportError:
+            self.skipTest("ecCodes is needed for GRIB integration")
+        file = self.root / "test.grib"
+        self.put(Q, 0, 500, self.field[120:601], archive.GEE)
+        with file.open("wb") as stream:
+            for hour in (1, 0):
+                msg = ec.codes_grib_new_from_samples("regular_ll_pl_grib2")
+                try:
+                    for name, value in dict(Ni=1440, Nj=721, latitudeOfFirstGridPointInDegrees=90,
+                                            longitudeOfFirstGridPointInDegrees=0, latitudeOfLastGridPointInDegrees=-90,
+                                            longitudeOfLastGridPointInDegrees=359.75, iDirectionIncrementInDegrees=.25,
+                                            jDirectionIncrementInDegrees=.25, dataDate=20240229, dataTime=hour * 100,
+                                            level=500, shortName="q").items():
+                        ec.codes_set(msg, name, value)
+                    ec.codes_set_values(msg, np.full(721*1440, hour + 3.0))
+                    ec.codes_write(msg, stream)
+                finally:
+                    ec.codes_release(msg)
+        request = dict(variable=Q, start=DAY.isoformat(), end="2024-03-01", hours=[0, 1], levels=[500],
+                       file=str(file), grib=True)
+        with self.assertRaises(ValueError):
+            archive.merge_cds(dict(request, hours=[0, 1, 2]), self.root)
+        self.assertEqual(archive.merge_cds(request, self.root)["written"], 2)
+        self.assertEqual(archive.merge_cds(request, self.root)["written"], 0)
+        with Dataset(archive.daily_path(self.root, Q, DAY)) as ds:
+            np.testing.assert_array_equal(ds["Q"][0, 1, 120:601], self.field[120:601])
+            np.testing.assert_array_equal(ds["Q"][0, 1, :120], 3)
+            np.testing.assert_array_equal(ds["Q"][1, 1], 4)
 
 
 if __name__ == "__main__":

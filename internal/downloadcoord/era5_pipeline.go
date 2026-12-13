@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -32,6 +33,7 @@ func (c *Coordinator) runERA5Batches(ctx context.Context) {
 		{"result", state.ERA5TransferLimit, c.queueERA5Transfer},
 		{"transfer", state.ERA5TransferLimit, c.pollERA5Transfer},
 		{"archive", state.ERA5ArchiveLimit, c.archiveERA5Batch},
+		{"cleanup", 1, c.cleanupERA5Batch},
 	} {
 		for range phase.workers {
 			c.wg.Go(func() { c.era5BatchLoop(ctx, phase.name, phase.step) })
@@ -105,7 +107,7 @@ func (c *Coordinator) fetchERA5BatchWithGEE(ctx context.Context, part *state.ERA
 	if err != nil {
 		return 0, err
 	}
-	hours, err := c.daily.MissingHours(ctx, batch)
+	hours, err := c.daily.MissingHours(ctx, &batch)
 	if err != nil {
 		return 0, err
 	}
@@ -143,6 +145,14 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		return p.SourceID == copernicus.ERA5 && p.Enabled
 	}) {
 		return 0, errors.New("ERA5 CDS transfer worker is disabled")
+	}
+	// Upgrade unsubmitted legacy daily slices. Bound jobs keep their original format.
+	if string(part.Submission.Inputs["data_format"]) != `"grib"` {
+		batch, err := era5BatchSelection(part.Order.CollectionID, part.OnDemandPart)
+		if err != nil {
+			return 0, err
+		}
+		part.Submission.Inputs = era5CDSInputs(batch)
 	}
 	end := part.End
 	if _, normalized := part.Submission.Inputs["day"]; !normalized {
@@ -353,6 +363,39 @@ func (c *Coordinator) archiveERA5Batch(ctx context.Context, part *state.ERA5Batc
 		return 0, err
 	}
 	part.ArchivedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	part.Stage = "done"
+	if batch.GRIB {
+		part.Stage = "cleanup"
+	}
+	return 0, nil
+}
+
+// Cleanup is a separate durable stage so a restart never has to decode a
+// deleted file. Restrict removal to this job's private staging directory.
+func (c *Coordinator) cleanupERA5Batch(ctx context.Context, part *state.ERA5Batch) (time.Duration, error) {
+	task, err := c.era5TransferTask(ctx, part)
+	if err != nil {
+		return 0, err
+	}
+	if part.ArchivedAt == "" || part.Order.SourceID != copernicus.ERA5 || !copernicus.ValidJobID(part.JobID) ||
+		string(part.Submission.Inputs["data_format"]) != `"grib"` || task.State != "done" || task.SourceID != copernicus.ERA5 ||
+		task.GranuleID != "era5:"+part.JobID || !filepath.IsLocal(task.Name) || filepath.Base(task.Name) != task.Name || task.Name == "." {
+		return 0, errors.New("invalid ERA5 cleanup identity")
+	}
+	dir := filepath.Join(".cds-staging", part.JobID)
+	name := filepath.Join(dir, task.Name)
+	if task.ArchivePath != filepath.Join(c.daily.Root, name) {
+		return 0, errors.New("unexpected ERA5 staging path")
+	}
+	root, err := os.OpenRoot(c.daily.Root)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	if err = root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	_ = root.Remove(dir)
 	part.Stage = "done"
 	return 0, nil
 }

@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	geeWidth    = 1440
-	geeHeight   = 481
-	geeMaxBytes = 16 << 20
+	geeWidth     = 1440
+	geeHeight    = 721
+	geeCapHeight = 120
+	geeMaxBytes  = 16 << 20
 )
 
 // GEE returns a flat structured dtype with one numeric field and one mask
@@ -19,7 +20,7 @@ const (
 var (
 	npyKey   = regexp.MustCompile(`^'(descr|shape|fortran_order)'\s*:\s*`)
 	npyField = regexp.MustCompile(`^\(\s*'([a-zA-Z0-9_]+)'\s*,\s*'([<>|=]?[a-zA-Z][0-9]+)'\s*\)`)
-	npyShape = regexp.MustCompile(fmt.Sprintf(`^\(\s*%d\s*,\s*%d\s*,?\s*\)`, geeHeight, geeWidth))
+	npyShape = regexp.MustCompile(fmt.Sprintf(`^\(\s*(721|120)\s*,\s*%d\s*,?\s*\)`, geeWidth))
 )
 
 // A clean HTTP EOF inside a header is a malformed payload. Preserve actual
@@ -41,7 +42,7 @@ func readNPYPart(r io.Reader, buf []byte) error {
 	return nil
 }
 
-func geeNPYSize(r io.Reader, bands []string) (int64, error) {
+func geeNPYSize(r io.Reader, bands []string, height int) (int64, error) {
 	var prefix [12]byte
 	if err := readNPYPart(r, prefix[:10]); err != nil {
 		return 0, err
@@ -103,7 +104,7 @@ func geeNPYSize(r io.Reader, bands []string) (int64, error) {
 		take(k[0])
 		switch k[1] {
 		case "shape":
-			if shape := npyShape.FindString(text); shape == "" || !take(shape) {
+			if shape := npyShape.FindStringSubmatch(text); shape == nil || shape[1] != fmt.Sprint(height) || !take(shape[0]) {
 				return 0, errGEEShape
 			}
 		case "fortran_order":
@@ -151,5 +152,5 @@ func geeNPYSize(r io.Reader, bands []string) (int64, error) {
 	if len(want) != 0 {
 		return 0, errGEEBands
 	}
-	return int64(offset) + int64(n) + int64(size)*geeWidth*geeHeight, nil
+	return int64(offset) + int64(n) + int64(size)*geeWidth*int64(height), nil
 }

@@ -33,13 +33,13 @@ func testNPYHeader(version byte, dict string) string {
 }
 
 func testGEERaster() string {
-	return testNPYHeader(1, `{'descr': [('boundary_layer_height', '<f4'), ('boundary_layer_height_valid', '<f4')], 'fortran_order': False, 'shape': (481, 1440), }`) + strings.Repeat("\x00", geeWidth*geeHeight*8)
+	return testNPYHeader(1, `{'descr': [('boundary_layer_height', '<f4'), ('boundary_layer_height_valid', '<f4')], 'fortran_order': False, 'shape': (721, 1440), }`) + strings.Repeat("\x00", geeWidth*geeHeight*8)
 }
 
 func TestGEENPYPressure(t *testing.T) {
 	for _, version := range []byte{1, 2, 3} {
-		header := testNPYHeader(version, `{'shape': (481,1440), 'fortran_order': False, 'descr': [('q_500hPa','<f4'),('q_850hPa','<f4'),('q_500hPa_valid','|u1'),('q_850hPa_valid','|u1')]}`)
-		n, err := geeNPYSize(strings.NewReader(header), []string{"q_500hPa", "q_850hPa"})
+		header := testNPYHeader(version, `{'shape': (721,1440), 'fortran_order': False, 'descr': [('q_500hPa','<f4'),('q_850hPa','<f4'),('q_500hPa_valid','|u1'),('q_850hPa_valid','|u1')]}`)
+		n, err := geeNPYSize(strings.NewReader(header), []string{"q_500hPa", "q_850hPa"}, geeHeight)
 		if err != nil || n != int64(len(header)+geeWidth*geeHeight*10) {
 			t.Fatal(version, n, err)
 		}
@@ -59,10 +59,10 @@ func TestGEERasterValidation(t *testing.T) {
 		want error
 	}{
 		{data[:len(data)-1], errGEEIncomplete}, {data + "x", errGEEExcess}, {data[:7], errGEEIncomplete},
-		{strings.Replace(data[:256], "481", "480", 1), errGEEShape}, {strings.Replace(data[:256], "<f4", "|O8", 1), errGEEDtype}, {strings.Replace(data[:256], "valid", "other", 1), errGEEBands}, {strings.Replace(data[:256], "NUMPY", "ERROR", 1), errGEEPayload},
+		{strings.Replace(data[:256], "721", "480", 1), errGEEShape}, {strings.Replace(data[:256], "<f4", "|O8", 1), errGEEDtype}, {strings.Replace(data[:256], "valid", "other", 1), errGEEBands}, {strings.Replace(data[:256], "NUMPY", "ERROR", 1), errGEEPayload},
 	} {
 		var e era5daily.GEEFailure
-		if got := saveGEERaster(strings.NewReader(tc.body), file, bands, &e, io.Discard); got != tc.want {
+		if got := saveGEERaster(strings.NewReader(tc.body), file, bands, geeHeight, &e, io.Discard); got != tc.want {
 			t.Fatalf("got %v want %v", got, tc.want)
 		}
 		if _, err := os.Stat(file); !os.IsNotExist(err) {
@@ -72,10 +72,10 @@ func TestGEERasterValidation(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if err := copyGEERaster(strings.NewReader(data), failedGEEWriter{}, bands, new(era5daily.GEEFailure), io.Discard); err != errGEEWrite {
+	if err := copyGEERaster(strings.NewReader(data), failedGEEWriter{}, bands, geeHeight, new(era5daily.GEEFailure), io.Discard); err != errGEEWrite {
 		t.Fatal(err)
 	}
-	if err := copyGEERaster(io.MultiReader(strings.NewReader(data), strings.NewReader(strings.Repeat("x", geeMaxBytes))), io.Discard, bands, new(era5daily.GEEFailure), io.Discard); err != errGEETooLarge {
+	if err := copyGEERaster(io.MultiReader(strings.NewReader(data), strings.NewReader(strings.Repeat("x", geeMaxBytes))), io.Discard, bands, geeHeight, new(era5daily.GEEFailure), io.Discard); err != errGEETooLarge {
 		t.Fatal(err)
 	}
 }

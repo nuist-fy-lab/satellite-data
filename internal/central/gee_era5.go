@@ -71,6 +71,9 @@ func (s *Service) FetchDailyERA5(ctx context.Context, batch era5daily.Batch, sta
 				downloadError = err
 			} else {
 				files[hour] = filepath.Join(staging, fmt.Sprintf("%02d.npy", hour))
+				if slices.Contains(batch.Caps, hour) {
+					files[hour] += ".north"
+				}
 			}
 		})
 	}
@@ -239,9 +242,21 @@ func (s *Service) requestERA5Hour(ctx context.Context, project string, token *oa
 	defer progress.FinishRequest()
 	file := filepath.Join(staging, fmt.Sprintf("%02d.npy", at.Hour()))
 	start := time.Now()
-	status, err := geeERA5Pixels(ctx, client, project, token, at, batch.Variable, batch.Levels, file, progress, event, func(n int) {
-		s.geeEgress.RecordSourceBytes(geeTraffic, routeID, n)
-	})
+	fetch := func(name string, height int, top float64) (int, error) {
+		event.Received, event.Expected = 0, 0
+		return geeERA5Pixels(ctx, client, project, token, at, batch.Variable, batch.Levels, name, height, top, progress, event, func(n int) {
+			s.geeEgress.RecordSourceBytes(geeTraffic, routeID, n)
+		})
+	}
+	var status int
+	if slices.Contains(batch.Caps, at.Hour()) {
+		status, err = fetch(file+".north", geeCapHeight, 90.125)
+		if err == nil {
+			status, err = fetch(file+".north.south", geeCapHeight, -60.125)
+		}
+	} else {
+		status, err = fetch(file, geeHeight, 90.125)
+	}
 	event.DurationMS = time.Since(start).Milliseconds()
 	if ctx.Err() == nil {
 		switch {
@@ -274,7 +289,7 @@ func geeRasterClient(client *http.Client) *http.Client {
 	return &isolated
 }
 
-func geeERA5Pixels(ctx context.Context, client *http.Client, project string, token *oauth2.Token, at time.Time, variable era5daily.Variable, levels []int, file string, progress io.Writer, event *era5daily.GEEFailure, record func(int)) (int, error) {
+func geeERA5Pixels(ctx context.Context, client *http.Client, project string, token *oauth2.Token, at time.Time, variable era5daily.Variable, levels []int, file string, height int, top float64, progress io.Writer, event *era5daily.GEEFailure, record func(int)) (int, error) {
 	value := func(v any) any { return map[string]any{"constantValue": v} }
 	call := func(name string, arguments map[string]any) any {
 		return map[string]any{"functionInvocationValue": map[string]any{"functionName": name, "arguments": arguments}}
@@ -296,8 +311,8 @@ func geeERA5Pixels(ctx context.Context, client *http.Client, project string, tok
 	payload, err := json.Marshal(map[string]any{
 		"expression": map[string]any{"result": "0", "values": map[string]any{"0": root}},
 		"fileFormat": "NPY",
-		"grid": map[string]any{"crsCode": "EPSG:4326", "dimensions": map[string]int{"width": geeWidth, "height": geeHeight},
-			"affineTransform": map[string]float64{"scaleX": .25, "scaleY": -.25, "translateX": -180.125, "translateY": 60.125}},
+		"grid": map[string]any{"crsCode": "EPSG:4326", "dimensions": map[string]int{"width": geeWidth, "height": height},
+			"affineTransform": map[string]float64{"scaleX": .25, "scaleY": -.25, "translateX": -180.125, "translateY": top}},
 	})
 	if err != nil {
 		return 0, err
@@ -316,7 +331,7 @@ func geeERA5Pixels(ctx context.Context, client *http.Client, project string, tok
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, geeResponseError(resp)
 	}
-	return resp.StatusCode, saveGEERaster(resp.Body, file, bands, event, rasterBytes{progress, record})
+	return resp.StatusCode, saveGEERaster(resp.Body, file, bands, height, event, rasterBytes{progress, record})
 }
 
 // Only emit fixed codes. The underlying URL error may contain project or proxy details.
@@ -352,12 +367,12 @@ func geeTransportError(err error, event *era5daily.GEEFailure) error {
 	return errGEENetwork
 }
 
-func saveGEERaster(body io.Reader, file string, bands []string, event *era5daily.GEEFailure, meter io.Writer) error {
+func saveGEERaster(body io.Reader, file string, bands []string, height int, event *era5daily.GEEFailure, meter io.Writer) error {
 	out, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return errGEEOpen
 	}
-	err = copyGEERaster(body, out, bands, event, meter)
+	err = copyGEERaster(body, out, bands, height, event, meter)
 	if closeErr := out.Close(); closeErr != nil && err == nil {
 		err = errGEEClose
 	}
@@ -384,10 +399,10 @@ func (w *geeRasterWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func copyGEERaster(body io.Reader, out io.Writer, bands []string, event *era5daily.GEEFailure, meter io.Writer) error {
+func copyGEERaster(body io.Reader, out io.Writer, bands []string, height int, event *era5daily.GEEFailure, meter io.Writer) error {
 	writer := &geeRasterWriter{out: io.MultiWriter(meter, out), event: event}
 	r := io.TeeReader(io.LimitReader(body, geeMaxBytes+1), writer)
-	expected, err := geeNPYSize(r, bands)
+	expected, err := geeNPYSize(r, bands, height)
 	event.Expected = expected
 	if err == nil && expected <= geeMaxBytes && writer.err == nil {
 		_, err = io.Copy(io.Discard, r)

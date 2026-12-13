@@ -27,7 +27,7 @@ func TestERA5CalendarServesPersistedCoverageWithoutOpeningArchive(t *testing.T) 
 	runtime := &era5daily.Runtime{Root: filepath.Join(dir, "missing-archive"), Python: filepath.Join(dir, "missing-python")}
 	index := filepath.Join(dir, "era5-calendar.json")
 	fixture, err := json.Marshal(map[string]any{
-		"root": runtime.Root, "levels": era5daily.PressureLevels,
+		"global": true, "root": runtime.Root, "levels": era5daily.PressureLevels,
 		"files": json.RawMessage(`{
   "specific_humidity": {"2024-02-29": {"file":"PressureLayer/Q/2024/20240229.Q.nc", "masks":{"500":4097,"850":1}}},
   "boundary_layer_height": {"2025-01-01": {"file":"SingleLayer/BLH/2025/20250101.BLH.nc","masks":{"0":16777215}}}

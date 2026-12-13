@@ -16,7 +16,8 @@ const (
 	PressureCollection = "era5:reanalysis-era5-pressure-levels"
 )
 
-var Area = [4]float64{60, -180, -60, 179.75}
+var Area = [4]float64{90, -180, -90, 179.75}
+var legacyArea = [4]float64{60, -180, -60, 179.75}
 var PressureLevels = []int{100, 200, 300, 400, 450, 500, 550, 600, 650, 700, 750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000}
 
 type Variable struct {
@@ -70,12 +71,12 @@ func Parse(collection string, inputs map[string]json.RawMessage) (Selection, err
 		return pick, errors.New("daily archive requires hourly ERA5 single or pressure levels")
 	}
 	var area []float64
-	if raw, ok := inputs["area"]; ok && (json.Unmarshal(raw, &area) != nil || !slices.Equal(area, Area[:])) {
-		return pick, errors.New("daily archive uses the standard 60°S–60°N grid")
+	if raw, ok := inputs["area"]; ok && (json.Unmarshal(raw, &area) != nil || (!slices.Equal(area, Area[:]) && !slices.Equal(area, legacyArea[:]))) {
+		return pick, errors.New("daily archive uses the standard global grid")
 	}
 	var format string
-	if raw, ok := inputs["data_format"]; ok && (json.Unmarshal(raw, &format) != nil || format != "netcdf") {
-		return pick, errors.New("daily archive requires NetCDF")
+	if raw, ok := inputs["data_format"]; ok && (json.Unmarshal(raw, &format) != nil || format != "netcdf" && format != "grib") {
+		return pick, errors.New("daily archive requires GRIB or NetCDF")
 	}
 	var types []string
 	if raw, ok := inputs["product_type"]; ok && (json.Unmarshal(raw, &types) != nil || len(types) != 1 || types[0] != "reanalysis") {

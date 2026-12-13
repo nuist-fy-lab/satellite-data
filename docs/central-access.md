@@ -215,7 +215,14 @@ downloader database. Do not remove either key until rollback is no longer needed
 
 The ERA5 hourly archive groups observations by variable and UTC date in
 `Satellite_DATA/era5/{SingleLayer,PressureLayer}/<code>/<YYYY>/YYYYMMDD.<code>.nc`.
-The archive uses the 0.25° grid between 60°S and 60°N. Orders from the hourly
+The daily archive uses the global 0.25° grid (721 × 1440). Existing
+481-row fields retain their original values between 60°S and 60°N. Earth
+Engine requests just the two missing 120-row strips for these fields.
+`archive_source` tracks the centre and `archive_polar_source` tracks both
+caps. Only global fields count toward the calendar. Daily CDS jobs use
+global GRIB in `.cds-staging/<job-id>/`. After field validation, atomic
+NetCDF publication and a durable cleanup checkpoint, the worker removes
+only that job's staged file. Ordinary non-daily orders keep their format. Orders from the hourly
 ERA5 form extend these files and skip existing combinations of hour and level.
 Eligible fields use Earth Engine first. The CDS receives only outstanding
 selections. A coverage variable in each NetCDF records which slots have data.
@@ -249,7 +256,7 @@ reason code. A retry can recover; only `cds_fallback` lists the hours passed
 back to CDS. Batch-level failures such as OAuth and archive errors are separate.
 
 On the control-plane host, set `SATELLITE_ERA5_DAILY_PYTHON` to Python 3.11+
-with NumPy and netCDF4. `SATELLITE_ERA5_DAILY_ROOT` can override the default
+with NumPy, netCDF4 and ecCodes (Python package `eccodes`). `SATELLITE_ERA5_DAILY_ROOT` can override the default
 `era5` subdirectory of the satellite archive. The control plane retains the
 GEE key and OAuth exchange.
 

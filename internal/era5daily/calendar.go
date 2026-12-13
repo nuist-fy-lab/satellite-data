@@ -23,6 +23,7 @@ type archiveDay struct {
 
 // CalendarSnapshot is immutable after publication. HTTP requests only read it.
 type CalendarSnapshot struct {
+	Global    bool                             `json:"global"`
 	Root      string                           `json:"root"`
 	Levels    []int                            `json:"levels"`
 	Files     map[string]map[string]archiveDay `json:"files"`
@@ -75,7 +76,7 @@ func (r *Runtime) loadCalendar(path string) *CalendarSnapshot {
 		var saved CalendarSnapshot
 		if err := json.Unmarshal(data, &saved); err != nil {
 			slog.Warn("load ERA5 archive calendar", "error", err)
-		} else if saved.Root == r.Root && saved.Files != nil && slices.Equal(saved.Levels, PressureLevels) {
+		} else if saved.Global && saved.Root == r.Root && saved.Files != nil && slices.Equal(saved.Levels, PressureLevels) {
 			saved.summarize()
 			return &saved
 		}
@@ -105,7 +106,7 @@ func (r *Runtime) refreshCalendar(ctx context.Context, path string, persisted *C
 	}
 	snapshot := r.Calendar()
 	if snapshot == nil || !sameCalendarFiles(previous, result.Files) {
-		snapshot = &CalendarSnapshot{Root: r.Root, Levels: PressureLevels, Files: result.Files}
+		snapshot = &CalendarSnapshot{Global: true, Root: r.Root, Levels: PressureLevels, Files: result.Files}
 		snapshot.summarize()
 		r.calendar.Store(snapshot)
 	}

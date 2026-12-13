@@ -12,7 +12,9 @@ import tempfile
 from netCDF4 import Dataset, num2date
 import numpy as np
 
-LAT = np.linspace(60, -60, 481)
+LAT = np.linspace(90, -90, 721)
+CENTRE = slice(120, 601)
+POLAR = "archive_polar_source"
 LON = np.arange(-180, 180, .25)
 UTC = timezone.utc
 LEVELS = ()
@@ -78,7 +80,8 @@ class DataFile:
         self.data = next((ds[name] for name in (var["cf"], var["upstream"]) if name in ds.variables), None)
         if self.data is None:
             raise ValueError("NetCDF variable is missing")
-        self.latitude = axis_indices(ds["latitude"][:], LAT)
+        self.regional = len(ds["latitude"]) == 481
+        self.latitude = axis_indices(ds["latitude"][:], LAT[CENTRE] if self.regional else LAT)
         self.longitude = axis_indices((np.asarray(ds["longitude"][:]) + 180) % 360 - 180,
                                       (np.arange(1440) * .25 + 180) % 360 - 180 if var["pressure"] else LON)
         dims = {"latitude", "longitude", self.time, self.level}
@@ -93,12 +96,20 @@ class DataFile:
         else:
             self.codes = np.full((len(self.times), len(self.levels)) if self.level else (len(self.times),),
                                  CACHED, dtype=np.uint8)
+        self.polar = {}
+        caps = ds.variables.get(POLAR)
+        if caps is not None and (self.regional or caps.shape != self.codes.shape or caps.dimensions != self.present.dimensions):
+            raise ValueError("invalid polar provenance")
+        polar_codes = np.asarray(caps[:]) if caps is not None else self.codes
         self.frames = {}
         for i, (day, hour) in enumerate(self.times):
             for j, level in enumerate(self.levels):
                 code = int(self.codes[i, j] if self.level else self.codes[i])
                 if code:
                     self.frames[(day, hour, level)] = (i, j, code)
+                    cap = int(polar_codes[i, j] if self.level else polar_codes[i])
+                    if not self.regional and cap:
+                        self.polar[day, hour, level] = cap
 
     def read(self, frame):
         i, j, _ = self.frames[frame]
@@ -106,7 +117,8 @@ class DataFile:
         values = self.data[tuple(index[d] for d in self.data.dimensions)]
         if self.data.dimensions.index("latitude") > self.data.dimensions.index("longitude"):
             values = values.T
-        return values[np.ix_(self.latitude, self.longitude)].astype(np.float32)
+        values = values[np.ix_(self.latitude, self.longitude)].astype(np.float32)
+        return values[CENTRE] if not self.regional and frame not in self.polar else values
 
 
 def read_coverage(path, var, day):
@@ -116,7 +128,7 @@ def read_coverage(path, var, day):
         source = DataFile(ds, var)
         if any(d != day for d, _ in source.times):
             raise ValueError(f"wrong observation date in {path.name}")
-        return {(hour, level) for (_, hour, level) in source.frames}
+        return {(hour, level) for (_, hour, level) in source.polar}
 
 
 def axis(ds, name, dtype, values, **attrs):
@@ -137,13 +149,13 @@ def daily_file(ds, var, day):
         code = ds.createVariable("utc_date", "i4", (time,))
         code.units = "Gregorian_year month day hour"
         code[:] = int(day.strftime("%Y%m%d")) * 100 + hours
-        dims, coverage, chunks = (time, "level", "latitude", "longitude"), (time, "level"), (1, 1, 481, 1440)
+        dims, coverage, chunks = (time, "level", "latitude", "longitude"), (time, "level"), (1, 1, 721, 1440)
         longitudes = np.arange(1440) * .25
     else:
         time = "valid_time"
         axis(ds, time, "i8", int(offset.timestamp()) + hours * 3600,
              units="seconds since 1970-01-01 00:00:00", calendar="proleptic_gregorian", standard_name="time")
-        dims, coverage, chunks = (time, "latitude", "longitude"), (time,), (1, 481, 1440)
+        dims, coverage, chunks = (time, "latitude", "longitude"), (time,), (1, 721, 1440)
         longitudes = LON
     axis(ds, "latitude", "f8", LAT, units="degrees_north", standard_name="latitude")
     axis(ds, "longitude", "f8", longitudes, units="degrees_east", standard_name="longitude")
@@ -155,8 +167,12 @@ def daily_file(ds, var, day):
     present.flag_values = np.arange(5, dtype=np.uint8)
     present.flag_meanings = "missing existing earth_engine cds reused_public_file"
     present[:] = 0
+    polar = ds.createVariable(POLAR, "u1", coverage)
+    polar.setncatts({k: present.getncattr(k) for k in present.ncattrs()})
+    polar.long_name = "Source outside 60S to 60N (both polar caps)"
+    polar[:] = 0
     ds.source = "ECMWF ERA5 reanalysis"
-    return field, present
+    return field, present, polar
 
 
 def merge_day(path, var, day, fields):
@@ -167,34 +183,55 @@ def merge_day(path, var, day, fields):
         existing = old.frames if old else {}
         if old and any(d != day for d, _ in old.times):
             raise ValueError(f"wrong observation date in {path.name}")
-        needed = {frame: value for frame, value in fields.items() if frame not in existing}
+        needed = {frame: value for frame, value in fields.items() if not old or frame not in old.polar}
         if not needed:
             return 0
         fd, temporary = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".part", dir=path.parent)
         os.close(fd)
         try:
             with Dataset(temporary, "w", format="NETCDF4") as out:
-                data, coverage = daily_file(out, var, day)
+                data, coverage, polar = daily_file(out, var, day)
+                complete = set(old.polar) if old else set()
                 for frame in sorted(existing.keys() | needed.keys()):
                     _, hour, level = frame
                     index = (hour, LEVELS.index(level)) if level else (hour,)
                     if frame in existing:
                         values, code = old.read(frame), existing[frame][2]
-                    else:
-                        read, code = needed[frame]
-                        values = read()
-                    if values.shape != (481, 1440):
+                        data[index + (CENTRE,)] = values if values.shape[0] == 481 else values[CENTRE]
+                        coverage[index] = code
+                        if frame in complete:
+                            data[index + (slice(120),)] = values[:120]
+                            data[index + (slice(601, None),)] = values[601:]
+                            polar[index] = old.polar[frame]
+                    if frame not in needed:
+                        continue
+                    read, code = needed[frame]
+                    values = read()
+                    if values.shape not in ((721, 1440), (481, 1440), (240, 1440)):
                         raise ValueError("unexpected ERA5 slab dimensions")
-                    data[index] = values
-                    coverage[index] = code
+                    if frame not in existing:
+                        if len(values) == 240:
+                            raise ValueError("polar supplement requires an existing midlatitude field")
+                        data[index + (CENTRE,)] = values if len(values) == 481 else values[CENTRE]
+                        coverage[index] = code
+                    if len(values) != 481:
+                        data[index + (slice(120),)] = values[:120]
+                        data[index + (slice(601, None),)] = values[-120:]
+                        polar[index] = code
+                        complete.add(frame)
             with Dataset(temporary) as checked:
                 verified = DataFile(checked, var)
-                if set(verified.frames) != existing.keys() | needed.keys():
+                if set(verified.frames) != existing.keys() | needed.keys() or set(verified.polar) != complete:
                     raise ValueError("archive coverage readback mismatch")
             with open(temporary, "rb") as sealed:
                 os.fchmod(sealed.fileno(), 0o664)
                 os.fsync(sealed.fileno())
             os.replace(temporary, path)
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
             return len(needed)
         finally:
             Path(temporary).unlink(missing_ok=True)
@@ -214,7 +251,7 @@ def reuse_hourly(source, target, var, day, hours):
             try:
                 data = DataFile(opened.enter_context(Dataset(candidate)), var)
                 frame = (day, hour, 0)
-                if frame not in data.frames:
+                if frame not in data.polar:
                     continue
                 values = data.read(frame)
             except (OSError, ValueError, KeyError, IndexError, AttributeError):
@@ -284,8 +321,83 @@ def plan(request, root):
 def missing_hours(request, root):
     var = request["variable"]
     day = date.fromisoformat(request["start"])
-    covered = read_coverage(daily_path(root, var, day), var, day)
-    return [hour for hour in request["hours"] if any((hour, level) not in covered for level in request["levels"])]
+    path = daily_path(root, var, day)
+    if not path.exists():
+        return {"hours": request["hours"]}
+    with Dataset(path) as ds:
+        source = DataFile(ds, var)
+        hours, caps = [], []
+        for hour in request["hours"]:
+            frames = {(day, hour, level) for level in request["levels"]}
+            if not frames <= source.polar.keys():
+                hours.append(hour)
+                if frames <= source.frames.keys():
+                    caps.append(hour)
+        return {"hours": hours, "caps": caps}
+
+
+def merge_grib(filename, root, var, wanted):
+    import eccodes as ec
+
+    # Index offsets, not grids. CDS may interleave days or pressure levels.
+    offsets = {}
+    grids = {}
+    with open(filename, "rb") as stream:
+        while True:
+            msg = ec.codes_grib_new_from_file(stream)
+            if msg is None:
+                break
+            try:
+                get = lambda key: ec.codes_get(msg, key)
+                names = {"d2m": "2d", "t2m": "2t"}
+                if get("shortName") not in (var["upstream"], names.get(var["upstream"])) or get("gridType") != "regular_ll":
+                    raise ValueError("unexpected GRIB field")
+                if (get("Ni"), get("Nj"), get("iDirectionIncrementInDegrees"),
+                        get("jDirectionIncrementInDegrees")) != (1440, 721, .25, .25):
+                    raise ValueError("expected global ERA5 quarter-degree grid")
+                if get("jPointsAreConsecutive") or get("alternativeRowScanning"):
+                    raise ValueError("unsupported GRIB scanning mode")
+                if (get("typeOfLevel") == "isobaricInhPa") != var["pressure"]:
+                    raise ValueError("unexpected GRIB level type")
+                level = get("level") if var["pressure"] else 0
+                day = date.fromisoformat(str(get("validityDate")))
+                hour, minute = divmod(get("validityTime"), 100)
+                frame = day, hour, level
+                if minute or frame not in wanted or frame in offsets:
+                    raise ValueError("unexpected or duplicate ERA5 GRIB observation")
+                grid = (get("latitudeOfFirstGridPointInDegrees"), get("longitudeOfFirstGridPointInDegrees"),
+                        get("iScansNegatively"), get("jScansPositively"))
+                if grid not in grids:
+                    lat, lon, west, north = grid
+                    rows = lat + np.arange(721) * (.25 if north else -.25)
+                    cols = lon + np.arange(1440) * (-.25 if west else .25)
+                    grids[grid] = np.ix_(axis_indices(rows, LAT), axis_indices(
+                        cols % 360, np.arange(1440) * .25 if var["pressure"] else LON % 360))
+                offsets[frame] = ec.codes_get_message_offset(msg), ec.codes_get_message_size(msg), grids[grid]
+            finally:
+                ec.codes_release(msg)
+        if offsets.keys() != wanted:
+            raise ValueError("CDS GRIB omitted requested ERA5 fields")
+
+        def read(frame):
+            offset, size, indices = offsets[frame]
+            msg = ec.codes_new_from_message(os.pread(stream.fileno(), size, offset))
+            try:
+                values = ec.codes_get_values(msg)
+                if ec.codes_get(msg, "bitmapPresent"):
+                    values = np.ma.masked_equal(values, ec.codes_get(msg, "missingValue"))
+                return values.reshape(721, 1440)[indices].astype(np.float32)
+            finally:
+                ec.codes_release(msg)
+
+        written = 0
+        for day in sorted({frame[0] for frame in wanted}):
+            fields = {f: (lambda key=f: read(key), CDS) for f in wanted if f[0] == day}
+            path = daily_path(root, var, day)
+            written += merge_day(path, var, day, fields)
+            if not {(h, l) for _, h, l in fields} <= read_coverage(path, var, day):
+                raise ValueError("incomplete global archive after GRIB merge")
+    return {"written": written}
 
 
 def merge_cds(request, root):
@@ -294,6 +406,8 @@ def merge_cds(request, root):
     wanted = {(first + timedelta(days=offset), hour, level) for offset in range((end - first).days)
               for hour in request["hours"] for level in request["levels"]}
     written = 0
+    if request.get("grib"):
+        return merge_grib(request["file"], root, var, wanted)
     with Dataset(request["file"], "r") as ds:
         data = DataFile(ds, var)
         if not wanted <= data.frames.keys():
@@ -313,8 +427,13 @@ def merge_gee(request, root):
             band = var["band"] + (f"_{level}hPa" if level else "")
 
             def read_raster(filename=path, key=band, pressure=level):
-                array = np.load(filename, mmap_mode="r", allow_pickle=False)
-                values, mask = array[key], array[key + "_valid"]
+                files = [filename, filename + ".south"] if filename.endswith(".north") else [filename]
+                arrays = [np.load(f, mmap_mode="r", allow_pickle=False) for f in files]
+                shape = (120 if len(files) == 2 else 721, 1440)
+                if any(a.shape != shape for a in arrays):
+                    raise ValueError("unexpected GEE grid")
+                values = np.concatenate([a[key] for a in arrays])
+                mask = np.concatenate([a[key + "_valid"] for a in arrays])
                 if pressure:
                     values, mask = np.roll(values, 720, axis=1), np.roll(mask, 720, axis=1)
                 return np.ma.array(values, mask=mask == 0, dtype=np.float32)

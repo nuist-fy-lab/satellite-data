@@ -29,6 +29,8 @@ type Runtime struct {
 }
 
 type Batch struct {
+	Caps     []int    `json:"caps,omitempty"`
+	GRIB     bool     `json:"grib,omitempty"`
 	Through  string   `json:"through,omitempty"`
 	Start    string   `json:"start"`
 	End      string   `json:"end"`
@@ -86,10 +88,14 @@ func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Sele
 	return batch, err
 }
 
-func (r *Runtime) MissingHours(ctx context.Context, batch Batch) ([]int, error) {
-	var hours []int
+func (r *Runtime) MissingHours(ctx context.Context, batch *Batch) ([]int, error) {
+	var hours struct {
+		Hours []int
+		Caps  []int
+	}
 	err := r.run(ctx, "missing_hours", batch, &hours)
-	return hours, err
+	batch.Caps = hours.Caps
+	return hours.Hours, err
 }
 
 func (r *Runtime) MergeCDS(ctx context.Context, batch Batch, file string) (int, error) {

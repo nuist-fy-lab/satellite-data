@@ -959,8 +959,8 @@ async function submitERA5(event) {
   }
   if (daily) {
     inputs.archive_daily = true;
-    inputs.area = [60, -180, -60, 179.75];
-    inputs.data_format = 'netcdf';
+    inputs.area = [90, -180, -90, 179.75];
+    inputs.data_format = 'grib';
     inputs.product_type = ['reanalysis'];
   }
   if (!inputs.variable.length || (schema.inputs.time && !inputs.time.length) || (vertical !== 'single' && !inputs[vertical].length)) {
@@ -1029,7 +1029,7 @@ function confirmERA5Order(product, inputs, dates, count, raw) {
   $('#era5-confirm-summary').innerHTML =
     '<p class="download-confirm-estimate">' + (Number.isFinite(bytes) && bytes > 0 ?
       '未压缩参考容量约 ' + formatCapacity(bytes) : '容量暂不可估算') + '</p>' +
-    (inputs.archive_daily ? '<p>后台按变量和日期拆批，只下载缺失的时次和层次。</p>' : '') +
+    (inputs.archive_daily ? '<p>全球 0.25°，按缺口补齐。GEE 直接写入，CDS 下载 GRIB 后归档为每日 NetCDF。</p>' : '') +
     '<dl class="download-task-summary">' + fields.filter(([, value]) => value)
       .map(([label, value]) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('') + '</dl>';
   const dialog = $('#era5-confirm');

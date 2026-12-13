@@ -141,7 +141,7 @@ func era5BatchSelection(collection string, part state.OnDemandPart) (era5daily.B
 		return era5daily.Batch{}, fmt.Errorf("%w: invalid persisted ERA5 batch", copernicus.ErrInvalidRequest)
 	}
 	return era5daily.Batch{Start: part.Start.Format(time.DateOnly), End: part.End.Format(time.DateOnly),
-		Variable: selection.Variables[0], Hours: selection.Hours, Levels: selection.Levels}, nil
+		GRIB: string(part.Submission.Inputs["data_format"]) == `"grib"`, Variable: selection.Variables[0], Hours: selection.Hours, Levels: selection.Levels}, nil
 }
 
 func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, orderID, batchID int64, batch era5daily.Batch) ([]int, error) {
@@ -189,7 +189,7 @@ func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, 
 
 func era5CDSInputs(batch era5daily.Batch) map[string]json.RawMessage {
 	inputs := map[string]json.RawMessage{
-		"data_format":     json.RawMessage(`"netcdf"`),
+		"data_format":     json.RawMessage(`"grib"`),
 		"download_format": json.RawMessage(`"unarchived"`),
 		"product_type":    json.RawMessage(`["reanalysis"]`),
 	}

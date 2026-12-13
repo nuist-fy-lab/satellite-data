@@ -98,6 +98,11 @@ func (i *Indexer) RecordArchiveEvent(ctx context.Context, event archiveevent.Eve
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return errors.New("archive event path outside configured root")
 	}
+	// Daily ERA5 GRIB is temporary input. A delayed event may arrive
+	// after conversion and cleanup; never publish it as local inventory.
+	if event.SourceID == "era5" && strings.HasPrefix(rel, ".cds-staging"+string(filepath.Separator)) {
+		return nil
+	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return err

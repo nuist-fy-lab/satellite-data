@@ -128,10 +128,11 @@ func TestERA5PressureMonthPlanningAndSubmission(t *testing.T) {
 	collection := "era5:reanalysis-era5-pressure-levels"
 	base := map[string]json.RawMessage{
 		"variable":       json.RawMessage(`["temperature"]`),
-		"area":           json.RawMessage(`[60,-180,-60,179.75]`),
+		"data_format":    json.RawMessage(`"grib"`),
+		"area":           json.RawMessage(`[90,-180,-90,179.75]`),
 		"pressure_level": json.RawMessage(`["100","200","300","400","450","500","550","600","650","700","750","775","800","825","850","875","900","925","950","975","1000"]`),
 	}
-	proc := Process{Inputs: map[string]json.RawMessage{"variable": {}, "pressure_level": {}, "time": {}, "area": {}, "day": json.RawMessage(`{"schema":{"type":"array"}}`)}}
+	proc := Process{Inputs: map[string]json.RawMessage{"variable": {}, "pressure_level": {}, "time": {}, "area": {}, "data_format": {}, "day": json.RawMessage(`{"schema":{"type":"array"}}`)}}
 	planned, err := ERA5ArchivePartEnd(collection, first, end, base)
 	if err != nil || !planned.Equal(first.AddDate(0, 1, 0)) {
 		t.Fatal(planned, err)

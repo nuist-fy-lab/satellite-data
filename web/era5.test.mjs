@@ -94,7 +94,7 @@ test('hourly ERA5 web orders request the daily archive while retaining the selec
   assert.equal(request.start, '2024-02-29');
   assert.equal(request.end, '2024-03-01');
   assert.deepEqual(request.inputs, {archive_daily:true, variable:['2m_temperature'], time:['01:00'],
-    product_type:['reanalysis'], data_format:'netcdf', download_format:'unarchived', area:[60,-180,-60,179.75]});
+    product_type:['reanalysis'], data_format:'grib', download_format:'unarchived', area:[90,-180,-90,179.75]});
 });
 
 test('portal login precedes data loading and credentials have no second login form', () => {

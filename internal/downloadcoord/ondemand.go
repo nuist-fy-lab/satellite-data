@@ -147,12 +147,16 @@ func (c *Coordinator) enqueueOnDemandResult(ctx context.Context, request state.D
 	if err != nil {
 		return downloader.Task{}, err
 	}
+	relative := path.Join(archiveRelativeDir(source, product, part.Start), safeComponent(part.JobID))
+	if part.ID > 0 && source == copernicus.ERA5 && string(part.Submission.Inputs["data_format"]) == `"grib"` {
+		relative = path.Join(".cds-staging", safeComponent(part.JobID))
+	}
 	// The downloader receives a stable centre-resolved URL, never an expiring signed URL.
 	access, _ := sourceaccess.ForRoute(source)
 	task, _, err := c.downloader.Enqueue(ctx, downloader.TaskSpec{
 		SourceID: source, CollectionID: request.CollectionID, GranuleID: source + ":" + part.JobID,
 		AssetID: asset.ID, Name: asset.Name, AuthRef: access.DefaultCredentialKind(), URL: "https://" + copernicus.APIHost(source) + "/api/retrieve/v1/jobs/" + part.JobID + "/download",
-		RelativeDir: path.Join(archiveRelativeDir(source, product, part.Start), safeComponent(part.JobID)), Size: asset.Size, ETag: asset.ETag, MediaType: asset.MediaType,
+		RelativeDir: relative, Size: asset.Size, ETag: asset.ETag, MediaType: asset.MediaType,
 	})
 	if err != nil {
 		return downloader.Task{}, err
