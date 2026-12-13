@@ -147,6 +147,12 @@ func TestERA5PressureMonthPlanningAndSubmission(t *testing.T) {
 			t.Fatal(key, values, err)
 		}
 	}
+	base["variable"] = json.RawMessage(`["specific_humidity","relative_humidity","temperature","u_component_of_wind"]`)
+	base["pressure_level"] = json.RawMessage(`["100","200","300","400","450","550","600","650","700","750","775","800","825","875","900","925","950","975","1000"]`)
+	part, next, err = PlanOrderPart(ERA5, collection, first, planned, base, proc)
+	if err != nil || !next.Equal(planned) || string(part.Inputs["variable"]) != string(base["variable"]) {
+		t.Fatal(part, next, err)
+	}
 	proc.Inputs["day"] = json.RawMessage(`{"schema":{"type":"string"}}`)
 	_, next, err = PlanOrderPart(ERA5, collection, first, planned, base, proc)
 	if err != nil || !next.Equal(first.AddDate(0, 0, 1)) {

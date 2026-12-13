@@ -153,6 +153,22 @@ class DailyERA5Test(unittest.TestCase):
         self.assertEqual(archive.read_coverage(path, BLH, DAY), {(0, 0)})
         self.assertEqual(archive.missing_hours(request, self.root)["caps"], [1])
 
+    def test_group_only_identical_gaps(self):
+        variables = [dict(Q, id=name, code=name, band="" if name == "Z" else name) for name in "QRTUVWZD"]
+        req = dict(provider="cds", start="2024-01-01", end="2024-02-01", reserved=[],
+                   selection=dict(variables=variables, hours=list(range(24)), levels=[100, 500, 850, 1000]))
+        for names in ("QRTU", "VWD", "Z"):
+            batch = archive.plan(req, self.root)
+            self.assertEqual("".join(v["id"] for v in batch["variables"]), names)
+            self.assertEqual(batch["end"], req["end"])
+            for name in names:
+                req["reserved"].append(dict(start=req["start"], end=req["end"], variable=name,
+                                            hours=batch["hours"], levels=batch["levels"]))
+        self.assertEqual(archive.plan(req, self.root), {"start": req["end"]})
+        req["reserved"] = [dict(start="2024-01-10", end="2024-01-11", variable="R", hours=[0], levels=[100])]
+        self.assertEqual([v["id"] for v in archive.plan(req, self.root)["variables"]], list("QTUV"))
+        self.assertNotIn("variables", archive.plan(dict(req, provider="gee"), self.root))
+
     def test_global_grib_increment(self):
         try:
             import eccodes as ec
@@ -161,24 +177,29 @@ class DailyERA5Test(unittest.TestCase):
         file = self.root / "test.grib"
         self.put(Q, 0, 500, self.field[120:601], archive.GEE)
         with file.open("wb") as stream:
-            for hour in (1, 0):
+            for hour, short_name in ((1, "t"), (1, "q"), (0, "q"), (0, "t")):
                 msg = ec.codes_grib_new_from_samples("regular_ll_pl_grib2")
                 try:
                     for name, value in dict(Ni=1440, Nj=721, latitudeOfFirstGridPointInDegrees=90,
                                             longitudeOfFirstGridPointInDegrees=0, latitudeOfLastGridPointInDegrees=-90,
                                             longitudeOfLastGridPointInDegrees=359.75, iDirectionIncrementInDegrees=.25,
                                             jDirectionIncrementInDegrees=.25, dataDate=20240229, dataTime=hour * 100,
-                                            level=500, shortName="q").items():
+                                            level=500, shortName=short_name).items():
                         ec.codes_set(msg, name, value)
-                    ec.codes_set_values(msg, np.full(721*1440, hour + 3.0))
+                    ec.codes_set_values(msg, np.full(721*1440, hour + (3.0 if short_name == "q" else 280.0)))
                     ec.codes_write(msg, stream)
                 finally:
                     ec.codes_release(msg)
-        request = dict(variable=Q, start=DAY.isoformat(), end="2024-03-01", hours=[0, 1], levels=[500],
+        temp = dict(Q, id="temperature", code="T", cf="T", upstream="t", units="K")
+        request = dict(variable=Q, variables=[Q, temp], start=DAY.isoformat(), end="2024-03-01", hours=[0, 1], levels=[500],
                        file=str(file), grib=True)
         with self.assertRaises(ValueError):
             archive.merge_cds(dict(request, hours=[0, 1, 2]), self.root)
-        self.assertEqual(archive.merge_cds(request, self.root)["written"], 2)
+        self.assertFalse(archive.daily_path(self.root, temp, DAY).exists())
+        self.assertEqual(archive.merge_cds(request, self.root)["written"], 4)
+        with Dataset(archive.daily_path(self.root, temp, DAY)) as ds:
+            np.testing.assert_array_equal(ds["T"][0, 1], 280)
+            np.testing.assert_array_equal(ds["T"][1, 1], 281)
         self.assertEqual(archive.merge_cds(request, self.root)["written"], 0)
         with Dataset(archive.daily_path(self.root, Q, DAY)) as ds:
             np.testing.assert_array_equal(ds["Q"][0, 1, 120:601], self.field[120:601])

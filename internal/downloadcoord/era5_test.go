@@ -338,3 +338,27 @@ func TestCDSObservationTimes(t *testing.T) {
 		t.Fatal(fast.ERA5Timing)
 	}
 }
+
+func TestDailyGRIBBatchRoundTrip(t *testing.T) {
+	part := state.OnDemandPart{Stage: "upstream_queued", Submission: copernicus.Submission{Inputs: map[string]json.RawMessage{
+		"data_format":    json.RawMessage(`"grib"`),
+		"variable":       json.RawMessage(`["specific_humidity","relative_humidity","temperature","u_component_of_wind"]`),
+		"pressure_level": json.RawMessage(`["100","200"]`),
+		"time":           json.RawMessage(`["02:00"]`),
+	}}}
+	const collection = "era5:reanalysis-era5-pressure-levels"
+	batch, err := era5BatchSelection(collection, part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := era5CDSInputs(batch)
+	for key, want := range part.Submission.Inputs {
+		if string(got[key]) != string(want) {
+			t.Fatalf("%s: %s", key, got[key])
+		}
+	}
+	part.Stage = "gee_pending"
+	if _, err = era5BatchSelection(collection, part); err == nil {
+		t.Fatal("accepted multi-variable GEE batch")
+	}
+}

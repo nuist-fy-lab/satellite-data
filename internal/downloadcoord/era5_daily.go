@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
@@ -92,9 +93,11 @@ func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRe
 			if err != nil {
 				return start, false, err
 			}
-			reserved = append(reserved, era5daily.ReservedBatch{
-				Start: batch.Start, End: batch.End, Variable: batch.Variable.ID, Hours: batch.Hours, Levels: batch.Levels, External: group.external,
-			})
+			for _, v := range batch.Fields() {
+				reserved = append(reserved, era5daily.ReservedBatch{
+					Start: batch.Start, End: batch.End, Variable: v.ID, Hours: batch.Hours, Levels: batch.Levels, External: group.external,
+				})
+			}
 		}
 	}
 	batch, err := c.daily.Plan(ctx, start, end, selection, reserved, provider)
@@ -137,11 +140,12 @@ func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRe
 
 func era5BatchSelection(collection string, part state.OnDemandPart) (era5daily.Batch, error) {
 	selection, err := era5daily.Parse(collection, part.Submission.Inputs)
-	if err != nil || len(selection.Variables) != 1 {
+	grib := string(part.Submission.Inputs["data_format"]) == `"grib"`
+	if err != nil || len(selection.Variables) == 0 || len(selection.Variables) > 4 || (len(selection.Variables) > 1 && (!grib || strings.HasPrefix(part.Stage, "gee_"))) {
 		return era5daily.Batch{}, fmt.Errorf("%w: invalid persisted ERA5 batch", copernicus.ErrInvalidRequest)
 	}
 	return era5daily.Batch{Start: part.Start.Format(time.DateOnly), End: part.End.Format(time.DateOnly),
-		GRIB: string(part.Submission.Inputs["data_format"]) == `"grib"`, Variable: selection.Variables[0], Hours: selection.Hours, Levels: selection.Levels}, nil
+		GRIB: grib, Variables: selection.Variables, Variable: selection.Variables[0], Hours: selection.Hours, Levels: selection.Levels}, nil
 }
 
 func (c *Coordinator) archiveERA5GEE(ctx context.Context, source era5GEESource, orderID, batchID int64, batch era5daily.Batch) ([]int, error) {
@@ -193,7 +197,11 @@ func era5CDSInputs(batch era5daily.Batch) map[string]json.RawMessage {
 		"download_format": json.RawMessage(`"unarchived"`),
 		"product_type":    json.RawMessage(`["reanalysis"]`),
 	}
-	inputs["variable"], _ = json.Marshal([]string{batch.Variable.ID})
+	var ids []string
+	for _, v := range batch.Fields() {
+		ids = append(ids, v.ID)
+	}
+	inputs["variable"], _ = json.Marshal(ids)
 	inputs["area"], _ = json.Marshal(era5daily.Area)
 	inputs["time"] = era5CDSHours(batch.Hours)
 	if batch.Variable.Pressure {

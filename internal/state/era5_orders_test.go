@@ -476,3 +476,41 @@ func TestRejectedERA5Split(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectedERA5VariablesBeforeDates(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	start := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 1)
+	inputs := map[string]json.RawMessage{era5daily.Mode: json.RawMessage("true"), "variable": json.RawMessage(`["specific_humidity","relative_humidity","temperature","u_component_of_wind"]`), "pressure_level": json.RawMessage(`["850"]`)}
+	order, err := s.EnqueueERA5Order(ctx, era5daily.PressureCollection, start, end, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := ERA5Batch{Order: order}
+	b.Start, b.End, b.Submission.Inputs = start, end, inputs
+	err = s.writer.QueryRowContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage,claimed) VALUES(?,?,?,'{}','submitting',1) RETURNING id`, order.ID, formatTime(start), formatTime(end)).Scan(&b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SplitRejectedERA5Batch(ctx, &b); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.UpdateERA5Batch(ctx, b, 0); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := s.ERA5OrderBatches(ctx, order)
+	if err != nil || len(parts) != 2 {
+		t.Fatal(parts, err)
+	}
+	for i, want := range []string{`["specific_humidity","relative_humidity"]`, `["temperature","u_component_of_wind"]`} {
+		part := parts[i]
+		if !part.Start.Equal(start) || !part.End.Equal(end) || string(part.Submission.Inputs["variable"]) != want || string(part.Submission.Inputs["day"]) != `["02"]` {
+			t.Fatal(part)
+		}
+	}
+}

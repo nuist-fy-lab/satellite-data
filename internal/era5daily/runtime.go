@@ -29,14 +29,22 @@ type Runtime struct {
 }
 
 type Batch struct {
-	Caps     []int    `json:"caps,omitempty"`
-	GRIB     bool     `json:"grib,omitempty"`
-	Through  string   `json:"through,omitempty"`
-	Start    string   `json:"start"`
-	End      string   `json:"end"`
-	Variable Variable `json:"variable"`
-	Hours    []int    `json:"hours"`
-	Levels   []int    `json:"levels"`
+	Caps      []int      `json:"caps,omitempty"`
+	GRIB      bool       `json:"grib,omitempty"`
+	Through   string     `json:"through,omitempty"`
+	Start     string     `json:"start"`
+	End       string     `json:"end"`
+	Variable  Variable   `json:"variable"`
+	Variables []Variable `json:"variables,omitempty"`
+	Hours     []int      `json:"hours"`
+	Levels    []int      `json:"levels"`
+}
+
+func (b Batch) Fields() []Variable {
+	if len(b.Variables) > 0 {
+		return b.Variables
+	}
+	return []Variable{b.Variable}
 }
 
 func (r *Runtime) run(ctx context.Context, action string, input any, result any) error {

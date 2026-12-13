@@ -187,7 +187,8 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 	}
 	var rejection *copernicus.HTTPError
 	if errors.As(err, &rejection) && rejection.RequestTooLarge {
-		if !part.Start.AddDate(0, 0, 1).Before(part.End) {
+		batch, parseErr := era5BatchSelection(part.Order.CollectionID, part.OnDemandPart)
+		if parseErr != nil || len(batch.Fields()) == 1 && !part.Start.AddDate(0, 0, 1).Before(part.End) {
 			return 0, fmt.Errorf("%w: %v", copernicus.ErrInvalidRequest, err)
 		}
 		if splitErr := c.store.SplitRejectedERA5Batch(ctx, part); splitErr != nil {

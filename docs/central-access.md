@@ -220,7 +220,10 @@ The daily archive uses the global 0.25° grid (721 × 1440). Existing
 Engine requests just the two missing 120-row strips for these fields.
 `archive_source` tracks the centre and `archive_polar_source` tracks both
 caps. Only global fields count toward the calendar. Daily CDS jobs use
-global GRIB in `.cds-staging/<job-id>/`. After field validation, atomic
+global GRIB in `.cds-staging/<job-id>/`. Within a calendar month, up to four
+variables with identical outstanding dates, UTC hours and levels share one
+request. Explicit size rejections split variables first, then days. The
+worker checks the complete set of fields before writing any day. After atomic
 NetCDF publication and a durable cleanup checkpoint, the worker removes
 only that job's staged file. Ordinary non-daily orders keep their format. Orders from the hourly
 ERA5 form extend these files and skip existing combinations of hour and level.

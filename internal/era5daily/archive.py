@@ -294,7 +294,7 @@ def plan(request, root):
     first_held = None
     for offset in range((end - start).days):
         day = start + timedelta(days=offset)
-        for var in selected["variables"]:
+        for index, var in enumerate(selected["variables"]):
             todo, held = missing(var, day)
             if held and first_held is None:
                 first_held = day
@@ -312,6 +312,18 @@ def plan(request, root):
                 block_end += timedelta(days=1)
             result = {"start": day.isoformat(), "end": block_end.isoformat(), "variable": var,
                       "hours": hours, "levels": levels}
+            if provider == "cds":
+                variables = [var]
+                for other in selected["variables"][index + 1:]:
+                    if len(variables) == 4:
+                        break
+                    if any(missing(other, day + timedelta(days=i))[0] != todo
+                           for i in range((block_end - day).days)):
+                        continue
+                    if block_end < end and missing(other, block_end)[0] == todo:
+                        continue
+                    variables.append(other)
+                result["variables"] = variables
             if first_held is not None:
                 result["through"] = first_held.isoformat()
             return result
@@ -336,10 +348,12 @@ def missing_hours(request, root):
         return {"hours": hours, "caps": caps}
 
 
-def merge_grib(filename, root, var, wanted):
+def merge_grib(filename, root, variables, wanted):
     import eccodes as ec
 
     # Index offsets, not grids. CDS may interleave days or pressure levels.
+    aliases = {"d2m": "2d", "t2m": "2t"}
+    by_name = {aliases.get(v["upstream"], v["upstream"]): v for v in variables}
     offsets = {}
     grids = {}
     with open(filename, "rb") as stream:
@@ -349,8 +363,9 @@ def merge_grib(filename, root, var, wanted):
                 break
             try:
                 get = lambda key: ec.codes_get(msg, key)
-                names = {"d2m": "2d", "t2m": "2t"}
-                if get("shortName") not in (var["upstream"], names.get(var["upstream"])) or get("gridType") != "regular_ll":
+                name = get("shortName")
+                var = by_name.get(aliases.get(name, name))
+                if var is None or get("gridType") != "regular_ll":
                     raise ValueError("unexpected GRIB field")
                 if (get("Ni"), get("Nj"), get("iDirectionIncrementInDegrees"),
                         get("jDirectionIncrementInDegrees")) != (1440, 721, .25, .25):
@@ -363,7 +378,7 @@ def merge_grib(filename, root, var, wanted):
                 day = date.fromisoformat(str(get("validityDate")))
                 hour, minute = divmod(get("validityTime"), 100)
                 frame = day, hour, level
-                if minute or frame not in wanted or frame in offsets:
+                if minute or frame not in wanted or (var["id"], frame) in offsets:
                     raise ValueError("unexpected or duplicate ERA5 GRIB observation")
                 grid = (get("latitudeOfFirstGridPointInDegrees"), get("longitudeOfFirstGridPointInDegrees"),
                         get("iScansNegatively"), get("jScansPositively"))
@@ -373,10 +388,10 @@ def merge_grib(filename, root, var, wanted):
                     cols = lon + np.arange(1440) * (-.25 if west else .25)
                     grids[grid] = np.ix_(axis_indices(rows, LAT), axis_indices(
                         cols % 360, np.arange(1440) * .25 if var["pressure"] else LON % 360))
-                offsets[frame] = ec.codes_get_message_offset(msg), ec.codes_get_message_size(msg), grids[grid]
+                offsets[var["id"], frame] = ec.codes_get_message_offset(msg), ec.codes_get_message_size(msg), grids[grid]
             finally:
                 ec.codes_release(msg)
-        if offsets.keys() != wanted:
+        if len(offsets) != len(wanted) * len(variables):
             raise ValueError("CDS GRIB omitted requested ERA5 fields")
 
         def read(frame):
@@ -391,12 +406,13 @@ def merge_grib(filename, root, var, wanted):
                 ec.codes_release(msg)
 
         written = 0
-        for day in sorted({frame[0] for frame in wanted}):
-            fields = {f: (lambda key=f: read(key), CDS) for f in wanted if f[0] == day}
-            path = daily_path(root, var, day)
-            written += merge_day(path, var, day, fields)
-            if not {(h, l) for _, h, l in fields} <= read_coverage(path, var, day):
-                raise ValueError("incomplete global archive after GRIB merge")
+        for var in variables:
+            for day in sorted({frame[0] for frame in wanted}):
+                fields = {f: (lambda key=(var["id"], f): read(key), CDS) for f in wanted if f[0] == day}
+                path = daily_path(root, var, day)
+                written += merge_day(path, var, day, fields)
+                if not {(h, l) for _, h, l in fields} <= read_coverage(path, var, day):
+                    raise ValueError("incomplete global archive after GRIB merge")
     return {"written": written}
 
 
@@ -407,7 +423,7 @@ def merge_cds(request, root):
               for hour in request["hours"] for level in request["levels"]}
     written = 0
     if request.get("grib"):
-        return merge_grib(request["file"], root, var, wanted)
+        return merge_grib(request["file"], root, request.get("variables") or [var], wanted)
     with Dataset(request["file"], "r") as ds:
         data = DataFile(ds, var)
         if not wanted <= data.frames.keys():
