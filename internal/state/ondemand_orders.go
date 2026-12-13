@@ -184,6 +184,7 @@ func (s *Store) EnqueueERA5OrderOwned(ctx context.Context, ownerUserID, collecti
 	if err := tx.Commit(); err != nil {
 		return DownloadRequest{}, err
 	}
+	s.notifyOrder("era5", collection, inputs)
 	return s.DownloadRequest(ctx, id)
 }
 

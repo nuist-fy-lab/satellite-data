@@ -3,6 +3,7 @@
 /release/
 /_artifacts/
 /node_modules/
+/archive-permissions/
 /*.db
 /*.db-shm
 /*.db-wal

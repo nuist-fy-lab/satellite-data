@@ -178,6 +178,8 @@ func (s *Store) EnqueueSelectedDownloadRequestOwned(ctx context.Context, ownerUs
 	if err != nil {
 		return DownloadRequest{}, err
 	}
+	s.work.discovery.Notify(providerID)
+	s.NotifyMonitor()
 	return s.DownloadRequest(ctx, id)
 }
 
@@ -282,7 +284,13 @@ func (s *Store) AdvanceDownloadRequest(ctx context.Context, id int64, nextCursor
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if added > 0 || discoveryDone {
+		s.NotifyMonitor()
+	}
+	return nil
 }
 
 func (s *Store) RetryDownloadDiscovery(ctx context.Context, id int64, cause error, delay time.Duration) error {
@@ -434,13 +442,17 @@ type DownloadTransferRequest struct {
 }
 
 func (s *Store) ActiveDownloadRequests(ctx context.Context, limit int) ([]DownloadTransferRequest, error) {
+	return s.ActiveDownloadRequestsAfter(ctx, 0, limit)
+}
+
+func (s *Store) ActiveDownloadRequestsAfter(ctx context.Context, after int64, limit int) ([]DownloadTransferRequest, error) {
 	if limit < 1 {
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,assets_queued FROM download_requests
-		WHERE state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
+		WHERE id>? AND assets_queued>0 AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
 		AND NOT EXISTS (SELECT 1 FROM era5_daily_requests d WHERE d.request_id=download_requests.id)
-		ORDER BY CASE WHEN state IN ('transferring','waiting_auth') THEN 0 ELSE 1 END,updated_at,id LIMIT ?`, limit)
+		ORDER BY id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -523,8 +535,14 @@ func (s *Store) UpdateDownloadTransferState(ctx context.Context, request Downloa
 		    completed_at=CASE WHEN state IN ('pending','discovering','retry_wait') THEN completed_at ELSE ? END,
 		    updated_at=?
 		WHERE id=? AND assets_queued=? AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
+		AND (files_done<>? OR files_failed<>? OR files_waiting_auth<>? OR
+		     (state IN ('transferring','waiting_auth') AND (state<>? OR last_error<>?)))
 		AND NOT EXISTS (SELECT 1 FROM era5_daily_requests d WHERE d.request_id=download_requests.id)`,
-		state, done, failed, waitingAuth, summary.LastError, completed, now, request.ID, request.AssetsQueued)
+		state, done, failed, waitingAuth, summary.LastError, completed, now, request.ID, request.AssetsQueued,
+		done, failed, waitingAuth, state, summary.LastError)
+	if err == nil {
+		s.NotifyMonitor()
+	}
 	return err
 }
 

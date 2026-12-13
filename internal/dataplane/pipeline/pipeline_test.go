@@ -472,7 +472,11 @@ func TestPausedTransfersStillPromoteStagedFiles(t *testing.T) {
 	if err := os.WriteFile(staged, []byte("staged content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.MarkDownloaded(ctx, ready.ID, staged, 14); err != nil {
+	claimed, ok, err := db.ClaimTransfer(ctx, "modis")
+	if err != nil || !ok || claimed.ID != ready.ID {
+		t.Fatal(claimed, ok, err)
+	}
+	if err := db.MarkDownloaded(ctx, claimed, staged, 14); err != nil {
 		t.Fatal(err)
 	}
 	spec.Key, spec.Name = "queued", "queued.hdf"

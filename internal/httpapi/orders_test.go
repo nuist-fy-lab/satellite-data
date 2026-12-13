@@ -226,7 +226,21 @@ func TestOwnedERA5OrdersAndLegacyVisibility(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	b.JobID, b.Stage, b.ArchivedAt = "completed-job", "done", day.Format(time.RFC3339)
+	if err := s.CheckpointERA5Submission(ctx, &b, b.End); err != nil {
+		t.Fatal(err)
+	}
+	b.JobID = "completed-job"
+	for _, step := range []struct{ stage, phase string }{{"result_ready", "result"}, {"transfer_queued", "transfer"}, {"archiving", "archive"}} {
+		b.Stage = step.stage
+		if err := s.UpdateERA5Batch(ctx, b, 0); err != nil {
+			t.Fatal(err)
+		}
+		b, ok, err = s.ClaimERA5Batch(ctx, step.phase)
+		if err != nil || !ok {
+			t.Fatal(step, ok, err)
+		}
+	}
+	b.Stage, b.ArchivedAt = "done", day.Format(time.RFC3339)
 	if err := s.UpdateERA5Batch(ctx, b, 0); err != nil {
 		t.Fatal(err)
 	}

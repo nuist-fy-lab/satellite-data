@@ -23,6 +23,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
+	"github.com/nuist-fy-lab/satellite-data/internal/worknotify"
 )
 
 type Coordinator struct {
@@ -82,14 +83,9 @@ func ProviderForSource(sourceID string) (string, bool) {
 }
 
 func (c *Coordinator) discoveryLoop(ctx context.Context, providerID string, claim func(context.Context) (state.DownloadRequest, bool, error)) {
-	timer := time.NewTimer(0)
+	timer := worknotify.NewWaiter(c.store.DiscoveryWork(providerID))
 	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
+	for timer.Wait(ctx) {
 		request, ok, err := claim(ctx)
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
@@ -99,7 +95,7 @@ func (c *Coordinator) discoveryLoop(ctx context.Context, providerID string, clai
 			continue
 		}
 		if !ok {
-			timer.Reset(200 * time.Millisecond)
+			timer.Idle(2 * time.Second)
 			continue
 		}
 		if err := c.advanceDiscovery(ctx, request); err != nil {
@@ -324,20 +320,21 @@ func sceneInWindow(times []string, day, start, end time.Time) bool {
 }
 
 func (c *Coordinator) monitorLoop(ctx context.Context) {
-	timer := time.NewTimer(500 * time.Millisecond)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		requests, err := c.store.ActiveDownloadRequests(ctx, 100)
+	waiter := worknotify.NewWaiter(c.store.MonitorWork())
+	defer waiter.Stop()
+	var after int64
+	for waiter.Wait(ctx) {
+		requests, err := c.store.ActiveDownloadRequestsAfter(ctx, after, 100)
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
 				slog.Warn("list active download requests", "error", err)
 			}
-			timer.Reset(time.Second)
+			waiter.Reset(time.Second)
+			continue
+		}
+		if len(requests) == 0 {
+			after = 0
+			waiter.Idle(2 * time.Second)
 			continue
 		}
 		for _, request := range requests {
@@ -345,7 +342,8 @@ func (c *Coordinator) monitorLoop(ctx context.Context) {
 				slog.Debug("refresh downloader request status", "request", request.ID, "error", err)
 			}
 		}
-		timer.Reset(500 * time.Millisecond)
+		after = requests[len(requests)-1].ID
+		waiter.Reset(500 * time.Millisecond)
 	}
 }
 

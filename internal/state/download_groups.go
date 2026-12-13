@@ -210,6 +210,11 @@ func (s *Store) EnqueueDownloadGroup(ctx context.Context, owner string, start, e
 	if err := tx.Commit(); err != nil {
 		return DownloadGroup{}, false, err
 	}
+	if n == 1 {
+		for _, spec := range ordered {
+			s.notifyOrder(spec.Provider, spec.Collection, spec.Inputs)
+		}
+	}
 	group, err := s.DownloadGroupOwned(ctx, groupID, owner)
 	return group, n == 1, err
 }

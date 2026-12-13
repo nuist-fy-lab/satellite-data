@@ -14,6 +14,7 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
+	"github.com/nuist-fy-lab/satellite-data/internal/worknotify"
 	_ "modernc.org/sqlite"
 )
 
@@ -82,7 +83,9 @@ CREATE TABLE IF NOT EXISTS earthcare_local_archive_outbox (
 `
 
 type Store struct {
-	db *sql.DB
+	transfers     worknotify.Hub
+	verifications worknotify.Hub
+	db            *sql.DB
 
 	// Provider status is sampled by the monitor and by every open dashboard.
 	// Its index scan must not occupy the queue's only writer connection.
@@ -217,6 +220,13 @@ func (s *Store) Recover(ctx context.Context) error {
 	return err
 }
 
+func (s *Store) TransferWork(source string) <-chan struct{} {
+	return s.transfers.Listen(source)
+}
+func (s *Store) VerificationWork(source string) <-chan struct{} {
+	return s.verifications.Listen(source)
+}
+
 func (s *Store) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, bool, error) {
 	return s.enqueue(ctx, spec, "queued")
 }
@@ -226,6 +236,14 @@ func (s *Store) EnqueueArchiveCheck(ctx context.Context, spec model.TaskSpec) (m
 }
 
 func (s *Store) enqueue(ctx context.Context, spec model.TaskSpec, initialState string) (model.Task, bool, error) {
+	task, created, err := s.persistTask(ctx, spec, initialState)
+	if err == nil && (task.State == "queued" || task.State == "archive_check") {
+		s.transfers.Notify(task.SourceID)
+	}
+	return task, created, err
+}
+
+func (s *Store) persistTask(ctx context.Context, spec model.TaskSpec, initialState string) (model.Task, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return model.Task{}, false, err
@@ -434,6 +452,8 @@ func (s *Store) claimTransfer(ctx context.Context, sourceID string, archiveOnly 
 	if err := tx.Commit(); err != nil {
 		return model.Task{}, false, err
 	}
+	// Pass a coalesced burst to another idle worker before starting I/O.
+	s.transfers.Notify(sourceID)
 	task, err := s.Task(ctx, id)
 	return task, err == nil, err
 }
@@ -473,6 +493,8 @@ func (s *Store) ClaimVerify(ctx context.Context, sourceID string) (model.Task, b
 	if err := tx.Commit(); err != nil {
 		return model.Task{}, false, err
 	}
+	// Pass a coalesced burst to another idle worker before starting I/O.
+	s.verifications.Notify(sourceID)
 	task, err := s.Task(ctx, id)
 	return task, err == nil, err
 }
@@ -491,14 +513,25 @@ func (s *Store) StartERA5Download(ctx context.Context, id int64) error {
 	return err
 }
 
-func (s *Store) MarkDownloaded(ctx context.Context, id int64, stagingPath string, observedSize int64) error {
+func (s *Store) MarkDownloaded(ctx context.Context, task model.Task, stagingPath string, observedSize int64) error {
 	now := stamp(time.Now())
-	_, err := s.db.ExecContext(ctx, `
+	result, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
 		SET state='verifying',download_finished_at=CASE WHEN source_id='era5' THEN ? ELSE download_finished_at END,
 		    staging_path=?,observed_size=?,next_attempt_ns=0,last_error='',missing_404_count=0,first_404_at='',updated_at=?
-		WHERE id=?`, now, stagingPath, observedSize, now, id)
-	return err
+		WHERE id=? AND source_id=? AND state='downloading' AND attempts=? AND started_at=?`, now, stagingPath, observedSize, now, task.ID, task.SourceID, task.Attempts, stamp(task.StartedAt))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("transfer claim is no longer current")
+	}
+	s.verifications.Notify(task.SourceID)
+	return nil
 }
 
 func (s *Store) RetryTransfer(ctx context.Context, id int64, cause error, delay time.Duration) error {
@@ -566,12 +599,19 @@ func (s *Store) WaitForAuth(ctx context.Context, id int64, cause error) error {
 
 func (s *Store) ReleaseWaitingAuth(ctx context.Context, sourceID, accessKey string) error {
 	now := stamp(time.Now())
-	_, err := s.db.ExecContext(ctx, `
+	result, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
 		SET state='queued',last_error='',updated_at=?
 		WHERE source_id=? AND state='waiting_auth'
 		AND (?='' OR (collection_id GLOB ?)=?)`, now, sourceID, accessKey,
 		sourceaccess.JAXACollectionPrefix+"*", accessKey == sourceaccess.JAXAAccessKey)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if n > 0 {
+		s.transfers.Notify(sourceID)
+	}
 	return err
 }
 
@@ -738,23 +778,20 @@ func (s *Store) Fail(ctx context.Context, id int64, cause error) error {
 
 func (s *Store) RetryTask(ctx context.Context, id int64) error {
 	now := stamp(time.Now())
-	result, err := s.db.ExecContext(ctx, `
+	var source string
+	err := s.db.QueryRowContext(ctx, `
 		UPDATE tasks
 		SET state=CASE WHEN state IN ('archive_check','archive_review') OR (source_id='earthcare' AND next_attempt_ns=?)
 		    THEN 'archive_check' ELSE 'queued' END,
 		    next_attempt_ns=0,last_error='',missing_404_count=0,first_404_at='',updated_at=?
-		WHERE id=? AND state IN ('failed','retry_wait','verify_wait','waiting_auth','archive_check','archive_review')`, legacyArchiveHoldNS, now, id)
-	if err != nil {
-		return err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if changed != 1 {
+		WHERE id=? AND state IN ('failed','retry_wait','verify_wait','waiting_auth','archive_check','archive_review') RETURNING source_id`, legacyArchiveHoldNS, now, id).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("task is not retryable")
 	}
-	return nil
+	if err == nil {
+		s.transfers.Notify(source)
+	}
+	return err
 }
 
 func (s *Store) Task(ctx context.Context, id int64) (model.Task, error) {
@@ -827,7 +864,7 @@ func (s *Store) TaskStatuses(ctx context.Context, ids []int64) ([]model.TaskStat
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := s.queryTasksByIDs(ctx, "SELECT state,last_error FROM tasks", ids)
+	rows, err := s.queryTasksByIDsDB(ctx, s.statusDB, "SELECT state,last_error FROM tasks", ids)
 	if err != nil {
 		return nil, err
 	}
@@ -866,6 +903,10 @@ func (s *Store) ReservedCapacity(ctx context.Context, collection string, year in
 }
 
 func (s *Store) queryTasksByIDs(ctx context.Context, query string, ids []int64) (*sql.Rows, error) {
+	return s.queryTasksByIDsDB(ctx, s.db, query, ids)
+}
+
+func (s *Store) queryTasksByIDsDB(ctx context.Context, db *sql.DB, query string, ids []int64) (*sql.Rows, error) {
 	if len(ids) > 500 {
 		return nil, errors.New("at most 500 task ids may be queried at once")
 	}
@@ -878,7 +919,7 @@ func (s *Store) queryTasksByIDs(ctx context.Context, query string, ids []int64) 
 		placeholders[index] = "?"
 		args[index] = id
 	}
-	return s.db.QueryContext(ctx, query+` WHERE id IN (`+strings.Join(placeholders, ",")+`) ORDER BY id`, args...)
+	return db.QueryContext(ctx, query+` WHERE id IN (`+strings.Join(placeholders, ",")+`) ORDER BY id`, args...)
 }
 
 // StateCounts returns an immutable snapshot of queue counts for every source.

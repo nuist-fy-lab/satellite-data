@@ -100,7 +100,7 @@ func TestERA5DailyOrdersScheduleAlongsideOverlappingOrders(t *testing.T) {
 	if err != nil || !ok || next.Order.ID != disjoint.ID {
 		t.Fatalf("next CDS job not admitted: %+v %v", next, err)
 	}
-	next.Stage = "done"
+	next.Stage = "failed"
 	if err := s.UpdateERA5Batch(ctx, next, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +108,9 @@ func TestERA5DailyOrdersScheduleAlongsideOverlappingOrders(t *testing.T) {
 	batch, ok, err := s.ClaimERA5Batch(ctx, "submit")
 	if err != nil || !ok || batch.Order.ID != pressure.ID {
 		t.Fatalf("failed to claim the pressure batch: %+v %t %v", batch, ok, err)
+	}
+	if err := s.CheckpointERA5Submission(ctx, &batch, batch.End); err != nil {
+		t.Fatal(err)
 	}
 	batch.Stage, batch.JobID = "upstream_queued", "q-job"
 	if err := s.UpdateERA5Batch(ctx, batch, 0); err != nil {
@@ -324,7 +327,7 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			queued := claim("submit")
-			if err := s.CheckpointERA5Submission(ctx, queued, queued.End); err != nil {
+			if err := s.CheckpointERA5Submission(ctx, &queued, queued.End); err != nil {
 				t.Fatal(err)
 			}
 			queued.Stage, queued.JobID = "upstream_queued", "accepted-job"
@@ -379,7 +382,7 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			if !uncertain.End.Equal(start.AddDate(0, 1, 0)) {
 				t.Fatalf("wrong month boundary: %v", uncertain.End)
 			}
-			if err := s.CheckpointERA5Submission(ctx, uncertain, uncertain.Start.AddDate(0, 0, 5)); err != nil {
+			if err := s.CheckpointERA5Submission(ctx, &uncertain, uncertain.Start.AddDate(0, 0, 5)); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.RecoverDownloadRequests(ctx); err != nil {

@@ -173,7 +173,7 @@ func TestMissing404EvidencePersistsAndResets(t *testing.T) {
 		t.Fatal(err)
 	}
 	task = claim()
-	if err := s.MarkDownloaded(ctx, task.ID, "/tmp/file", 1); err != nil {
+	if err := s.MarkDownloaded(ctx, task, "/tmp/file", 1); err != nil {
 		t.Fatal(err)
 	}
 	task, err = s.Task(ctx, task.ID)
@@ -486,10 +486,17 @@ func TestClaimVerifyPrioritizesReadyRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.MarkDownloaded(ctx, verifying.ID, "/tmp/verify", 1); err != nil {
+	for _, expected := range []*model.Task{&verifying, &retry} {
+		claimed, ok, err := state.ClaimTransfer(ctx, "goes")
+		if err != nil || !ok || claimed.ID != expected.ID {
+			t.Fatal(claimed, ok, err)
+		}
+		*expected = claimed
+	}
+	if err := state.MarkDownloaded(ctx, verifying, "/tmp/verify", 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := state.MarkDownloaded(ctx, retry.ID, "/tmp/verify-retry", 1); err != nil {
+	if err := state.MarkDownloaded(ctx, retry, "/tmp/verify-retry", 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := state.RetryVerification(ctx, retry.ID, errors.New("temporary verify error"), time.Second); err != nil {
@@ -640,7 +647,8 @@ func TestERA5DownloadTimesSurviveRetry(t *testing.T) {
 	}
 	var start time.Time
 	for i := range 2 {
-		if _, ok, err := s.ClaimTransfer(ctx, "era5"); !ok || err != nil {
+		var ok bool
+		if task, ok, err = s.ClaimTransfer(ctx, "era5"); !ok || err != nil {
 			t.Fatal(ok, err)
 		}
 		if err := s.StartERA5Download(ctx, task.ID); err != nil {
@@ -657,7 +665,7 @@ func TestERA5DownloadTimesSurviveRetry(t *testing.T) {
 			}
 		}
 	}
-	if err := s.MarkDownloaded(ctx, task.ID, "result.nc", 123); err != nil {
+	if err := s.MarkDownloaded(ctx, task, "result.nc", 123); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Task(ctx, task.ID)

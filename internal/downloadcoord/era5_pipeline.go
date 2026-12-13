@@ -14,6 +14,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
+	"github.com/nuist-fy-lab/satellite-data/internal/worknotify"
 )
 
 const era5CDSPollInterval = 15 * time.Second
@@ -42,20 +43,19 @@ func (c *Coordinator) runERA5Batches(ctx context.Context) {
 }
 
 func (c *Coordinator) era5BatchLoop(ctx context.Context, phase string, step era5BatchStep) {
-	timer := time.NewTimer(0)
+	timer := worknotify.NewWaiter(c.store.ERA5Work(phase))
 	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
+	for timer.Wait(ctx) {
 		batch, ok, err := c.store.ClaimERA5Batch(ctx, phase)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("claim ERA5 batch", "phase", phase, "error", err)
 		}
-		if !ok {
+		if err != nil {
 			timer.Reset(500 * time.Millisecond)
+			continue
+		}
+		if !ok {
+			timer.Idle(2 * time.Second)
 			continue
 		}
 		delay, err := step(ctx, &batch)
@@ -87,15 +87,26 @@ func (c *Coordinator) era5BatchLoop(ctx context.Context, phase string, step era5
 			persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			err = c.store.UpdateERA5Batch(persist, batch, delay)
 			cancel()
+			if errors.Is(err, state.ErrERA5Transition) {
+				// A stale or malformed worker result must release its claim. Marking
+				// the batch failed keeps the durable queue moving and preserves the
+				// offending stage for inspection.
+				batch.Stage = "failed"
+				batch.Failures++
+				batch.LastError = state.ErrERA5Transition.Error()
+				if failErr := c.store.UpdateERA5Batch(context.WithoutCancel(ctx), batch, 0); failErr != nil {
+					slog.Error("release invalid ERA5 worker claim", "phase", phase, "batch", batch.ID, "error", failErr)
+				}
+				slog.Error("invalid ERA5 worker result", "phase", phase, "batch", batch.ID, "stage", batch.Stage)
+				break
+			}
 			if err == nil || errors.Is(err, sql.ErrNoRows) {
 				break
 			}
 			slog.Error("persist ERA5 batch", "batch", batch.ID, "error", err)
 			timer.Reset(time.Second)
-			select {
-			case <-ctx.Done():
+			if !timer.Wait(ctx) {
 				return
-			case <-timer.C:
 			}
 		}
 		timer.Reset(pause)
@@ -167,10 +178,9 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		end = next
 		part.Submission = submission
 	}
-	if err := c.store.CheckpointERA5Submission(ctx, *part, end); err != nil {
+	if err := c.store.CheckpointERA5Submission(ctx, part, end); err != nil {
 		return 0, err
 	}
-	part.End = end
 	job, err := c.onDemand.Submit(ctx, part.Submission)
 	if job.ID != "" {
 		part.Stage, part.JobID = "submitted", job.ID

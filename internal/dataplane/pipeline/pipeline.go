@@ -26,6 +26,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/store"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/transfer"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
+	"github.com/nuist-fy-lab/satellite-data/internal/worknotify"
 )
 
 type Runtime struct {
@@ -471,15 +472,10 @@ func (r *Runtime) ValidateTask(spec model.TaskSpec) error {
 }
 
 func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, worker int) {
-	poll := time.NewTimer(0)
+	poll := worknotify.NewWaiter(r.store.TransferWork(provider.SourceID))
 	defer poll.Stop()
 	flow := r.flows[provider.SourceID]
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-		}
+	for poll.Wait(ctx) {
 		// A task can enter waiting_auth whenever the centre reports no usable
 		// route. Anonymous providers such as GOES have an empty AuthRef, but
 		// still depend on the centre for direct/proxy routing. Release their
@@ -515,11 +511,11 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 		}
 		if !ok {
 			flow.finish(false, false, provider.TransferConcurrency)
-			delay := 150 * time.Millisecond
 			if centralUnavailable {
-				delay = centralRetryDelay
+				poll.Reset(centralRetryDelay)
+			} else {
+				poll.Idle(2 * time.Second)
 			}
-			poll.Reset(delay)
 			continue
 		}
 		if task.State == "archive_checking" {
@@ -610,7 +606,7 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 		flow.observeTransferRate(transferred, time.Since(started), provider.LowThroughput.FloorBytesPerSecond)
 		flow.finish(true, false, provider.TransferConcurrency)
 		r.access.MarkSuccess(context.WithoutCancel(ctx), route)
-		if err := r.store.MarkDownloaded(context.WithoutCancel(ctx), task.ID, result.Path, result.Size); err != nil {
+		if err := r.store.MarkDownloaded(context.WithoutCancel(ctx), task, result.Path, result.Size); err != nil {
 			slog.Warn("checkpoint provider transfer", "provider", provider.SourceID, "task", task.ID, "error", err)
 		}
 		poll.Reset(10 * time.Millisecond)
@@ -691,14 +687,9 @@ func isCredentialFailure(err error) bool {
 }
 
 func (r *Runtime) verifyLoop(ctx context.Context, provider config.Provider, worker int) {
-	poll := time.NewTimer(0)
+	poll := worknotify.NewWaiter(r.store.VerificationWork(provider.SourceID))
 	defer poll.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-		}
+	for poll.Wait(ctx) {
 		task, ok, err := r.store.ClaimVerify(ctx, provider.SourceID)
 		if err != nil {
 			slog.Warn("claim provider verification", "provider", provider.SourceID, "worker", worker, "error", err)
@@ -706,9 +697,10 @@ func (r *Runtime) verifyLoop(ctx context.Context, provider config.Provider, work
 			continue
 		}
 		if !ok {
-			poll.Reset(150 * time.Millisecond)
+			poll.Idle(2 * time.Second)
 			continue
 		}
+
 		archiveRoot := provider.ArchiveRoot
 		if archiveRoot == "" {
 			archiveRoot = r.cfg.ArchiveRoot

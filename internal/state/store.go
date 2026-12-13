@@ -265,6 +265,7 @@ CREATE INDEX IF NOT EXISTS download_monitor_samples_time_idx ON download_monitor
 `
 
 type Store struct {
+	work                 workQueues
 	db                   *sql.DB
 	writer               *sql.DB
 	postgres             bool
