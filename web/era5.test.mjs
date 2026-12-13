@@ -348,11 +348,11 @@ test('each satellite gets a timeline; only confirmed mission ends show END', () 
   assert.equal(rows.find(row => row.name === 'GOES-17').end, null);
 });
 
-test('ERA5 calendar separates hourly, vertical and live coverage for each selection', () => {
+test('ERA5 calendar separates single-level, pressure and live coverage for each selection', () => {
   const code = app.slice(app.indexOf('function era5ArchiveStatus('), app.indexOf('function renderERA5ArchiveYear('));
   const {era5ArchiveCounts, era5DayStatus} = vm.runInNewContext(code + ';({era5ArchiveCounts,era5DayStatus})');
   const day = '2024-02-29';
-  const q = {id: 'q', levels: [500, 850], expected: 48};
+  const q = {id: 'q', pressure: true, levels: [500, 850], expected: 48};
   const view = {variables: [q], days: new Map(), building: true};
   const status = () => era5DayStatus(era5ArchiveCounts(view, day), view.building);
   assert.equal(status(), 'unknown');
@@ -362,23 +362,36 @@ test('ERA5 calendar separates hourly, vertical and live coverage for each select
   view.days.set(day, {q: coverage});
   assert.equal(status(), 'partial');
   coverage.hours = 24;
-  assert.equal(status(), 'hourly_complete');
-  view.variables.push({id: 't', levels: [0], expected: 24});
+  assert.equal(status(), 'partial');
+  view.variables.push({id: 't', pressure: false, levels: [0], expected: 24});
   assert.equal(status(), 'partial');
   view.days.get(day).t = {hours: 24, levels: {0: 24}};
-  assert.equal(status(), 'hourly_complete');
+  assert.equal(status(), 'single_complete');
+  const single = view.variables[1];
+  view.variables = [single];
+  assert.equal(status(), 'complete');
+  view.variables = [q, single, {...single, id: 'sp'}];
+  assert.equal(status(), 'partial');
+  view.days.get(day).sp = {hours: 24, levels: {0: 24}};
+  assert.equal(status(), 'single_complete');
+  view.days.get(day).q = {hours: 24, levels: {500: 24, 850: 24}};
+  assert.equal(status(), 'complete');
+  delete view.days.get(day).q;
+  assert.equal(status(), 'single_complete');
+  view.days.get(day).q = coverage;
   const batch = {variable: 'q', status: 'processing', levels: ['850']};
   view.activity = {[day]: [batch, {...batch, variable: 'z', status: 'downloading'}]};
   assert.equal(status(), 'processing');
   view.activity[day].push({...batch, status: 'downloading'});
   assert.equal(status(), 'downloading');
   view.level = 500;
-  view.variables = [{id: 'q', levels: [500], expected: 24}];
+  view.variables = [{id: 'q', pressure: true, levels: [500], expected: 24}];
   assert.equal(status(), 'partial');
   view.level = 850;
   view.variables[0].levels = [850];
   assert.equal(status(), 'downloading');
   coverage.levels[850] = 24;
   assert.equal(status(), 'complete');
-  assert.match(html, /id="era5-legend-guide"/);
+  assert.match(html, /id="era5-single-legend".*单层完整/);
+  assert.doesNotMatch(html.slice(html.indexOf('id="era5-archive-status"'), html.indexOf('id="era5-archive-frame"')), /整点完整/);
 });

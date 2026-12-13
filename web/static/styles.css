@@ -148,7 +148,8 @@ main.calendar-wide{width:100%}
 .legend .c.partial{background:var(--orange)}
 .c.complete{background:var(--green)}
 .c.complete_official_gap{background:repeating-linear-gradient(135deg,var(--green) 0 4px,#b7ebc3 4px 7px)}
-.c.hourly_complete{background:var(--blue)}
+.c.hourly_complete,.c.single_complete{background:var(--blue)}
+#era5-single-legend[hidden]{display:none}
 .c.hourly_complete_official_gap{background:repeating-linear-gradient(135deg,var(--blue) 0 4px,#b9d7ff 4px 7px)}
 .c.partial{background:var(--orange)}
 .c.missing{background:#fff}

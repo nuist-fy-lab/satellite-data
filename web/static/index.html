@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=56">
+  <link rel="stylesheet" href="/styles.css?v=57">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -279,7 +279,7 @@
             <div id="era5-archive-status" role="status">读取归档…</div>
             <div class="legend" aria-label="归档状态">
               <span class="legend-item" title="所选变量和层次均已归档 24 个时次"><i class="c complete" aria-hidden="true"></i>完整</span>
-              <span class="legend-item" title="每个变量在 24 个整点都有数据，部分气压层未齐"><i class="c hourly_complete" aria-hidden="true"></i>整点完整</span>
+              <span id="era5-single-legend" class="legend-item" title="全部变量视图中，所有单层变量均已归档 24 个时次，气压层数据尚未齐全"><i class="c single_complete" aria-hidden="true"></i>单层完整</span>
               <span class="legend-item" title="已有全球数据，部分变量或整点未齐"><i class="c partial" aria-hidden="true"></i>部分</span>
               <span class="legend-item" title="本地尚无所选范围的全球归档"><i class="c missing" aria-hidden="true"></i>无数据</span>
               <span class="legend-item" title="上游正在处理，或本地正在校验、合并归档"><i class="c processing" aria-hidden="true"></i>处理中</span>
@@ -290,7 +290,7 @@
                 <h4>ERA5 全球归档 · UTC</h4>
                 <div class="guide-legend-list">
                   <span><i class="c complete"></i>完整 · 所选变量和层次均已归档 24 个时次</span>
-                  <span><i class="c hourly_complete"></i>整点完整 · 每个变量在 24 个整点都有数据，部分气压层未齐</span>
+                  <span><i class="c single_complete"></i>单层完整 · 全部变量视图中，所有单层变量均已归档 24 个时次，气压层数据尚未齐全</span>
                   <span><i class="c partial"></i>部分 · 已有全球数据，部分变量或整点未齐</span>
                   <span><i class="c missing"></i>无数据 · 本地尚无所选范围的全球归档</span>
                   <span><i class="c processing"></i>处理中 · 上游正在处理，或本地正在校验、合并归档</span>

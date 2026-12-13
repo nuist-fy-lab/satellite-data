@@ -1269,7 +1269,7 @@ function era5ArchiveHourCoverage(variable, row, hour) {
 }
 
 const era5ArchiveLabels = {
-  complete: '完整', hourly_complete: '整点完整', partial: '部分', missing: '无数据',
+  complete: '完整', single_complete: '单层完整', partial: '部分', missing: '无数据',
   processing: '处理中', downloading: '下载中', unknown: '待索引',
 };
 
@@ -1278,7 +1278,9 @@ function era5DayStatus(counts, building) {
   for (const status of ['downloading', 'processing']) {
     if (counts.some(item => item.status === status)) return status;
   }
-  if (counts.every(item => item.hours === 24)) return 'hourly_complete';
+  const singles = counts.filter(item => !item.pressure);
+  if (singles.length && singles.length < counts.length &&
+      singles.every(item => item.present === item.expected)) return 'single_complete';
   if (counts.some(item => item.present)) return 'partial';
   return building ? 'unknown' : 'missing';
 }
@@ -1303,6 +1305,7 @@ function renderERA5ArchiveYear(view, selectedDay) {
   const frame = $('#era5-archive-frame');
   const {year} = view;
   state.era5.archiveView = view;
+  $('#era5-single-legend').hidden = !(view.all && state.era5.archiveGroup === 'all');
   frame.style.setProperty('--year-columns', String(yearGridColumns(year)));
   configureYearFrame(frame, $('#era5-archive-months'), year, false);
   const rows = Array.from({length: 7}, () => {
