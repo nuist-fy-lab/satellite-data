@@ -202,3 +202,19 @@ func TestCatalogueProviderCannotUseLegacyTokenEnvironment(t *testing.T) {
 		t.Fatal("catalogue provider unexpectedly owns a credential")
 	}
 }
+
+func TestCDSCostLimitClassification(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		cost   bool
+	}{{"cost limits exceeded", true}, {"Your request is too large", true}, {"accepted licences required", false}, {"invalid token", false}} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, tc.reason+" sensitive", 403) }))
+		p := Provider{client: server.Client(), source: ERA5}
+		err := p.request(t.Context(), http.MethodPost, server.URL+"/execution", nil, "", nil)
+		server.Close()
+		var rejection *HTTPError
+		if !errors.As(err, &rejection) || rejection.RequestTooLarge != tc.cost || strings.Contains(err.Error(), "sensitive") {
+			t.Fatal(tc, err)
+		}
+	}
+}

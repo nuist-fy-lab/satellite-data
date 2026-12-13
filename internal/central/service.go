@@ -534,7 +534,7 @@ func (s *Service) recordProviderOutcome(route route, err error) {
 		return
 	}
 	var response *copernicus.HTTPError
-	if errors.As(err, &response) && (response.Status == http.StatusUnauthorized || response.Status == http.StatusForbidden) {
+	if errors.As(err, &response) && !response.RequestTooLarge && (response.Status == http.StatusUnauthorized || response.Status == http.StatusForbidden) {
 		s.Store.markResult(ctx, route, false)
 	}
 }

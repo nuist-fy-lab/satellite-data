@@ -175,6 +175,16 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		}
 		return era5CDSPollInterval, nil
 	}
+	var rejection *copernicus.HTTPError
+	if errors.As(err, &rejection) && rejection.RequestTooLarge {
+		if !part.Start.AddDate(0, 0, 1).Before(part.End) {
+			return 0, fmt.Errorf("%w: %v", copernicus.ErrInvalidRequest, err)
+		}
+		if splitErr := c.store.SplitRejectedERA5Batch(ctx, part); splitErr != nil {
+			return 0, splitErr
+		}
+		return time.Second, nil
+	}
 	if err == nil {
 		err = copernicus.ErrSubmissionUncertain
 	}

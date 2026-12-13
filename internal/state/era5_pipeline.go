@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 )
 
@@ -569,4 +570,49 @@ func (s *Store) ERA5CDSTimings(ctx context.Context, order DownloadRequest) ([]ER
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// SplitRejectedERA5Batch persists both halves of a definitively rejected
+// month-bounded request. Explicit days prevent waiting halves from remerging.
+func (s *Store) SplitRejectedERA5Batch(ctx context.Context, b *ERA5Batch) error {
+	days := int(b.End.Sub(b.Start) / (24 * time.Hour))
+	if days < 2 || b.JobID != "" || b.End.After(time.Date(b.Start.Year(), b.Start.Month()+1, 1, 0, 0, 0, 0, time.UTC)) {
+		return errors.New("invalid rejected ERA5 range")
+	}
+	mid := b.Start.AddDate(0, 0, days/2)
+	encode := func(start, end time.Time) (map[string]json.RawMessage, string, error) {
+		inputs := maps.Clone(b.Submission.Inputs)
+		var dates []string
+		for at := start; at.Before(end); at = at.AddDate(0, 0, 1) {
+			dates = append(dates, at.Format("02"))
+		}
+		inputs["day"], _ = json.Marshal(dates)
+		raw, err := json.Marshal(inputs)
+		return inputs, string(raw), err
+	}
+	first, a, err := encode(b.Start, mid)
+	if err != nil {
+		return err
+	}
+	_, z, err := encode(mid, b.End)
+	if err != nil {
+		return err
+	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = checkERA5Submission(tx.ExecContext(ctx, `UPDATE era5_daily_batches SET end_ts=?,inputs_json=?,stage='pending'
+ WHERE id=? AND claimed=1 AND stage='submitting' AND job_id='' AND start_ts=? AND end_ts=?`, formatTime(mid), a, b.ID, formatTime(b.Start), formatTime(b.End))); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage) VALUES(?,?,?,?,'cds_wait')`, b.Order.ID, formatTime(mid), formatTime(b.End), z); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	b.End, b.Submission.Inputs, b.Stage = mid, first, "pending"
+	return nil
 }

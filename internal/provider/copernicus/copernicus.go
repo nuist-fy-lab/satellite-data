@@ -406,14 +406,18 @@ func IsObjectStoreURL(u *url.URL) bool {
 }
 
 type HTTPError struct {
-	Status int
-	Store  string
+	RequestTooLarge bool
+	Status          int
+	Store           string
 }
 
 func (e *HTTPError) Error() string {
 	name := e.Store
 	if name == "" {
 		name = "CDS"
+	}
+	if e.RequestTooLarge {
+		return fmt.Sprintf("%s returned HTTP %d (request cost limit exceeded)", name, e.Status)
 	}
 	return fmt.Sprintf("%s returned HTTP %d (check token, accepted licences and request parameters)", name, e.Status)
 }
@@ -451,7 +455,14 @@ func (p *Provider) request(ctx context.Context, method, endpoint string, body an
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return &HTTPError{Status: resp.StatusCode, Store: name}
+		failure := &HTTPError{Status: resp.StatusCode, Store: name}
+		if p.source == ERA5 && method == http.MethodPost && strings.HasSuffix(endpoint, "/execution") && (resp.StatusCode == 400 || resp.StatusCode == 403 || resp.StatusCode == 413 || resp.StatusCode == 422) {
+			// Keep upstream text out of logs and persisted batch errors.
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			reason := strings.ToLower(string(body))
+			failure.RequestTooLarge = strings.Contains(reason, "cost limits exceeded") || strings.Contains(reason, "your request is too large")
+		}
+		return failure
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(target); err != nil {
 		return errors.New(name + " API returned invalid JSON")
