@@ -119,11 +119,25 @@ with an active stack and uses `srun` to reach its compute node.
 ```sh
 ./deploy.sh --dry-run ci-latest <full-commit-sha>
 ./deploy.sh ci-latest <full-commit-sha>
+./deploy.sh --check
+./deploy.sh --repair-runtime
 ./deploy.sh --proxy-metrics-only
 ```
 
+常规部署自动检查并修复 Satellite 运行目录，然后执行发布。单独运行
+`--check` 只读验收，`--repair-runtime` 执行同一套修复并验收当前版本。
+脚本从活跃作业和服务进程识别节点、用户和 Socket，标准目录为
+`/tmp/satellite-runtime-<UID>`，权限为 0700。验收会比对进程与五个
+Socket 的实际监听者，检查 PostgreSQL、控制面、下载器、归档事件、校验进程及代理指标。
+
+旧目录迁移仅处理本站点启动脚本、网络探针、数据库 Socket 配置和指标转发命令。
+变更前在作业目录的 `runtime-backup-*` 下保存配置。需要移动数据库 Socket 时，
+先停校验进程、下载器和控制面，再停本站点数据库，启动时按相反顺序逐项验收。
+迁移失败时恢复配置和受影响服务。未知的 Compose 摘要变更会中止部署。
+运行目录迁移与二进制发布分别回滚。自定义运行目录保留原配置。
+
 脚本校验发布目标、资产 SHA-256、构建清单和 `SHA256SUMS`，然后在当前应用池
-原子切换 `release` 链接。仅重启二进制有变化的服务，顺序为控制面、下载器、
+原子切换 `release` 链接。发布阶段仅重启二进制有变化的服务，顺序为控制面、下载器、
 校验进程。运行版本和健康检查通过后，同步站点模板的 `release` 链接，供后续分配
 使用。发布前后检查代理汇总的数据新鲜度。激活失败时恢复上一版本。再次部署
 相同版本会校验运行状态并跳过重启。`--dry-run` 只在本地下载和校验制品。

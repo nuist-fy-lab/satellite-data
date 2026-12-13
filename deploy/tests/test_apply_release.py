@@ -35,6 +35,10 @@ class InstallTests(unittest.TestCase):
             patcher = patch.object(installer, helper)
             setattr(self, helper, patcher.start())
             self.addCleanup(patcher.stop)
+        for helper in ("verify_runtime", "reconcile"):
+            patcher = patch.object(installer, helper, return_value=self.runtime)
+            setattr(self, helper, patcher.start())
+            self.addCleanup(patcher.stop)
         for name in installer.SERVICES:
             (self.previous / name).write_text("previous " + name)
 
@@ -52,7 +56,7 @@ class InstallTests(unittest.TestCase):
 
     def activate(self):
         installer.activate(self.bundle, self.revision, self.site, self.template,
-                           self.releases, self.runtime, self.ctl)
+                           self.releases, None, self.ctl)
 
     def test_partial_release_retains_other_services_and_retry_skips_restart(self):
         control, *others = installer.SERVICES
@@ -182,7 +186,122 @@ class InstallTests(unittest.TestCase):
             installer.main()
         activate.assert_called_once_with(self.bundle, self.revision, site,
                                          test_home / ".config" / site.name,
-                                         test_home / ".local/opt/satellite-data/releases", self.runtime, self.ctl)
+                                         test_home / ".local/opt/satellite-data/releases", None, self.ctl, check=False)
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.site = self.root / "stack/science-satellite"
+        self.template = self.root / "config/science-satellite"
+        self.old = self.root / "science-satellite-123"
+        self.new = self.root / "satellite-runtime-123"
+        self.ctl = ["pc", "--unix-socket", "control"]
+        self.runtime = installer.RuntimePaths(self.new, *(installer.runtime_path(self.new, name)
+            for name in ("central", "downloader", "archive_events", "metrics")))
+        for tree in (self.site, self.template):
+            tree.mkdir(parents=True)
+            (tree / "launch_service.py").write_text(f'RUNTIME = Path("{self.old}")\n')
+            (tree / "network").write_text(f"runtime={self.old}\n")
+            (tree / "network").chmod(0o700)
+            pg = installer.postgres_site(tree)
+            pg.mkdir()
+            (pg / "paths").write_text(f"role=satellite\nsocket={self.old}/nsmc-postgresql\n")
+            (pg / "postgresql.conf").write_text(f"unix_socket_directories = '{self.old}/nsmc-postgresql'\n")
+        self.command = f"exec gost -L unix://{self.old}/{installer.METRICS_SOCKET} -F tcp://relay:25196"
+        self.config = {"name": installer.METRICS_PROCESS, "command": self.command}
+        self.text = f'processes:\n  {installer.METRICS_PROCESS}:\n    command: "{self.command}"\n'
+        self.compose = self.site.parent / "process-compose.yaml"
+        self.compose.write_text(self.text)
+        (self.template / "apps.yaml").write_text(self.text)
+        self.prepared = self.site.parent / "prepared"
+        self.node = installer.socket.gethostname().split(".")[0]
+        self.prepared.write_text(f"429\t{self.node}\t{installer.digest(self.compose)}\n")
+        self.enterContext(patch.dict(os.environ, {"SLURM_JOB_ID": "429"}))
+        self.switch = installer.switch_services
+        for name in ("switch_services", "check_proxy_metrics", "check_health", "proxy_snapshot",
+                     "verify_runtime", "read_json"):
+            setattr(self, name, self.enterContext(patch.object(installer, name)))
+        self.read_json.return_value = self.config
+
+    def apply(self, **kwargs):
+        changes = installer.runtime_changes(self.site, self.template, self.new, self.old)
+        installer.ensure_proxy_metrics(self.ctl, self.runtime, self.site, self.template,
+                                       legacy=self.old, changes=changes, **kwargs)
+
+    def test_read_only_rejects_drift_without_writes_or_restart(self):
+        with self.assertRaisesRegex(RuntimeError, "repair required"):
+            self.apply(check=True)
+        self.assertEqual(self.compose.read_text(), self.text)
+        self.assertEqual(self.read_json.call_count, 1)
+        self.switch_services.assert_not_called()
+        self.assertFalse(list(self.root.glob("runtime-backup-*")))
+
+    def test_migration_preserves_log_inode_permissions_and_second_run_is_idle(self):
+        log = self.site.parent / "logs"
+        log.mkdir()
+        entry = log / "service.log"
+        entry.write_text(str(self.old))
+        inode = entry.stat().st_ino
+        self.apply(migrate=True, move_pg=True)
+        self.assertEqual(entry.stat().st_ino, inode)
+        self.assertEqual(entry.read_text(), str(self.old))
+        self.assertEqual((self.site / "network").stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.switch_services.call_count, 2)
+        self.assertEqual(self.prepared.read_text().split()[2], installer.digest(self.compose))
+        self.assertIn(str(self.new), self.compose.read_text())
+        self.config["command"] = self.command.replace(str(self.old), str(self.new))
+        self.apply(check=True)
+        self.apply()
+        self.assertEqual(self.switch_services.call_count, 2)
+        self.assertEqual(len(list(self.root.glob("runtime-backup-*"))), 1)
+
+    def test_only_proven_interrupted_listener_change_repairs_marker(self):
+        self.compose.write_text(self.text.replace(str(self.old), str(self.new)))
+        self.apply()
+        self.assertEqual(self.prepared.read_text().split()[2], installer.digest(self.compose))
+        self.compose.write_text(self.compose.read_text() + "unexpected: value\n")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            self.apply()
+
+    def test_failed_validation_restores_supervisor_and_both_templates(self):
+        self.verify_runtime.side_effect = RuntimeError("unhealthy")
+        with self.assertRaisesRegex(RuntimeError, "unhealthy"):
+            self.apply(migrate=True, move_pg=True)
+        self.assertEqual(self.compose.read_text(), self.text)
+        self.assertEqual(self.prepared.read_text().split()[2], installer.digest(self.compose))
+        self.assertEqual(self.switch_services.call_count, 4)
+        self.assertEqual(json.loads(self.read_json.call_args.args[2]), self.config)
+        for tree in (self.site, self.template):
+            self.assertIn(str(self.old), (tree / "network").read_text())
+            self.assertIn(str(self.old), (installer.postgres_site(tree) / "paths").read_text())
+
+    def test_symlink_or_different_database_is_rejected_before_writes(self):
+        network = self.site / "network"
+        network.unlink()
+        network.symlink_to(self.template / "network")
+        with self.assertRaisesRegex(RuntimeError, "Invalid Satellite"):
+            self.apply()
+        network.unlink()
+        network.write_text(f"runtime={self.old}\n")
+        (installer.postgres_site(self.site) / "paths").write_text("role=other\n")
+        with self.assertRaisesRegex(RuntimeError, "role"):
+            self.apply()
+        self.read_json.assert_not_called()
+
+    def test_migration_stops_consumers_first_and_starts_database_first(self):
+        with patch.object(installer, "service_action") as action, patch.object(installer, "wait_service"), \
+                patch.object(installer, "process_executables", return_value=dict.fromkeys(
+                    (*installer.SERVICES, installer.POSTGRES))) as running:
+            # Exercise the actual ordering, not the cutover mock.
+            self.switch(self.ctl, self.site, self.old, True, True)
+            running.return_value = {}
+            self.switch(self.ctl, self.site, self.new, False, True)
+        order = [installer.POSTGRES, *installer.SERVICES]
+        self.assertEqual([c.args[1:] for c in action.call_args_list],
+                         [("stop", n) for n in reversed(order)] + [("start", n) for n in order])
 
 
 class ProxyMetricsTests(unittest.TestCase):

@@ -5,10 +5,12 @@ umask 077
 usage() {
     cat <<'EOF'
 Usage: ./deploy.sh [--dry-run] <ci-latest|ci-pr-N-SHA12> <full commit SHA>
-       ./deploy.sh --proxy-metrics-only
+       ./deploy.sh --check | --repair-runtime | --proxy-metrics-only
 
 Verify the GitHub release and deploy its service binaries to the active Slurm infra-pool via c2ln1.
-Verify the dedicated proxy summary in production, including when the release is already active.
+Normal deployment reconciles the Satellite runtime and checks services before and after activation.
+--check inspects the active release, runtime, sockets and proxy summary without changing the site.
+--repair-runtime reconciles runtime paths and verifies services without installing a release.
 --proxy-metrics-only repairs and verifies the configured metrics forwarder without deploying binaries.
 --dry-run verifies the artifacts locally and exits before connecting to the cluster.
 Set SATELLITE_DEPLOY_PYTHON to select the workstation Python (3.11 or newer).
@@ -17,20 +19,20 @@ EOF
 }
 
 dry_run=false
-metrics_only=false
+mode=
 case "${1:-}" in
     -h|--help) usage; exit 0 ;;
     --dry-run) dry_run=true; shift ;;
-    --proxy-metrics-only) metrics_only=true; shift ;;
+    --check|--repair-runtime|--proxy-metrics-only) mode=$1; shift ;;
 esac
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 archive=(-C "$root/deploy" apply-release.py)
-if "$metrics_only"; then
+if [[ -n $mode ]]; then
     if [[ $# -ne 0 ]]; then
         usage >&2
         exit 2
     fi
-    deployment=--proxy-metrics-only
+    deployment=$mode
 else
     if [[ $# -ne 2 || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
         usage >&2
@@ -96,8 +98,8 @@ python_bin=$(command -v python3.11 || command -v python3 || true)
 if [[ -z $python_bin ]] || ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
     python_bin="$HOME/miniconda3/bin/python"
 fi
-if [[ $1 == --proxy-metrics-only ]]; then
-    args=(--proxy-metrics-only)
+if [[ $1 == --proxy-metrics-only || $1 == --check || $1 == --repair-runtime ]]; then
+    args=("$1")
 else
     args=("$incoming/bundle" "$1")
 fi

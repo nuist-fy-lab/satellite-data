@@ -58,7 +58,7 @@ The router's dedicated SSH session is supervised separately by procd.
 
 Both services read `SATELLITE_DOWNLOAD_EGRESS_FILE`, with separate files in
 production. The control plane uses
-`~/.config/c2ln7-satellite/download-egress.json` for routing, and the downloader
+`~/.config/<site>-satellite/download-egress.json` for routing, and the downloader
 uses `~/.config/satellite-data/download-egress.ssh.json` for worker limits.
 These files describe logical routes and their observed public egress IPs.
 `deploy/systemd/satellite-download-egress.ssh.json.example` illustrates the JSON

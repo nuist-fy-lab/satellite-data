@@ -23,8 +23,8 @@
 
 ## 生产应用池部署与运维
 
-- **单主与进程管理。** Slurm 的 `infra-pool` 运行生产服务。分配记录和运行配置在共享 GPFS 的 `~/.local/state/infra-pool/jobs/<作业 ID>/`，其中 `stack/active` 标记启用的配置。Process Compose 通过计算节点本地的 `/tmp/infra-pool-<UID>/control.sock` 管理 `satellited`、下载器、校验进程及网络服务。`~/.config/c2ln7-satellite/` 是 Satellite 站点模板。
-- **运行目录与状态。** 控制面的私有套接字为 `$XDG_RUNTIME_DIR/satellite-data/central.sock` 和 `$XDG_RUNTIME_DIR/satellite-data/archive-events.sock`，下载器为 `$XDG_RUNTIME_DIR/satellite-data-downloader/downloader.sock`。`satellited` 在 `127.0.0.1:8787` 提供 HTTP 服务。PostgreSQL 使用同一运行目录下的 `nsmc-postgresql/` 套接字，数据目录位于 `nuist_data1`。下载器状态库位于共享 GPFS 上的 `~/.local/state/satellite-data-downloader/downloader.sqlite3`。
+- **单主与进程管理。** Slurm 的 `infra-pool` 运行生产服务。分配记录和运行配置在共享 GPFS 的 `~/.local/state/infra-pool/jobs/<作业 ID>/`，其中 `stack/active` 标记启用的配置。Process Compose 通过计算节点本地的 `/tmp/infra-pool-<UID>/control.sock` 管理 `satellited`、下载器、校验进程及网络服务。`~/.config/<site>-satellite/` 是 Satellite 站点模板。
+- **运行目录与状态。** 应用池的服务运行目录为 `/tmp/satellite-runtime-<UID>`。控制面的私有套接字为 `$XDG_RUNTIME_DIR/satellite-data/central.sock` 和 `$XDG_RUNTIME_DIR/satellite-data/archive-events.sock`，下载器为 `$XDG_RUNTIME_DIR/satellite-data-downloader/downloader.sock`。`satellited` 在 `127.0.0.1:8787` 提供 HTTP 服务。PostgreSQL 使用同一运行目录下的 `nsmc-postgresql/` 套接字，数据目录位于 `nuist_data1`。下载器状态库位于共享 GPFS 上的 `~/.local/state/satellite-data-downloader/downloader.sqlite3`。
 - **归档与暂存。** 通用归档为 `/misc/nuist_data1/public_sharing/Satellite_DATA`。下载器启用 `SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY`，按 `goes/GOES-*` 与 `himawari/Himawari-*` 归档。EarthCARE 的 `earthcare/EarthCARE/MAAP/` 按仪器、级别、产品、处理基线、UTC 观测日期和 STAC Item ID 归档，`earthcare/EarthCARE/JAXA/` 沿用 G-Portal 原生标准层级。索引保留分发渠道、集合和处理版本。Himawari-9 历史资料归档于 `himawari/Himawari-9/AHI/historical`，保留产品及分段目录。ERA5 逐小时资料按变量和 UTC 日期写入 `Satellite_DATA/era5` 的 `SingleLayer` 或 `PressureLayer`，CDS 原始结果写入同一根目录的 `CDS`，详细配置见 [集中访问](docs/central-access.md)。下载默认暂存于 `~/.local/state/satellite-data-downloader/delivery`，另配置 `SATDOWN_DATA1_DOWNLOAD_ROOT` 用于 `nuist_data1` 上的暂存。
 - **内存目标。** `satellited`、下载器与校验进程的 Go `GOMEMLIMIT` 分别为 `256MiB`、`96MiB` 和 `32MiB`。这是运行时内存软目标。核查内存时以节点实测为准。
 
@@ -38,7 +38,7 @@
 
 ### 下载出口
 
-- 控制面的 `SATELLITE_DOWNLOAD_EGRESS_FILE` 指向 `~/.config/c2ln7-satellite/download-egress.json`。生产出口包括节点直连、`vwan1` 至 `vwan9` 直连，以及经 iStoreOS 的东方超算云代理 `east-hpc`。代理通过节点本地 `127.0.0.1:17980` 接入，与节点直连和九条 VWAN 直连共同参与各数据源的主线路调度。选路按源比较文件下载实测速率，仅影响新传输。明显偏慢的线路每源保留 1 条下载额度，快线可按实测总速率试加 1 条。目录查询和上游认证仍由数据源的访问配置管理。
+- 控制面的 `SATELLITE_DOWNLOAD_EGRESS_FILE` 指向 `~/.config/<site>-satellite/download-egress.json`。生产出口包括节点直连、`vwan1` 至 `vwan9` 直连，以及经 iStoreOS 的东方超算云代理 `east-hpc`。代理通过节点本地 `127.0.0.1:17980` 接入，与节点直连和九条 VWAN 直连共同参与各数据源的主线路调度。选路按源比较文件下载实测速率，仅影响新传输。明显偏慢的线路每源保留 1 条下载额度，快线可按实测总速率试加 1 条。目录查询和上游认证仍由数据源的访问配置管理。
 - 下载器单独读取 `~/.config/satellite-data/download-egress.ssh.json` 计算工作并发。修改主线路数量或公网 IP 时，核对控制面与下载器的两份配置，并读回并发。共享公网 IP 的线路共用每源并发额度。当前两份配置各有 11 条主线路和 11 个独立公网 IP。MODIS 每公网 IP 基础上限为 3，下载器传输上限为 33，校验并发为 10。
 - 在 **数据访问 → 下载出口** 查看逐条 VWAN、代理按源及按协议的活动连接、实时速率和平滑速率。展开 **VWAN → 代理路径** 可查各 WAN 与协议组合的健康状态和新连接分配份额。控制面私有 Socket 的 `GET /v1/egress/status` 提供按源和线路的统计。每条活动连接按实际出口计一次，平滑速率采用约 30 秒的指数平滑。
 - iStoreOS 的 `east-hpc-proxy` 将 VLESS、Hysteria2 分别绑定 `vwan1` 至 `vwan9`。`east-hpc-metrics --adaptive` 每 15 秒根据健康和近期吞吐调整 6 个轮询份额，原代理组负责兜底。该服务从路由器本地 Mihomo 控制 Socket 采集代理入口流量，由应用池通过 GOST Unix Socket 读取只读汇总。`SATELLITE_PROXY_EGRESS_METRICS_SOCKET` 指向节点本地 `east-hpc-metrics.sock`。代理连接数可能包含复用连接，和下载任务数口径不同。
