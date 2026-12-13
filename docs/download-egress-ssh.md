@@ -14,6 +14,20 @@ Enable `SATELLITE_CDS_CRM_EGRESS=1` on sites with the adaptive `east-hpc`
 proxy. CDS submission, status and result URL lookup retain the bound account's
 route. The signed result file uses the adaptive proxy.
 
+For ERA5 results larger than 256 MiB the downloader probes byte-range
+support and a strong ETag. It starts with four 256 MiB ranges and can grow
+to eight per file. The CDS CRM relay shares eight stream slots across all
+files. Other routes retain their per-IP limits. The official submission
+limit and the number of simultaneous result files stay unchanged.
+
+Each range acquires a route separately. The gateway reuses HTTP/1.1
+connections within an account, credential revision and route. A stalled
+or persistently slow stream can be replaced without closing its peers.
+The downloader retries a failed range up to twice, defers rate limits to
+the task scheduler, and checkpoints synced ranges with SHA-256 digests.
+It checks the staged ranges and calculates a whole-file digest before
+handoff. Servers without safe range support use the single-stream path.
+
 The production data plane runs in `infra-pool` and has a direct route from
 its compute node alongside the iStoreOS routes. The nine WAN-specific
 SOCKS5 routes are exposed locally at `127.0.0.1:14881–14889`; the East-HPC

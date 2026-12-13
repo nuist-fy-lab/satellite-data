@@ -365,6 +365,11 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		if jobID != "" && request.SourceID == copernicus.ERA5 {
+			// Signed object URLs can expire independently of the CDS credential.
+			http.Error(w, "CDS result URL rejected", http.StatusBadGateway)
+			return
+		}
 		if recordAuthFailure {
 			s.Store.markResult(context.WithoutCancel(r.Context()), route, false)
 		}
@@ -377,7 +382,7 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Earthdata Login requires account authorization for this download", http.StatusUnauthorized)
 		return
 	}
-	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified", "Retry-After"} {
+	for _, key := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified", "Retry-After"} {
 		if value := response.Header.Get(key); value != "" {
 			w.Header().Set(key, value)
 		}

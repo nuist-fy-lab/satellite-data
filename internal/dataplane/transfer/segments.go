@@ -1,0 +1,304 @@
+package transfer
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/auth"
+	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
+	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/spoolbudget"
+)
+
+var errNoRanges = errors.New("CDS object cannot be safely segmented")
+
+// Nest the identity so an older downloader never appends to a sparse file.
+type segmentPlan struct {
+	Object partIdentity
+	Prefix int64
+	Chunk  int64
+	Done   map[int64]string
+}
+
+func (p segmentPlan) save(path string) error {
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(path+".tmp", data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, ready string, existing int64, a auth.Authorizer, watch *idleWatchdog, progress ...func(int64)) (DownloadResult, error) {
+	// Probe before changing a previous single-stream checkpoint.
+	probe, err := h.get(ctx, task.URL, "bytes=0-0", "", a)
+	if err != nil {
+		return DownloadResult{}, err
+	}
+	tag := probe.Header.Get("ETag")
+	start, end, size, ok := parseContentRange(probe.Header.Get("Content-Range"))
+	var n int64
+	var readErr error
+	if probe.StatusCode == 206 {
+		n, readErr = io.Copy(io.Discard, io.LimitReader(probe.Body, 2))
+	}
+	probe.Body.Close()
+	if probe.StatusCode >= 400 && probe.StatusCode != 416 {
+		return DownloadResult{}, &HTTPError{Status: probe.StatusCode, RetryAfter: parseRetryAfter(probe.Header.Get("Retry-After"))}
+	}
+	if readErr != nil {
+		return DownloadResult{}, readErr
+	}
+	if probe.StatusCode != 206 || !strongETag(tag) {
+		return DownloadResult{}, errNoRanges
+	}
+	if n != 1 || !ok || start != 0 || end != 0 || size != task.Size || strongETag(task.ETag) && task.ETag != tag {
+		return DownloadResult{}, &IntegrityError{Detail: "CDS result identity differs from manifest"}
+	}
+	meta := path + ".json"
+	plan := segmentPlan{Object: partIdentity{URLHash: urlHash(task.URL), ETag: tag, Size: size}, Chunk: h.segmentSize, Done: make(map[int64]string)}
+	if existing > 0 {
+		data, _ := os.ReadFile(meta)
+		var old segmentPlan
+		var stream partIdentity
+		if json.Unmarshal(data, &old) == nil && old.Object == plan.Object && old.Chunk == plan.Chunk && old.Done != nil && old.Prefix >= 0 && old.Prefix <= existing && existing <= size {
+			plan = old
+		} else if json.Unmarshal(data, &stream) == nil && stream == plan.Object && existing < size {
+			plan.Prefix = existing
+		} else if err := discardPart(path, meta); err != nil {
+			return DownloadResult{}, err
+		}
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0640)
+	if err != nil {
+		return DownloadResult{}, err
+	}
+	defer f.Close()
+	dest, err := spoolbudget.Wrap(ctx, f)
+	if err != nil {
+		return DownloadResult{}, err
+	}
+	writer, ok := dest.(io.WriterAt)
+	if !ok {
+		return DownloadResult{}, errNoRanges
+	}
+	if err = plan.save(meta); err != nil {
+		return DownloadResult{}, err
+	}
+	var mu sync.Mutex
+	report := func(n int64) {
+		watch.Pulse()
+		if len(progress) > 0 && progress[0] != nil {
+			mu.Lock()
+			progress[0](n)
+			mu.Unlock()
+		}
+	}
+	slog.Info("CDS segmented transfer", "task", task.ID, "segment_bytes", plan.Chunk, "completed_segments", len(plan.Done), "prefix_bytes", plan.Prefix)
+	err = plan.run(ctx, func(ctx context.Context, off, length int64) (string, error) {
+		return h.fetchSegment(ctx, task, a, writer, tag, off, length, report)
+	}, func(off int64, digest string) error {
+		watch.Pulse()
+		if err := f.Sync(); err != nil {
+			return err
+		}
+		plan.Done[off] = digest
+		return plan.save(meta)
+	})
+	if err != nil {
+		if errors.Is(err, errNoRanges) {
+			// Preserve the contiguous legacy prefix when falling back.
+			if e := f.Truncate(plan.Prefix); e != nil {
+				return DownloadResult{}, e
+			}
+			data, _ := json.Marshal(plan.Object)
+			if e := os.WriteFile(meta, data, 0600); e != nil {
+				return DownloadResult{}, e
+			}
+		}
+		return DownloadResult{}, err
+	}
+	digest, err := plan.verify(ctx, f, watch)
+	if err != nil {
+		var integrity *IntegrityError
+		if errors.As(err, &integrity) {
+			if e := plan.save(meta); e != nil {
+				return DownloadResult{}, e
+			}
+		}
+		return DownloadResult{}, err
+	}
+	if err = f.Close(); err != nil {
+		return DownloadResult{}, err
+	}
+	return finishDownload(ctx, path, ready, size, readyIdentity{URLHash: plan.Object.URLHash, ETag: tag, SHA256: digest})
+}
+
+// Grow from four to eight only after clean completions. Each worker streams
+// through a small buffer, never a chunk-sized allocation.
+func (p segmentPlan) run(ctx context.Context, fetch func(context.Context, int64, int64) (string, error), commit func(int64, string) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		off  int64
+		hash string
+		err  error
+	}
+	results := make(chan result, 8)
+	next, limit, active := p.Prefix, 4, 0
+	var failure error
+	for {
+		for failure == nil && ctx.Err() == nil && active < limit && next < p.Object.Size {
+			off := next
+			length := min(p.Chunk, p.Object.Size-off)
+			next += length
+			if p.Done[off] != "" {
+				continue
+			}
+			active++
+			go func() { hash, err := fetch(ctx, off, length); results <- result{off, hash, err} }()
+		}
+		if active == 0 {
+			break
+		}
+		r := <-results
+		active--
+		if r.err == nil {
+			r.err = commit(r.off, r.hash)
+		}
+		if r.err != nil && failure == nil {
+			failure = r.err
+			cancel()
+		}
+		if r.err == nil && limit < 8 {
+			limit++
+		}
+	}
+	if failure != nil {
+		return failure
+	}
+	return ctx.Err()
+}
+
+func (h *HTTP) fetchSegment(ctx context.Context, task model.Task, a auth.Authorizer, dst io.WriterAt, tag string, off, length int64, report func(int64)) (string, error) {
+	for attempt := 0; ; attempt++ {
+		hash, err := h.segmentAttempt(ctx, task, a, dst, tag, off, length, report, attempt == 0)
+		var integrity *IntegrityError
+		var status *HTTPError
+		if err == nil || attempt >= 2 || ctx.Err() != nil || errors.Is(err, errNoRanges) || errors.Is(err, spoolbudget.ErrFull) || errors.As(err, &integrity) ||
+			errors.As(err, &status) && (status.RetryAfter > 0 || status.Status < 500) {
+			return hash, err
+		}
+		slog.Warn("retry CDS segment", "task", task.ID, "offset", off, "attempt", attempt+2, "cause", fmt.Sprintf("%T", err))
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * time.Second):
+		}
+	}
+}
+
+func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Authorizer, dst io.WriterAt, tag string, off, length int64, report func(int64), first bool) (string, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timeout := h.idleTimeout
+	if timeout <= 0 || timeout > 2*time.Minute {
+		timeout = 2 * time.Minute
+	}
+	idle := newIdleWatchdog(timeout, cancel)
+	defer idle.Stop()
+	span := fmt.Sprintf("bytes=%d-%d", off, off+length-1)
+	resp, err := h.get(ctx, task.URL, span, tag, a)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 200 && resp.Header.Get("ETag") != "" && resp.Header.Get("ETag") != tag {
+		return "", &IntegrityError{Detail: "CDS object changed during segmented transfer"}
+	}
+	if resp.StatusCode == 200 || resp.StatusCode == 416 {
+		return "", errNoRanges
+	}
+	if resp.StatusCode != 206 {
+		return "", &HTTPError{Status: resp.StatusCode, RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+	}
+	start, end, size, ok := parseContentRange(resp.Header.Get("Content-Range"))
+	encoding := resp.Header.Get("Content-Encoding")
+	if !ok || start != off || end != off+length-1 || size != task.Size || resp.Header.Get("ETag") != tag || resp.ContentLength >= 0 && resp.ContentLength != length || encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return "", &IntegrityError{Detail: "CDS segment identity or range mismatch"}
+	}
+	var slow *throughputWatchdog
+	if first {
+		policy := h.lowThroughput
+		if policy.enabled() {
+			// The adaptive baseline is per file. Compare a stream to a share of it.
+			policy.Threshold = func() int64 { return max(64<<10, h.lowThroughput.Threshold()/8) }
+		}
+		slow = newThroughputWatchdog(policy, cancel)
+	}
+	defer slow.Stop()
+	hash := sha256.New()
+	target := progressWriter{Writer: io.MultiWriter(io.NewOffsetWriter(dst, off), hash), report: func(n int64) { idle.Pulse(); slow.Add(n); report(n) }}
+	n, err := io.CopyBuffer(target, io.LimitReader(resp.Body, length), make([]byte, transferBufferSize))
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
+	if err != nil {
+		return "", err
+	}
+	if n != length {
+		return "", io.ErrUnexpectedEOF
+	}
+	if _, err = io.ReadFull(resp.Body, make([]byte, 1)); err != io.EOF {
+		return "", &IntegrityError{Detail: "invalid CDS segment framing"}
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func (p segmentPlan) verify(ctx context.Context, f *os.File, watch *idleWatchdog) (string, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if info.Size() != p.Object.Size {
+		clear(p.Done)
+		return "", &IntegrityError{Detail: "CDS staging size mismatch"}
+	}
+	whole := sha256.New()
+	buf := make([]byte, transferBufferSize)
+	for off := int64(0); off < p.Object.Size; {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		length := min(p.Chunk, p.Object.Size-off)
+		if off < p.Prefix {
+			length = min(length, p.Prefix-off)
+		}
+		part := sha256.New()
+		w := progressWriter{Writer: io.MultiWriter(whole, part), report: func(int64) { watch.Pulse() }}
+		n, err := io.CopyBuffer(w, io.NewSectionReader(f, off, length), buf)
+		if err != nil {
+			return "", err
+		}
+		if n != length || off >= p.Prefix && hex.EncodeToString(part.Sum(nil)) != p.Done[off] {
+			delete(p.Done, off)
+			return "", &IntegrityError{Detail: "CDS segment failed readback"}
+		}
+		off += length
+	}
+	return hex.EncodeToString(whole.Sum(nil)), nil
+}

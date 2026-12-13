@@ -237,3 +237,58 @@ func TestGEERequiresExplicitProxy(t *testing.T) {
 		}
 	}
 }
+
+func TestCDSRelayCapacityAndTransportReuse(t *testing.T) {
+	t.Setenv("SATELLITE_CDS_CRM_EGRESS", "1")
+	t.Setenv("SATELLITE_USE_ENV_PROXY", "0")
+	s := NewService(nil)
+	cfg := &egress.Config{Routes: []egress.Route{{ID: "east-hpc", Proxy: "http://127.0.0.1:17980", PublicIP: "192.0.2.1"}}}
+	s.ConfigureDownloadEgress(cfg)
+	pool := s.fetchEgress("era5")
+	if pool == s.egress || cfg.Limit("era5") != 2 {
+		t.Fatal("CRM capacity leaked into shared routes")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for range 8 {
+		route, release, err := pool.Acquire(ctx, "era5")
+		if err != nil || route.ID != "east-hpc" {
+			t.Fatal(route.ID, err)
+		}
+		defer release()
+	}
+	cancel()
+	if _, release, err := pool.Acquire(ctx, "era5"); err == nil {
+		release()
+		t.Fatal("unbounded CRM connections")
+	}
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 1 {
+			t.Error("multiplexed transfer")
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	server.EnableHTTP2 = true
+	server.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context { connections.Add(1); return ctx }
+	server.StartTLS()
+	defer server.Close()
+	tr := s.cdsTransport("account-route", nil)
+	tr.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	defer tr.CloseIdleConnections()
+	for range 2 {
+		client := http.Client{Transport: s.cdsTransport("account-route", nil)}
+		res, err := client.Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if connections.Load() != 1 || tr == s.cdsTransport("other-account", nil) {
+		t.Fatal("transport reuse or isolation failed")
+	}
+}

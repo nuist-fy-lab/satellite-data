@@ -55,7 +55,8 @@ type Service struct {
 	googleSamples []GoogleServiceSample
 	// Each pool belongs to one MODIS account, credential revision and network
 	// route. Never share authentication cookies or connections across routes.
-	modisPools map[string]*modisPool
+	modisPools    map[string]*modisPool
+	cdsTransports map[string]*http.Transport
 }
 
 func (s *Service) DownloadEgressStatus() []egress.Status {
@@ -117,7 +118,7 @@ func (s *Service) ConfigureDownloadEgress(cfg *egress.Config) {
 	if cfg != nil && os.Getenv("SATELLITE_CDS_CRM_EGRESS") == "1" {
 		for _, candidate := range cfg.Routes {
 			if candidate.ID == "east-hpc" && !candidate.Backup {
-				s.cdsEgress = egress.NewPool(&egress.Config{Routes: []egress.Route{candidate}, PerIPLimits: cfg.PerIPLimits})
+				s.cdsEgress = egress.NewRelayPool(candidate, 8)
 				break
 			}
 		}
@@ -333,6 +334,10 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 		var release func()
 		if s.clientFactory != nil {
 			client = s.clientFactory(proxyURL)
+		} else if source == copernicus.ERA5 && host != "" && binding != nil {
+			key := fmt.Sprintf("%d:%s:%d:%s:%s:%s", account.ID, account.UpdatedAt, credential.ID, fingerprint, proxyVersion, transportIdentity)
+			client = &http.Client{Transport: s.cdsTransport(key, proxyURL)}
+			keepIdleConnections = true
 		} else if source == "modis" && probeOnly {
 			client = &http.Client{}
 		} else if source == "modis" {
@@ -395,6 +400,33 @@ func (s *Service) resolveRoute(ctx context.Context, source string, binding *Bind
 		return r, nil
 	}
 	return route{}, ErrNoRoute
+}
+
+// HTTP/1.1 lets the CRM proxy route each parallel connection independently.
+// Cancelling a slow range retires just its socket. Successful reads reuse TLS.
+func (s *Service) cdsTransport(key string, proxy *url.URL) *http.Transport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t := s.cdsTransports[key]; t != nil {
+		return t
+	}
+	if len(s.cdsTransports) >= 32 {
+		for _, t := range s.cdsTransports {
+			t.CloseIdleConnections()
+		}
+		clear(s.cdsTransports)
+	}
+	if s.cdsTransports == nil {
+		s.cdsTransports = make(map[string]*http.Transport)
+	}
+	t := newRouteTransport(proxy)
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	t.MaxConnsPerHost = 8
+	t.MaxIdleConnsPerHost = 8
+	t.IdleConnTimeout = 90 * time.Second
+	s.cdsTransports[key] = t
+	return t
 }
 
 // A pool retains at most eight independent HTTP/2 TCP connections per

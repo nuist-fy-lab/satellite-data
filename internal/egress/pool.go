@@ -137,6 +137,7 @@ type Pool struct {
 	mu              sync.Mutex
 	cfg             *Config
 	byTunnel        bool
+	relayLimit      int
 	next            map[string]int
 	active          map[string]map[string]int
 	blocked         map[string]time.Time
@@ -219,6 +220,13 @@ func NewPool(cfg *Config) *Pool {
 // enforces the upstream request limit across all tunnels.
 func NewTunnelPool(cfg *Config) *Pool {
 	return newPool(cfg, true)
+}
+
+// NewRelayPool bounds parallel streams across a load-balanced proxy group.
+func NewRelayPool(route Route, streams int) *Pool {
+	p := NewTunnelPool(&Config{Routes: []Route{route}})
+	p.relayLimit = streams
+	return p
 }
 
 func newPool(cfg *Config, byTunnel bool) *Pool {
@@ -516,6 +524,9 @@ func (p *Pool) Acquire(ctx context.Context, source string) (Route, func(), error
 		return Route{}, func() {}, nil
 	}
 	limit := p.cfg.Limit(source)
+	if p.relayLimit > 0 {
+		limit = p.relayLimit
+	}
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 	for {

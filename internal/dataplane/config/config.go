@@ -146,7 +146,7 @@ func provider(source string, enabled bool, initialTransfers, maxTransfers int, t
 	// Recycling *every* MODIS connection every two minutes forces fresh TCP
 	// slow starts and prevents long granules from ever finishing. Prefer
 	// capped adaptive concurrency exploration and ordinary timeout handling.
-	lowThroughputDefault := source == "goes"
+	lowThroughputDefault := source == "goes" || source == "era5"
 	profile := "default"
 	grace, window, sustain := 30*time.Second, 30*time.Second, 45*time.Second
 	floor, fraction := int64(64<<10), 0.15

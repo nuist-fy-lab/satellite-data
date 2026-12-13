@@ -1,0 +1,180 @@
+package transfer
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
+)
+
+func TestCDSSegments(t *testing.T) {
+	for _, mode := range []string{"parallel", "fallback", "ignore-after-probe", "wrong-etag", "retry", "resume", "legacy", "slow", "corrupt", "bad-range", "rate-limit"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("SATDOWN_DATA1_DOWNLOAD_ROOT", "")
+			root := t.TempDir()
+			data := []byte("abcdefghijklmnopqrstuvwxyz0123456789!")
+			const tag = `"same"`
+			var active, peak, hits atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				span := r.Header.Get("Range")
+				w.Header().Set("ETag", tag)
+				if span == "" || mode == "fallback" {
+					w.Write(data)
+					return
+				}
+				var start, end int
+				if _, err := fmt.Sscanf(span, "bytes=%d-%d", &start, &end); err != nil {
+					t.Error(span)
+					http.Error(w, "", 400)
+					return
+				}
+				if span != "bytes=0-0" {
+					if r.Header.Get("If-Range") != tag {
+						t.Error("missing validator")
+					}
+					if mode == "ignore-after-probe" {
+						w.Write(data)
+						return
+					}
+					if mode == "resume" && start == 0 || mode == "legacy" && start < 3 {
+						t.Error("retrieved completed prefix")
+					}
+					n := active.Add(1)
+					defer active.Add(-1)
+					for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
+					}
+					if mode == "parallel" {
+						time.Sleep(25 * time.Millisecond)
+					}
+					if start == 0 && hits.Add(1) == 1 {
+						switch mode {
+						case "wrong-etag":
+							w.Header().Set("ETag", `"changed"`)
+						case "bad-range":
+							start++
+						case "retry":
+							w.WriteHeader(502)
+							return
+						case "rate-limit":
+							w.Header().Set("Retry-After", "15")
+							w.WriteHeader(429)
+							return
+						case "slow":
+							w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+							w.WriteHeader(206)
+							w.(http.Flusher).Flush()
+							select {
+							case <-r.Context().Done():
+							case <-time.After(3 * time.Second):
+								t.Error("slow connection retained")
+							}
+							return
+						}
+					}
+				}
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+				w.WriteHeader(206)
+				w.Write(data[start : end+1])
+			}))
+			defer server.Close()
+			task := model.Task{ID: 1, TaskSpec: model.TaskSpec{URL: server.URL, SourceID: "era5", Size: int64(len(data)), Name: "result.grib"}}
+			client := NewHTTP(server.Client(), 5*time.Second)
+			if client.segmentSize != 256<<20 {
+				t.Fatal(client.segmentSize)
+			}
+			client.segmentSize = 4
+			if mode == "slow" {
+				client = client.WithLowThroughput(LowThroughputPolicy{StartupGrace: 20 * time.Millisecond, Window: 20 * time.Millisecond, Sustain: 20 * time.Millisecond, Threshold: func() int64 { return 1 << 20 }})
+			}
+			if mode == "legacy" || mode == "resume" || mode == "corrupt" {
+				dir := filepath.Join(root, "staging", "era5", "1")
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(dir, "result.grib.part")
+				id := partIdentity{URLHash: urlHash(task.URL), ETag: tag, Size: task.Size}
+				prefix := data[:3]
+				meta, _ := json.Marshal(id)
+				if mode != "legacy" {
+					prefix = data[:4]
+					hash := sha256.Sum256(prefix)
+					if mode == "corrupt" {
+						prefix = []byte("xxxx")
+					}
+					meta, _ = json.Marshal(segmentPlan{Object: id, Chunk: 4, Done: map[int64]string{0: hex.EncodeToString(hash[:])}})
+				}
+				if err := os.WriteFile(path, prefix, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path+".json", meta, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var progress int64
+			result, err := client.Download(t.Context(), task, root, nil, func(n int64) { progress += n })
+			if mode == "bad-range" || mode == "wrong-etag" || mode == "corrupt" {
+				var integrity *IntegrityError
+				if !errors.As(err, &integrity) || result.Path != "" {
+					t.Fatal(result, err)
+				}
+				if mode != "corrupt" {
+					return
+				}
+				result, err = client.Download(t.Context(), task, root, nil)
+			}
+			if mode == "rate-limit" {
+				var status *HTTPError
+				if !errors.As(err, &status) || status.RetryAfter != 15*time.Second || hits.Load() != 1 {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(result.Path)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatal(got, err)
+			}
+			receipt, err := readReadyIdentity(result.Path)
+			digest := sha256.Sum256(data)
+			if err != nil || receipt.SHA256 != hex.EncodeToString(digest[:]) {
+				t.Fatal(receipt, err)
+			}
+			if mode == "parallel" && (peak.Load() < 4 || peak.Load() > 8 || progress != task.Size) {
+				t.Fatal(peak.Load(), progress)
+			}
+			if (mode == "slow" || mode == "retry") && hits.Load() != 2 {
+				t.Fatal(hits.Load())
+			}
+		})
+	}
+}
+
+func TestCDSSegmentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := segmentPlan{Object: partIdentity{Size: 100}, Chunk: 4, Done: map[int64]string{}}
+	err := p.run(ctx, func(ctx context.Context, offset, length int64) (string, error) {
+		if offset == 0 {
+			return "hash", nil
+		}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}, func(offset int64, hash string) error { p.Done[offset] = hash; cancel(); return nil })
+	if !errors.Is(err, context.Canceled) || len(p.Done) != 1 {
+		t.Fatal(err, p.Done)
+	}
+}

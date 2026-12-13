@@ -64,3 +64,37 @@ func TestBothWritersShareOneBudget(t *testing.T) {
 		t.Fatalf("partial file changed after deferral: %v, %v", info, err)
 	}
 }
+
+func TestSegmentOffsetsChargeGapsOnce(t *testing.T) {
+	mount := t.TempDir()
+	left, right := filepath.Join(mount, "left"), filepath.Join(mount, "right")
+	if err := os.Mkdir(left, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(t.TempDir(), "budget.json")
+	data, _ := json.Marshal(config{Mount: mount, Roots: []string{left, right}})
+	if err := os.WriteFile(cfg, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(configEnv, cfg)
+	f, err := os.Create(filepath.Join(left, "sparse.part"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	dest, err := Wrap(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := dest.(*writer)
+	last := limit/w.block*w.block - 1
+	if _, err = w.WriteAt([]byte{1}, last+1); !errors.Is(err, ErrFull) {
+		t.Fatal(err)
+	}
+	if _, err = w.WriteAt([]byte{1}, last); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.WriteAt([]byte{2}, 0); err != nil {
+		t.Fatal(err)
+	}
+}

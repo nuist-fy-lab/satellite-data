@@ -83,6 +83,7 @@ type HTTP struct {
 	client        *http.Client
 	idleTimeout   time.Duration
 	lowThroughput LowThroughputPolicy
+	segmentSize   int64
 }
 
 func NewHTTP(timeoutClient *http.Client, idleTimeout ...time.Duration) *HTTP {
@@ -97,7 +98,7 @@ func NewHTTP(timeoutClient *http.Client, idleTimeout ...time.Duration) *HTTP {
 	if len(idleTimeout) > 0 {
 		idle = idleTimeout[0]
 	}
-	return &HTTP{client: timeoutClient, idleTimeout: idle}
+	return &HTTP{client: timeoutClient, idleTimeout: idle, segmentSize: 256 << 20}
 }
 
 type LowThroughputPolicy struct {
@@ -386,6 +387,23 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 		return DownloadResult{}, err
 	}
 	var identity partIdentity
+	if task.SourceID == "era5" && h.segmentSize > 0 && task.Size > h.segmentSize {
+		result, err := h.downloadSegments(requestCtx, task, partPath, readyPath, resumeFrom, authorizer, watchdog, onProgress...)
+		if !errors.Is(err, errNoRanges) {
+			if cause := context.Cause(requestCtx); err != nil && cause != nil {
+				return DownloadResult{}, cause
+			}
+			return result, err
+		}
+		// A failed range negotiation may have truncated a sparse checkpoint.
+		if info, e := os.Stat(partPath); e == nil {
+			resumeFrom = info.Size()
+		} else if errors.Is(e, os.ErrNotExist) {
+			resumeFrom = 0
+		} else {
+			return DownloadResult{}, e
+		}
+	}
 	if resumeFrom > 0 {
 		data, err := os.ReadFile(metaPath)
 		if err != nil || json.Unmarshal(data, &identity) != nil || !strongETag(identity.ETag) ||
@@ -554,9 +572,14 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	if resp.StatusCode == http.StatusPartialContent && info.Size() != rangeEnd+1 {
 		return DownloadResult{}, &IntegrityError{Detail: "partial response did not cover the complete requested range"}
 	}
-	receipt, err := json.Marshal(readyIdentity{
+	return finishDownload(requestCtx, partPath, readyPath, info.Size(), readyIdentity{
 		URLHash: urlHash(task.URL), ETag: resp.Header.Get("ETag"), SHA256: hex.EncodeToString(digest.Sum(nil)),
 	})
+}
+
+func finishDownload(requestCtx context.Context, partPath, readyPath string, size int64, id readyIdentity) (DownloadResult, error) {
+	readyMetaPath := readyPath + ".json"
+	receipt, err := json.Marshal(id)
 	if err != nil {
 		return DownloadResult{}, err
 	}
@@ -569,9 +592,9 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	if err := spoolbudget.Rename(requestCtx, partPath, readyPath); err != nil {
 		return DownloadResult{}, err
 	}
-	_ = os.Remove(metaPath)
-	_ = syncDir(dir)
-	return DownloadResult{Path: readyPath, Size: info.Size()}, nil
+	_ = os.Remove(partPath + ".json")
+	_ = syncDir(filepath.Dir(partPath))
+	return DownloadResult{Path: readyPath, Size: size}, nil
 }
 
 type progressWriter struct {
@@ -596,12 +619,22 @@ func discardPart(partPath, metaPath string) error {
 }
 
 func (h *HTTP) request(ctx context.Context, locator string, resumeFrom int64, etag string, authorizer auth.Authorizer) (*http.Response, error) {
+	var span string
+	if resumeFrom > 0 {
+		span = fmt.Sprintf("bytes=%d-", resumeFrom)
+	}
+	return h.get(ctx, locator, span, etag, authorizer)
+}
+
+func (h *HTTP) get(ctx context.Context, locator, span, etag string, authorizer auth.Authorizer) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, locator, nil)
 	if err != nil {
 		return nil, err
 	}
-	if resumeFrom > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeFrom))
+	if span != "" {
+		req.Header.Set("Range", span)
+	}
+	if span != "" && etag != "" {
 		req.Header.Set("If-Range", etag)
 	}
 	req.Header.Set("Accept-Encoding", "identity")

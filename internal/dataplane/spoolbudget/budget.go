@@ -163,6 +163,18 @@ func (w *writer) lock() (*os.File, error) {
 }
 
 func (w *writer) Write(p []byte) (int, error) {
+	return w.write(p, -1)
+}
+
+// Charge sparse gaps once, then allow segments to fill the reserved extent.
+func (w *writer) WriteAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, os.ErrInvalid
+	}
+	return w.write(p, off)
+}
+
+func (w *writer) write(p []byte, off int64) (int, error) {
 	lock, err := w.lock()
 	if err != nil {
 		return 0, err
@@ -172,7 +184,11 @@ func (w *writer) Write(p []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	growth := max(0, w.round(info.Size()+int64(len(p)))-w.charge(info))
+	start := off
+	if start < 0 {
+		start = info.Size()
+	}
+	growth := max(0, w.round(start+int64(len(p)))-w.charge(info))
 	var current state
 	data, err := os.ReadFile(w.path + ".state")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -190,7 +206,7 @@ func (w *writer) Write(p []byte) (int, error) {
 			return 0, err
 		}
 	}
-	if current.Used >= limit || growth > limit-current.Used {
+	if growth > 0 && (current.Used >= limit || growth > limit-current.Used) {
 		return 0, ErrFull
 	}
 	// Charge before writing. A crash or a short write can overcount, which
@@ -200,6 +216,9 @@ func (w *writer) Write(p []byte) (int, error) {
 		if err := w.save(current); err != nil {
 			return 0, err
 		}
+	}
+	if off >= 0 {
+		return w.file.WriteAt(p, off)
 	}
 	return w.file.Write(p)
 }
