@@ -165,7 +165,16 @@ The daily archive uses the global 0.25° grid (721 × 1440). Existing
 481-row fields retain their original values between 60°S and 60°N. Earth
 Engine requests just the two missing 120-row strips for these fields.
 `archive_source` tracks the centre and `archive_polar_source` tracks both
-caps. Only global fields count toward the calendar. Daily CDS jobs use
+caps. Only global fields count toward the calendar.
+
+Daily files store the ECMWF experiment version separately for the centre
+(`expver`) and both caps (`expver_polar`). These string variables use
+`valid_time` for single levels and `time, level` for pressure levels.
+An empty string means the field is absent or its version is unknown.
+Use the corresponding source flags to distinguish the two. Incremental
+updates preserve known versions. Pressure coordinates use integer hPa.
+
+Daily CDS jobs use
 global GRIB in `.cds-staging/<job-id>/`. Within a calendar month, variables
 with matching missing dates, UTC hours and levels can share one request.
 At each free CDS slot the planner compares balanced variable and day partitions

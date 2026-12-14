@@ -66,11 +66,31 @@ def pressure_axis(ds, var):
             axis = ds[name]
             if axis.units.lower() not in ("hpa", "millibars", "mbar"):
                 raise ValueError("expected pressure coordinates in hPa")
-            levels = np.atleast_1d(axis[:]).astype(int).tolist()
-            if len(set(levels)) != len(levels) or not set(levels) <= set(LEVELS):
+            raw = np.atleast_1d(axis[:])
+            if np.ma.is_masked(raw) or not np.isin(raw, LEVELS).all():
+                raise ValueError("unsupported archive pressure coordinate")
+            levels = raw.astype(int).tolist()
+            if len(set(levels)) != len(levels):
                 raise ValueError("unsupported archive pressure coordinate")
             return name, levels
     raise ValueError("ERA5 pressure levels are missing")
+
+
+def experiment_version(value):
+    if value is None or np.ma.is_masked(value):
+        return ""
+    if isinstance(value, bytes):
+        value = value.decode("ascii")
+    if isinstance(value, (float, np.floating)) and float(value).is_integer():
+        value = int(value)
+    text = str(value).strip()
+    if not text:
+        return ""
+    if text.isascii() and text.isdigit() and len(text) <= 4:
+        return text.zfill(4)
+    if len(text) == 4 and text.isascii() and text.isalnum():
+        return text
+    raise ValueError("invalid ERA5 experiment version")
 
 
 class DataFile:
@@ -111,6 +131,27 @@ class DataFile:
                     cap = int(polar_codes[i, j] if self.level else polar_codes[i])
                     if not self.regional and cap:
                         self.polar[day, hour, level] = cap
+
+    def versions(self, frame):
+        # Load only during merges. Calendar scans need coverage alone.
+        if not hasattr(self, "_versions"):
+            self._versions = {name: (self.ds[name].dimensions, self.ds[name][...])
+                              for name in ("expver", "expver_polar") if name in self.ds.variables}
+        i, j, _ = self.frames[frame]
+        index = {self.time: i, self.level: j}
+
+        def get(name, default):
+            if name not in self._versions:
+                return default
+            dims, values = self._versions[name]
+            if any(dim not in index for dim in dims):
+                raise ValueError("unsupported expver dimensions")
+            if dims:
+                return experiment_version(values[tuple(index[dim] for dim in dims)])
+            return experiment_version(np.asanyarray(values)[()])
+
+        centre = get("expver", "")
+        return centre, get("expver_polar", centre) if frame in self.polar else ""
 
     def read(self, frame):
         i, j, _ = self.frames[frame]
@@ -172,6 +213,10 @@ def daily_file(ds, var, day):
     polar.setncatts({k: present.getncattr(k) for k in present.ncattrs()})
     polar.long_name = "Source outside 60S to 60N (both polar caps)"
     polar[:] = 0
+    for name, region in (("expver", "60S to 60N"), ("expver_polar", "both polar caps")):
+        version = ds.createVariable(name, str, coverage)
+        version.long_name = f"ECMWF experiment version ({region})"
+        version.comment = "0001 ERA5, 0005 ERA5T, empty if unknown or absent; see archive source flags"
     ds.source = "ECMWF ERA5 reanalysis"
     return field, present, polar
 
@@ -183,7 +228,7 @@ def coverage_masks(frames):
     return masks
 
 
-def merge_day(path, var, day, fields):
+def merge_day(path, var, day, fields, versions=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with (path.parent / ".era5-write.lock").open("a") as lock, ExitStack() as resources:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -199,11 +244,14 @@ def merge_day(path, var, day, fields):
         try:
             with Dataset(temporary, "w", format="NETCDF4") as out:
                 data, coverage, polar = daily_file(out, var, day)
+                versions_out = np.full(coverage.shape, "", dtype=object)
+                caps_out = np.full_like(versions_out, "")
                 complete = set(old.polar) if old else set()
                 for frame in sorted(existing.keys() | needed.keys()):
                     _, hour, level = frame
                     index = (hour, LEVELS.index(level)) if level else (hour,)
                     if frame in existing:
+                        versions_out[index], caps_out[index] = old.versions(frame)
                         values, code = old.read(frame), existing[frame][2]
                         data[index + (CENTRE,)] = values if values.shape[0] == 481 else values[CENTRE]
                         coverage[index] = code
@@ -213,6 +261,7 @@ def merge_day(path, var, day, fields):
                             polar[index] = old.polar[frame]
                     if frame not in needed:
                         continue
+                    centre, caps = versions[frame] if versions else ("", "")
                     read, code = needed[frame]
                     values = read()
                     if values.shape not in ((721, 1440), (481, 1440), (240, 1440)):
@@ -222,15 +271,22 @@ def merge_day(path, var, day, fields):
                             raise ValueError("polar supplement requires an existing midlatitude field")
                         data[index + (CENTRE,)] = values if len(values) == 481 else values[CENTRE]
                         coverage[index] = code
+                        versions_out[index] = centre
                     if len(values) != 481:
                         data[index + (slice(120),)] = values[:120]
                         data[index + (slice(601, None),)] = values[-120:]
                         polar[index] = code
+                        caps_out[index] = caps
                         complete.add(frame)
+                out["expver"][:] = versions_out
+                out["expver_polar"][:] = caps_out
             with Dataset(temporary) as checked:
                 verified = DataFile(checked, var)
                 if set(verified.frames) != existing.keys() | needed.keys() or set(verified.polar) != complete:
                     raise ValueError("archive coverage readback mismatch")
+                if (not np.array_equal(checked["expver"][:], versions_out) or
+                        not np.array_equal(checked["expver_polar"][:], caps_out)):
+                    raise ValueError("archive expver readback mismatch")
             with open(temporary, "rb") as sealed:
                 os.fchmod(sealed.fileno(), 0o664)
                 os.fsync(sealed.fileno())
@@ -252,7 +308,7 @@ def reuse_hourly(source, target, var, day, hours):
     path = source / "Global_hourly" / "Single_Level" / key / day.strftime("%Y%m%d")
     if not path.is_dir():
         return
-    fields = {}
+    fields, versions = {}, {}
     with ExitStack() as opened:
         for hour in hours:
             candidate = path / f"era5_sl_{key}_global_{day:%Y%m%d}_{hour:02d}.nc"
@@ -264,11 +320,12 @@ def reuse_hourly(source, target, var, day, hours):
                 if frame not in data.polar:
                     continue
                 values = data.read(frame)
+                versions[frame] = data.versions(frame)
             except (OSError, ValueError, KeyError, IndexError, AttributeError):
                 continue
             fields[frame] = lambda slab=values: slab, LEGACY
     if fields:
-        merge_day(target, var, day, fields)
+        merge_day(target, var, day, fields, versions)
 
 
 def cds_rates(capacity):
@@ -436,7 +493,7 @@ def merge_grib(filename, root, variables, wanted):
     # Index offsets, not grids. CDS may interleave days or pressure levels.
     aliases = {"d2m": "2d", "t2m": "2t"}
     by_name = {aliases.get(v["upstream"], v["upstream"]): v for v in variables}
-    offsets = {}
+    offsets, versions = {}, {}
     grids = {}
     with open(filename, "rb") as stream:
         while True:
@@ -470,6 +527,10 @@ def merge_grib(filename, root, variables, wanted):
                     cols = lon + np.arange(1440) * (-.25 if west else .25)
                     grids[grid] = np.ix_(axis_indices(rows, LAT), axis_indices(
                         cols % 360, np.arange(1440) * .25 if var["pressure"] else LON % 360))
+                version = ""
+                if ec.codes_is_defined(msg, "expver") and not ec.codes_is_missing(msg, "expver"):
+                    version = experiment_version(ec.codes_get_string(msg, "expver"))
+                versions[var["id"], frame] = (version, version)
                 offsets[var["id"], frame] = ec.codes_get_message_offset(msg), ec.codes_get_message_size(msg), grids[grid]
             finally:
                 ec.codes_release(msg)
@@ -492,7 +553,7 @@ def merge_grib(filename, root, variables, wanted):
             for day in sorted({frame[0] for frame in wanted}):
                 fields = {f: (lambda key=(var["id"], f): read(key), CDS) for f in wanted if f[0] == day}
                 path = daily_path(root, var, day)
-                written += merge_day(path, var, day, fields)
+                written += merge_day(path, var, day, fields, {f: versions[var["id"], f] for f in fields})
                 if not {(h, l) for _, h, l in fields} <= read_coverage(path, var, day):
                     raise ValueError("incomplete global archive after GRIB merge")
     return {"written": written}
@@ -512,7 +573,8 @@ def merge_cds(request, root):
             raise ValueError("CDS result omitted requested ERA5 fields")
         for day in sorted({frame[0] for frame in wanted}):
             fields = {frame: (lambda f=frame: data.read(f), CDS) for frame in wanted if frame[0] == day}
-            written += merge_day(daily_path(root, var, day), var, day, fields)
+            written += merge_day(daily_path(root, var, day), var, day, fields,
+                                 {f: data.versions(f) for f in fields})
     return {"written": written}
 
 

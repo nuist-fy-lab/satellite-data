@@ -134,6 +134,7 @@ class DailyERA5Test(unittest.TestCase):
             archive.axis(ds, "valid_time", "i4", [0, 1], units="hours since 2024-02-29")
             archive.axis(ds, "latitude", "f8", archive.LAT[120:601])
             archive.axis(ds, "longitude", "f8", archive.LON)
+            ds.createVariable("expver", str, ("valid_time",))[:] = np.array(["0001", "0005"], dtype=object)
             ds.createVariable("BLH", "f4", ("valid_time", "latitude", "longitude"))[:] = 17
         self.assertFalse(archive.read_coverage(path, BLH, DAY))
         request = dict(variable=BLH, start=DAY.isoformat(), hours=[0, 1, 2], levels=[0])
@@ -146,12 +147,34 @@ class DailyERA5Test(unittest.TestCase):
                 np.save(output, array)
         archive.merge_gee(dict(request, rasters={"0": name}), self.root)
         with Dataset(path) as ds:
+            self.assertEqual(ds["expver"][:2].tolist(), ["0001", "0005"])
+            self.assertEqual(ds["expver_polar"][:2].tolist(), ["", ""])
             np.testing.assert_array_equal(ds["BLH"][0, :120], 2)
             np.testing.assert_array_equal(ds["BLH"][0, 601:], 3)
             np.testing.assert_array_equal(ds["BLH"][:2, 120:601], 17)
             self.assertEqual(ds[archive.POLAR][:2].tolist(), [archive.GEE, 0])
         self.assertEqual(archive.read_coverage(path, BLH, DAY), {(0, 0)})
         self.assertEqual(archive.missing_hours(request, self.root)["caps"], [1])
+
+    def test_single_expver_survives_increment(self):
+        path = archive.daily_path(self.root, BLH, DAY)
+        self.put(BLH, 0, 0, self.field, archive.CDS)
+        with Dataset(path, "a") as ds:
+            ds["expver"][0] = "0001"
+            ds["expver_polar"][0] = "0005"
+        self.put(BLH, 1, 0, self.field, archive.GEE)
+        with Dataset(path) as ds:
+            self.assertEqual(ds["expver"].dimensions, ("valid_time",))
+            self.assertEqual(ds["expver"][:2].tolist(), ["0001", ""])
+            self.assertEqual(ds["expver_polar"][:2].tolist(), ["0005", ""])
+
+    def test_pressure_coordinate_must_be_exact(self):
+        with Dataset(self.root / "level.nc", "w") as ds:
+            archive.axis(ds, "level", "f8", [500., 850.], units="hPa")
+            self.assertEqual(archive.pressure_axis(ds, Q), ("level", [500, 850]))
+            ds["level"][0] = 500.5
+            with self.assertRaises(ValueError):
+                archive.pressure_axis(ds, Q)
 
     def test_group_only_identical_gaps(self):
         variables = [dict(Q, id=name, code=name, band="" if name == "Z" else name) for name in "QRTUVWZD"]
@@ -221,6 +244,9 @@ class DailyERA5Test(unittest.TestCase):
                                             jDirectionIncrementInDegrees=.25, dataDate=20240229, dataTime=hour * 100,
                                             level=500, shortName=short_name).items():
                         ec.codes_set(msg, name, value)
+                    if short_name == "q" or hour:
+                        ec.codes_set(msg, "setLocalDefinition", 1)
+                        ec.codes_set_string(msg, "expver", "0005" if hour else "0001")
                     ec.codes_set_values(msg, np.full(721*1440, hour + (3.0 if short_name == "q" else 280.0)))
                     ec.codes_write(msg, stream)
                 finally:
@@ -233,10 +259,14 @@ class DailyERA5Test(unittest.TestCase):
         self.assertFalse(archive.daily_path(self.root, temp, DAY).exists())
         self.assertEqual(archive.merge_cds(request, self.root)["written"], 4)
         with Dataset(archive.daily_path(self.root, temp, DAY)) as ds:
+            self.assertEqual(ds["expver"].dimensions, ("time", "level"))
+            self.assertEqual(ds["expver"][:2, 1].tolist(), ["", "0005"])
             np.testing.assert_array_equal(ds["T"][0, 1], 280)
             np.testing.assert_array_equal(ds["T"][1, 1], 281)
         self.assertEqual(archive.merge_cds(request, self.root)["written"], 0)
         with Dataset(archive.daily_path(self.root, Q, DAY)) as ds:
+            self.assertEqual(ds["expver"][:2, 1].tolist(), ["", "0005"])
+            self.assertEqual(ds["expver_polar"][:2, 1].tolist(), ["0001", "0005"])
             np.testing.assert_array_equal(ds["Q"][0, 1, 120:601], self.field[120:601])
             np.testing.assert_array_equal(ds["Q"][0, 1, :120], 3)
             np.testing.assert_array_equal(ds["Q"][1, 1], 4)
