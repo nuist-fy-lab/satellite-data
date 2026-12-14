@@ -47,7 +47,7 @@ func (c *Coordinator) advanceERA5Daily(ctx context.Context, request state.Downlo
 		available bool
 	}{
 		{"gee", &gee, plan.GEEActive < state.ERA5GEEBatchLimit},
-		{"cds", &cds, plan.CDSActive < state.ERA5BatchLimit && !plan.CDSWaiting},
+		{"cds", &cds, plan.CDSAvailable && !plan.CDSWaiting},
 	} {
 		if !lane.available || !lane.cursor.Before(request.End) {
 			continue

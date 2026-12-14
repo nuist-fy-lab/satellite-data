@@ -79,6 +79,10 @@ func (s *Store) notifyERA5Result(b ERA5Batch, delay time.Duration) {
 	if to != "" && delay <= 0 {
 		s.work.batches.Notify(to)
 	}
+	if b.Stage == "upstream_running" && b.claimStage != b.Stage {
+		s.work.batches.Notify("submit")
+		s.work.discovery.Notify(b.Order.CollectionID)
+	}
 	// Releasing an upstream or transfer slot can unblock another order.
 	if (from == "poll" || from == "cancel" || from == "submit") && (to == "result" || to == "") {
 		s.work.batches.Notify("submit")

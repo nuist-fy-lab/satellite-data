@@ -34,8 +34,8 @@ func (s *Store) ERA5Capacity(ctx context.Context, collection string) (era5daily.
 		return capacity, err
 	}
 	recent, err := s.db.QueryContext(ctx, `SELECT `+era5BatchColumns+` FROM era5_daily_batches
- WHERE ready_at<>'' AND stage NOT IN ('failed','cancel_requested') AND request_id IN
- (SELECT id FROM download_requests WHERE collection_id=?) ORDER BY id DESC LIMIT 16`, collection)
+ WHERE (stage='upstream_running' OR (ready_at<>'' AND stage NOT IN ('failed','cancel_requested'))) AND request_id IN
+ (SELECT id FROM download_requests WHERE collection_id=?) ORDER BY (stage='upstream_running') DESC,id DESC LIMIT 17`, collection)
 	if err != nil {
 		return capacity, err
 	}
@@ -64,6 +64,13 @@ func (s *Store) ERA5Capacity(ctx context.Context, collection string) (era5daily.
 				return 0
 			}
 			return end.Sub(start).Seconds()
+		}
+		if b.Stage == "upstream_running" {
+			capacity.Running = &era5daily.RunningJob{Fields: fields, Elapsed: elapsed(b.RunningAt, formatTime(time.Now())), Queue: elapsed(b.SubmittedAt, b.RunningAt)}
+			continue
+		}
+		if len(capacity.Samples) == 16 {
+			break
 		}
 		capacity.Samples = append(capacity.Samples, era5daily.Sample{
 			Fields: fields, Queue: elapsed(b.SubmittedAt, b.RunningAt), Process: elapsed(b.RunningAt, b.ReadyAt),

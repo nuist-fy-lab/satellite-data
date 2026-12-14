@@ -192,17 +192,37 @@ class DailyERA5Test(unittest.TestCase):
         self.assertEqual([v["id"] for v in archive.plan(req, self.root)["variables"]], list("QTUVWD"))
         self.assertNotIn("variables", archive.plan(dict(req, provider="gee"), self.root))
 
+    def test_cds_start_gate_and_two_slots(self):
+        # Starts 10,20,120. The short second job frees a slot at 110.
+        self.assertEqual(archive.cds_finish([200, 90, 100], (10, 1, 0, 0)), 220)
+        # The in-flight job has already waited and has 60 seconds left.
+        self.assertEqual(archive.cds_finish([80, 100], (10, 1, 0, 0),
+                                           {"Fields": 100, "Elapsed": 40}), 170)
+        # Shared transfers overlap the previous archive, never each other.
+        self.assertEqual(archive.cds_finish([2, 2], (1, 1, 3, 4)), 25)
+
     def test_adaptive_cds_horizon_and_rates(self):
         blocks = [(range(7), 31, range(24), range(19)), ([1], 31, range(24), range(21))]
-        self.assertEqual(archive.cds_partition(blocks, {"Months": 24}), (7, 31))
-        self.assertLess(archive.cds_partition(blocks, {"Months": 1})[0], 7)
+        baseline = archive.cds_partition(blocks, {"Months": 24})
+        self.assertNotEqual(archive.cds_partition(blocks, {"Months": 1}), baseline)
         slow = {"Fields": 10000, "Download": 4153}
-        self.assertEqual(archive.cds_partition(blocks, {"Months": 24, "Samples": [slow]}), (7, 31))
-        self.assertLess(archive.cds_partition(blocks, {"Months": 24, "Samples": [slow] * 3})[1], 31)
+        self.assertEqual(archive.cds_partition(blocks, {"Months": 24, "Samples": [slow]}), baseline)
+        self.assertLess(archive.cds_partition(blocks, {"Months": 24, "Samples": [slow] * 3})[1], baseline[1])
         for stage, seconds in (("Queue", 300), ("Archive", 5000), ("Process", 500)):
             choice = archive.cds_partition(blocks, {"Months": 24, "Samples": [
                 {"Fields": 10000, stage: seconds}] * 3})
-            self.assertNotEqual(choice, (7, 31), stage)
+            self.assertNotEqual(choice, baseline, stage)
+        long_queue = [{"Fields": 10000, "Queue": 30000}] * 3
+        self.assertEqual(archive.cds_partition(blocks, {"Months": 24, "Samples": long_queue}), (7, 31))
+
+    def test_upper_quartile_discourages_extra_requests(self):
+        blocks = [(range(7), 31, range(24), range(19)), ([1], 31, range(24), range(21))]
+        def choice(waits):
+            samples = [dict(Fields=10000, Queue=q, Process=1110, Download=3418, Archive=1757)
+                       for q in waits]
+            return archive.cds_partition(blocks, dict(Months=22, Samples=samples))
+        self.assertNotEqual(choice([12000] * 4), (7, 31))
+        self.assertEqual(choice([7500, 7500, 16500, 20100]), (7, 31))
 
     def test_cds_replan_exact_cover(self):
         variables = [dict(Q, id=name, code=name, band="") for name in "QRTUVWZD"]

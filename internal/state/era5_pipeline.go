@@ -9,13 +9,17 @@ import (
 	"time"
 )
 
-// Only requests still needing an upstream decision occupy the CDS slot.
-const ERA5BatchLimit = 1
+// At most two upstream requests, with only one waiting to start.
+const ERA5BatchLimit = 2
 const ERA5TransferLimit = 2
 const ERA5ArchiveLimit = 1
 const ERA5GEEBatchLimit = 64
 
-const activeERA5CDS = "stage IN ('pending','submitting','submitted','upstream_queued','upstream_running','cancel_requested')"
+const waitingToStartCDS = "stage IN ('pending','submitting','submitted','upstream_queued','cancel_requested')"
+
+// Recheck under the admission lock for both new work and deferred batches.
+const cdsAvailable = `NOT EXISTS (SELECT 1 FROM era5_daily_batches WHERE ` + waitingToStartCDS + `)
+    AND (SELECT count(*) FROM era5_daily_batches WHERE stage='upstream_running') < ?`
 
 var era5Transfers = era5StageList("transfer")
 
@@ -45,12 +49,12 @@ type ERA5Batch struct {
 }
 
 type ERA5Plan struct {
-	CDSThrough time.Time
-	GEEThrough time.Time
-	Parts      []ERA5Batch
-	CDSActive  int
-	GEEActive  int
-	CDSWaiting bool
+	CDSThrough   time.Time
+	GEEThrough   time.Time
+	Parts        []ERA5Batch
+	CDSAvailable bool
+	GEEActive    int
+	CDSWaiting   bool
 }
 
 // Move the former one-batch checkpoint without resubmitting its CDS job.
@@ -96,10 +100,10 @@ func (s *Store) ERA5Plan(ctx context.Context, order DownloadRequest) (ERA5Plan, 
 		return plan, err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT
-		COUNT(CASE WHEN `+activeERA5CDS+` THEN 1 END),
+		`+cdsAvailable+`,
 		COUNT(CASE WHEN stage='gee_pending' THEN 1 END),
 		COUNT(CASE WHEN `+waitingERA5CDS+` THEN 1 END) > 0
-		FROM era5_daily_batches`, time.Now().UnixNano()).Scan(&plan.CDSActive, &plan.GEEActive, &plan.CDSWaiting); err != nil {
+		FROM era5_daily_batches`, ERA5BatchLimit, time.Now().UnixNano()).Scan(&plan.CDSAvailable, &plan.GEEActive, &plan.CDSWaiting); err != nil {
 		return plan, err
 	}
 	plan.Parts, err = s.ERA5OrderBatches(ctx, order)
@@ -223,13 +227,13 @@ func (s *Store) ReserveERA5Batch(ctx context.Context, order DownloadRequest, par
 	if err := s.lockERA5Admission(ctx, tx); err != nil {
 		return false, err
 	}
-	filter, limit := activeERA5CDS, ERA5BatchLimit
+	available, limit := cdsAvailable, ERA5BatchLimit
 	if part.Stage == "gee_pending" {
-		filter, limit = "stage='gee_pending'", ERA5GEEBatchLimit
+		available, limit = "(SELECT count(*) FROM era5_daily_batches WHERE stage='gee_pending') < ?", ERA5GEEBatchLimit
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage)
 		SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM download_requests WHERE id=? AND state='discovering')
-		AND (SELECT count(*) FROM era5_daily_batches WHERE `+filter+`)< ?`,
+		AND `+available,
 		order.ID, formatTime(part.Start), formatTime(part.End), string(encoded), part.Stage, order.ID, limit)
 	if err != nil {
 		return false, err
@@ -265,8 +269,8 @@ func (s *Store) claimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 		JOIN download_requests r ON r.id=b.request_id WHERE b.claimed=0 AND r.`+liveERA5BatchOrder+`
 		AND b.stage IN (`+stages+`) AND b.next_attempt_ns<=?
 		AND (b.stage<>'pending' OR NOT EXISTS (SELECT 1 FROM era5_daily_batches x
-			WHERE `+activeERA5CDS+` AND (x.stage<>'pending' OR x.id<b.id)))
-		AND (b.stage<>'cds_wait' OR (SELECT count(*) FROM era5_daily_batches WHERE `+activeERA5CDS+`)< ?)
+			WHERE `+waitingToStartCDS+` AND (x.stage<>'pending' OR x.id<b.id)))
+		AND (b.stage<>'cds_wait' OR `+cdsAvailable+`)
 		ORDER BY CASE WHEN b.stage='cds_wait' THEN b.start_ts ELSE '' END,b.next_attempt_ns,b.id LIMIT 1`, now, ERA5BatchLimit).Scan(&id, &orderID, &stage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ERA5Batch{}, false, nil
@@ -315,7 +319,7 @@ func (s *Store) claimERA5Batch(ctx context.Context, phase string) (ERA5Batch, bo
 		batch, err := scanERA5Batch(tx.QueryRowContext(ctx, `UPDATE era5_daily_batches SET claimed=1,stage='pending'
 			WHERE id=? AND claimed=0 AND stage='cds_wait' AND next_attempt_ns<=?
 			AND EXISTS (SELECT 1 FROM download_requests r WHERE r.id=era5_daily_batches.request_id AND r.`+liveERA5BatchOrder+`)
-			AND (SELECT count(*) FROM era5_daily_batches WHERE `+activeERA5CDS+`)< ?
+			AND `+cdsAvailable+`
 			RETURNING `+era5BatchColumns, id, now, ERA5BatchLimit), order)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ERA5Batch{}, false, nil

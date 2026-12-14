@@ -124,7 +124,13 @@ type Sample struct {
 	Queue, Process, Download, Archive float64
 }
 
+type RunningJob struct {
+	Fields         int
+	Elapsed, Queue float64
+}
+
 type Capacity struct {
+	Running *RunningJob
 	Months  int
 	Samples []Sample
 }

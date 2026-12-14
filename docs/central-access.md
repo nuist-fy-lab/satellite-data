@@ -189,9 +189,15 @@ in queue and 0.114, 0.268 and 0.2 seconds per field respectively).
 Transfer time represents shared bandwidth. Archive time includes the wait
 between download completion and publication.
 
-The score adds the simulated time to drain the current blocks and the
-bottleneck stage load for each additional active order-month. This estimates
-long-run throughput using the current gaps as a proxy for future months.
+The planner simulates each feasible balanced partition over the remaining
+order-months, repeating the current gaps as a proxy. For a fixed job order,
+it solves the linear timing constraints by propagating earliest starts.
+Each submission waits for the preceding job to start and a free upstream
+slot. The simulation includes the remaining processing time of a running
+job, shares one aggregate download rate and serializes archive writes.
+With at least three observed waits it averages the median-rate forecast
+and a longer-queue scenario using the upper quartile of waits, including
+the current running job's wait. Ties favour fewer requests.
 Only the first batch is reserved. Later decisions use updated observations
 and coverage. Accepted jobs and GEE reservations remain in place.
 
@@ -201,12 +207,14 @@ only that job's staged file. Ordinary non-daily orders keep their format. Orders
 ERA5 form extend these files and skip existing combinations of hour and level.
 Eligible fields use Earth Engine first. The CDS receives only outstanding
 selections. A coverage variable in each NetCDF records which slots have data.
-The daily ERA5 pipelines admit up to 64 GEE batches and one upstream CDS request across
+The daily ERA5 pipelines admit up to 64 GEE batches and two upstream CDS requests across
 hourly single-level and pressure-level orders. GEE uses the supported cells
 of a pressure-level request and CDS plans the remaining pressure levels on a
 separate cursor. A GEE batch that needs CDS fallback releases its GEE slot
 and waits for a CDS slot. Existing upstream jobs keep their original selections.
-A successful CDS result releases the upstream slot as soon as its state is
+The next request can be submitted once CDS reports the first as running.
+An accepted or queued job blocks further submissions. Queued and running jobs
+both count toward the limit. A successful result releases its slot when
 persisted. Up to two result transfers (including verification) and one daily
 archive merge can run alongside the next upstream request. Only a successful
 merge completes the batch.

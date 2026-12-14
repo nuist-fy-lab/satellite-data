@@ -5,7 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
-from statistics import median
+from statistics import median, quantiles
 import stat
 import sys
 import tempfile
@@ -365,9 +365,45 @@ def cds_blocks(variables, day, end, missing, first):
             for (days, hours, levels), group in groups.items()]
 
 
+def cds_finish(sizes, rates, running=None):
+    """Solve earliest starts for a fixed batch order and two upstream slots."""
+    queue, process, download, archive = rates
+    started = free = last = 0
+    results = []
+    if running:
+        fields, elapsed = running["Fields"], running["Elapsed"]
+        last = max(0, fields * process - elapsed)
+        results.append((last, fields))
+    for n in sizes:
+        # Submission requires the previous start AND a free slot. A short
+        # second job may finish first, so retain the later of the two ends.
+        started = max(started, free) + queue
+        ready = started + process * n
+        free, last = min(last, ready), max(last, ready)
+        results.append((ready, n))
+
+    # Shared download bandwidth and a single writer. Each finish time is
+    # the minimum satisfying both arrival and resource precedence bounds.
+    transfer = merged = 0
+    for ready, n in sorted(results):
+        transfer = max(ready, transfer) + download * n
+        merged = max(transfer, merged) + archive * n
+    return merged
+
+
 def cds_partition(blocks, capacity):
     """Compare balanced partitions over the remaining monthly planning windows."""
-    queue, process, download, archive = cds_rates(capacity)
+    rates = cds_rates(capacity)
+    # Include the current job's observed wait as soon as processing starts.
+    running = capacity.get("Running")
+    waits = [s["Queue"] for s in capacity.get("Samples") or [] if s.get("Queue", 0) > 0]
+    if running and running.get("Queue", 0) > 0:
+        waits.append(running["Queue"])
+    scenarios = [rates]
+    if len(waits) >= 3:
+        upper = quantiles(waits, n=4, method="inclusive")[2]
+        if upper > rates[0]:
+            scenarios.append((upper, *rates[1:]))
     horizon = max(1, capacity.get("Months", 1))
     variables, days, hours, levels = blocks[0]
     count, per_day = len(variables), len(hours) * len(levels)
@@ -383,28 +419,27 @@ def cds_partition(blocks, capacity):
         n = len(group) * span * len(times) * len(pressure)
         rest.extend(split(n, (n + 119999) // 120000))
 
-    def candidates():
-        for groups in range(1, count + 1):
-            widths = split(count, groups)
-            for periods in range(1, days + 1):
-                spans = split(days, periods)
-                peak = widths[0] * spans[0] * per_day
-                if peak > 120000:
-                    continue
-                sizes = [w * d * per_day for d in spans for w in widths] + rest
-                # Earliest completion at each serial stage is constrained by
-                # its predecessor and the previous job on the same resource.
-                upstream = transfer = merged = 0
-                for n in sizes:
-                    upstream += queue + process * n
-                    transfer = max(upstream, transfer) + download * n
-                    merged = max(transfer, merged) + archive * n
-                fields = sum(sizes)
-                cycle = max(upstream, fields * download, fields * archive)
-                cost = merged + (horizon - 1) * cycle
-                yield (cost, len(sizes), peak, periods), (widths[0], spans[0])
-
-    return min(candidates())[1]
+    best = None
+    for groups in range(1, count + 1):
+        widths = split(count, groups)
+        for periods in range(1, days + 1):
+            jobs = groups * periods + len(rest)
+            # Only one request can wait in the official queue at a time.
+            if best and jobs * horizon * rates[0] > best[0][0]:
+                break
+            spans = split(days, periods)
+            peak = widths[0] * spans[0] * per_day
+            if peak > 120000:
+                continue
+            sizes = [w * d * per_day for d in spans for w in widths] + rest
+            cost = sum(cds_finish(sizes * horizon, scenario, running)
+                       for scenario in scenarios) / len(scenarios)
+            candidate = (cost, jobs, peak, periods), (widths[0], spans[0])
+            if best is None or candidate < best:
+                best = candidate
+    if best is None:
+        raise ValueError("no feasible CDS partition")
+    return best[1]
 
 
 def plan(request, root):
