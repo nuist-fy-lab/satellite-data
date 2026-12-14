@@ -314,7 +314,8 @@ def write_increment(data, index, values, has_centre):
 
 def merge_day(path, var, day, fields, versions=None, write_chunks=None):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with (path.parent / ".era5-write.lock").open("a") as lock, ExitStack() as resources:
+    # Shared locks on network filesystems can require a readable descriptor.
+    with (path.parent / ".era5-write.lock").open("a+") as lock, ExitStack() as resources:
         # Older writers take the whole directory exclusively. New writers
         # share that gate and serialize updates to the same UTC day only.
         fcntl.flock(lock, fcntl.LOCK_SH)

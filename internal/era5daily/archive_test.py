@@ -2,6 +2,7 @@
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import fcntl
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +34,18 @@ class DailyERA5Test(unittest.TestCase):
     def plan(self, var, hours, levels, end="2024-03-01"):
         return archive.plan({"provider": "gee", "selection": {"variables": [var], "hours": hours, "levels": levels},
                              "start": DAY.isoformat(), "end": end}, self.root)
+
+    def test_shared_archive_lock_uses_readable_descriptor(self):
+        flock = fcntl.flock
+
+        def require_readable(file, operation):
+            self.assertEqual(operation, fcntl.LOCK_SH)
+            self.assertTrue(file.readable())
+            return flock(file, operation)
+
+        with patch.object(fcntl, "flock", side_effect=require_readable) as locked:
+            self.assertEqual(self.put(BLH, 0, 0, self.field, archive.CDS), 1)
+            locked.assert_called_once()
 
     def test_add_hour_and_preserve_earlier_values_on_duplicate(self):
         self.assertEqual(self.put(BLH, 12, 0, self.field, archive.GEE), 1)
