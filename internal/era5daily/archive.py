@@ -10,7 +10,7 @@ import stat
 import sys
 import tempfile
 
-from netCDF4 import Dataset, num2date
+from netCDF4 import Dataset, default_fillvals, num2date
 import numpy as np
 
 LAT = np.linspace(90, -90, 721)
@@ -159,7 +159,9 @@ class DataFile:
         values = self.data[tuple(index[d] for d in self.data.dimensions)]
         if self.data.dimensions.index("latitude") > self.data.dimensions.index("longitude"):
             values = values.T
-        values = values[np.ix_(self.latitude, self.longitude)].astype(np.float32)
+        if self.latitude != list(range(len(self.latitude))) or self.longitude != list(range(1440)):
+            values = values[np.ix_(self.latitude, self.longitude)]
+        values = values.astype(np.float32, copy=False)
         return values[CENTRE] if not self.regional and frame not in self.polar else values
 
 
@@ -228,10 +230,96 @@ def coverage_masks(frames):
     return masks
 
 
-def merge_day(path, var, day, fields, versions=None):
+def grib_chunk_writer():
+    """Optional fast path for whole global fields during a GRIB merge."""
+    if sys.platform != "linux":
+        return None
+    import ctypes as ct
+    try:
+        import h5py
+        lib = ct.CDLL("libdeflate.so.0")
+        alloc = lib.libdeflate_alloc_compressor
+        free = lib.libdeflate_free_compressor
+        bound = lib.libdeflate_zlib_compress_bound
+        compress = lib.libdeflate_zlib_compress
+    except (ImportError, OSError, AttributeError, ValueError):
+        return None
+    ptr, size = ct.c_void_p, ct.c_size_t
+    alloc.argtypes, alloc.restype = [ct.c_int], ptr
+    free.argtypes, free.restype = [ptr], None
+    bound.argtypes, bound.restype = [ptr, size], size
+    compress.argtypes, compress.restype = [ptr, ptr, size, ptr, size], size
+
+    def write(path, name, slabs):
+        with h5py.File(path, "r+") as ds, ExitStack() as resources:
+            field = ds[name]
+            # Direct writes bypass HDF5 filters. Match daily_file's exact layout.
+            shape = (721, 1440)
+            props = field.id.get_create_plist()
+            filters = [props.get_filter(i)[0] for i in range(props.get_nfilters())]
+            if (field.dtype != np.dtype("f4") or field.chunks != (1,) * (field.ndim - 2) + shape
+                    or filters != [h5py.h5z.FILTER_SHUFFLE, h5py.h5z.FILTER_DEFLATE]
+                    or field.compression_opts != 1):
+                raise ValueError("unexpected daily NetCDF compression layout")
+            encoder = alloc(1)
+            if not encoder:
+                raise MemoryError("cannot allocate GRIB chunk compressor")
+            resources.callback(free, encoder)
+            buf = np.empty(bound(encoder, int(np.prod(shape)) * field.dtype.itemsize), dtype=np.uint8)
+            for index, values in slabs:
+                if values.shape != shape or values.dtype != field.dtype:
+                    raise ValueError("unexpected global ERA5 slab")
+                raw = np.ma.filled(values, default_fillvals["f4"])
+                # Shuffle groups the same byte of each float together before DEFLATE.
+                shuffled = np.ascontiguousarray(raw).view(np.uint8).reshape(-1, 4).T.copy()
+                n = compress(encoder, shuffled.ctypes.data, shuffled.nbytes, buf.ctypes.data, buf.nbytes)
+                if not n:
+                    raise OSError("daily NetCDF compression failed")
+                field.id.write_direct_chunk(index + (0, 0), buf[:n])
+
+    return write
+
+
+def global_slabs(slabs, old, needed):
+    # Read at most one field pair at a time after closing the NetCDF writer.
+    for index, frame in slabs:
+        if frame not in needed:
+            yield index, old.read(frame)
+            continue
+        read, _ = needed[frame]
+        values = read()
+        if values.shape != (721, 1440):
+            raise ValueError("expected a global GRIB field")
+        if old and frame in old.frames:
+            # Keep the archived centre including its mask, even for a masked GRIB.
+            values = np.ma.filled(values, default_fillvals["f4"])
+            values[CENTRE] = np.ma.filled(old.read(frame), default_fillvals["f4"])
+        yield index, values
+
+
+def write_increment(data, index, values, has_centre):
+    """Write via netCDF4 and report whether this increment includes both caps."""
+    if values.shape not in ((721, 1440), (481, 1440), (240, 1440)):
+        raise ValueError("unexpected ERA5 slab dimensions")
+    if not has_centre:
+        if len(values) == 240:
+            raise ValueError("polar supplement requires an existing midlatitude field")
+        target = index if len(values) == 721 else index + (CENTRE,)
+        data[target] = values
+    elif len(values) != 481:
+        data[index + (slice(120),)] = values[:120]
+        data[index + (slice(601, None),)] = values[-120:]
+    return len(values) != 481
+
+
+def merge_day(path, var, day, fields, versions=None, write_chunks=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with (path.parent / ".era5-write.lock").open("a") as lock, ExitStack() as resources:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Older writers take the whole directory exclusively. New writers
+        # share that gate and serialize updates to the same UTC day only.
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        days = resources.enter_context((path.parent / ".era5-days.lock").open("a"))
+        fcntl.lockf(days, fcntl.LOCK_EX, 1, day.toordinal(), os.SEEK_SET)
         old = DataFile(resources.enter_context(Dataset(path)), var) if path.is_file() else None
         existing = old.frames if old else {}
         if old and any(d != day for d, _ in old.times):
@@ -242,6 +330,7 @@ def merge_day(path, var, day, fields, versions=None):
         fd, temporary = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".part", dir=path.parent)
         os.close(fd)
         try:
+            slabs = []
             with Dataset(temporary, "w", format="NETCDF4") as out:
                 data, coverage, polar = daily_file(out, var, day)
                 versions_out = np.full(coverage.shape, "", dtype=object)
@@ -250,36 +339,32 @@ def merge_day(path, var, day, fields, versions=None):
                 for frame in sorted(existing.keys() | needed.keys()):
                     _, hour, level = frame
                     index = (hour, LEVELS.index(level)) if level else (hour,)
+                    direct = write_chunks is not None and (frame in needed or frame in complete)
+                    if direct:
+                        slabs.append((index, frame))
                     if frame in existing:
                         versions_out[index], caps_out[index] = old.versions(frame)
-                        values, code = old.read(frame), existing[frame][2]
-                        data[index + (CENTRE,)] = values if values.shape[0] == 481 else values[CENTRE]
-                        coverage[index] = code
+                        coverage[index] = existing[frame][2]
                         if frame in complete:
-                            data[index + (slice(120),)] = values[:120]
-                            data[index + (slice(601, None),)] = values[601:]
                             polar[index] = old.polar[frame]
+                        if not direct:
+                            target = index if frame in complete else index + (CENTRE,)
+                            data[target] = old.read(frame)
                     if frame not in needed:
                         continue
                     centre, caps = versions[frame] if versions else ("", "")
                     read, code = needed[frame]
-                    values = read()
-                    if values.shape not in ((721, 1440), (481, 1440), (240, 1440)):
-                        raise ValueError("unexpected ERA5 slab dimensions")
                     if frame not in existing:
-                        if len(values) == 240:
-                            raise ValueError("polar supplement requires an existing midlatitude field")
-                        data[index + (CENTRE,)] = values if len(values) == 481 else values[CENTRE]
                         coverage[index] = code
                         versions_out[index] = centre
-                    if len(values) != 481:
-                        data[index + (slice(120),)] = values[:120]
-                        data[index + (slice(601, None),)] = values[-120:]
+                    if direct or write_increment(data, index, read(), frame in existing):
                         polar[index] = code
                         caps_out[index] = caps
                         complete.add(frame)
                 out["expver"][:] = versions_out
                 out["expver_polar"][:] = caps_out
+            if slabs:
+                write_chunks(temporary, var["cf"], global_slabs(slabs, old, needed))
             with Dataset(temporary) as checked:
                 verified = DataFile(checked, var)
                 if set(verified.frames) != existing.keys() | needed.keys() or set(verified.polar) != complete:
@@ -522,6 +607,57 @@ def missing_hours(request, root):
         return {"hours": hours, "caps": caps}
 
 
+def _init_grib_worker(convert, parent):
+    # The Go controller cancels the Python parent on shutdown. Do not leave
+    # orphan writers or open staging descriptors behind on Linux.
+    import ctypes
+    import signal
+    if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+        raise RuntimeError("cannot bind GRIB worker to its parent")
+    global _convert_day
+    _convert_day = convert
+
+
+def _run_grib_day(job):
+    return _convert_day(job)
+
+
+def convert_days(convert, jobs):
+    # The CLI is single-threaded and no NetCDF handles are open at fork.
+    # Share the validated offset index, then use pread and independent NC files.
+    workers = min(4, len(jobs), len(os.sched_getaffinity(0))) if sys.platform == "linux" else 1
+    if workers < 2:
+        return sum(map(convert, jobs))
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork"),
+                             initializer=_init_grib_worker, initargs=(convert, os.getpid())) as pool:
+        futures = [pool.submit(_run_grib_day, job) for job in jobs]
+        try:
+            return sum(f.result() for f in futures)
+        finally:
+            for future in futures:
+                future.cancel()
+
+
+def orient_grib(values, flip_rows, flip_cols, start):
+    """Combine the longitude rotation and float32 conversion on regular grids."""
+    values = values.reshape(721, 1440)
+    if flip_rows:
+        values = values[::-1]
+    if flip_cols:
+        values = values[:, ::-1]
+        start = 1439 - start
+    if not start:
+        return values.astype(np.float32)
+    if np.ma.isMaskedArray(values):
+        return np.roll(values, -start, axis=1).astype(np.float32)
+    result = np.empty((721, 1440), dtype=np.float32)
+    result[:, :-start] = values[:, start:]
+    result[:, -start:] = values[:, :start]
+    return result
+
+
 def merge_grib(filename, root, variables, wanted):
     import eccodes as ec
 
@@ -560,8 +696,9 @@ def merge_grib(filename, root, variables, wanted):
                     lat, lon, west, north = grid
                     rows = lat + np.arange(721) * (.25 if north else -.25)
                     cols = lon + np.arange(1440) * (-.25 if west else .25)
-                    grids[grid] = np.ix_(axis_indices(rows, LAT), axis_indices(
-                        cols % 360, np.arange(1440) * .25 if var["pressure"] else LON % 360))
+                    lat_idx = axis_indices(rows, LAT)
+                    lon_idx = axis_indices(cols % 360, np.arange(1440) * .25 if var["pressure"] else LON % 360)
+                    grids[grid] = (lat_idx[0] != 0, west, lon_idx[0])
                 version = ""
                 if ec.codes_is_defined(msg, "expver") and not ec.codes_is_missing(msg, "expver"):
                     version = experiment_version(ec.codes_get_string(msg, "expver"))
@@ -573,25 +710,32 @@ def merge_grib(filename, root, variables, wanted):
             raise ValueError("CDS GRIB omitted requested ERA5 fields")
 
         def read(frame):
-            offset, size, indices = offsets[frame]
+            offset, size, (flip_rows, flip_cols, start) = offsets[frame]
             msg = ec.codes_new_from_message(os.pread(stream.fileno(), size, offset))
             try:
                 values = ec.codes_get_values(msg)
                 if ec.codes_get(msg, "bitmapPresent"):
                     values = np.ma.masked_equal(values, ec.codes_get(msg, "missingValue"))
-                return values.reshape(721, 1440)[indices].astype(np.float32)
+                return orient_grib(values, flip_rows, flip_cols, start)
             finally:
                 ec.codes_release(msg)
 
-        written = 0
-        for var in variables:
-            for day in sorted({frame[0] for frame in wanted}):
-                fields = {f: (lambda key=(var["id"], f): read(key), CDS) for f in wanted if f[0] == day}
-                path = daily_path(root, var, day)
-                written += merge_day(path, var, day, fields, {f: versions[var["id"], f] for f in fields})
-                if not {(h, l) for _, h, l in fields} <= read_coverage(path, var, day):
-                    raise ValueError("incomplete global archive after GRIB merge")
-    return {"written": written}
+        write_chunks = grib_chunk_writer()
+        by_day = {}
+        for frame in wanted:
+            by_day.setdefault(frame[0], []).append(frame)
+
+        def convert(job):
+            var, day = job
+            fields = {f: (lambda key=(var["id"], f): read(key), CDS) for f in by_day[day]}
+            path = daily_path(root, var, day)
+            written = merge_day(path, var, day, fields, {f: versions[var["id"], f] for f in fields}, write_chunks)
+            if not {(h, l) for _, h, l in fields} <= read_coverage(path, var, day):
+                raise ValueError("incomplete global archive after GRIB merge")
+            return written
+
+        jobs = [(var, day) for day in sorted(by_day) for var in variables]
+        return {"written": convert_days(convert, jobs)}
 
 
 def merge_cds(request, root):
@@ -700,7 +844,10 @@ def main():
         def publish_day(path, var, day, complete):
             entry = {"file": str(path.relative_to(root)), "stamp": calendar_stamp(path),
                      "masks": coverage_masks(complete)}
-            print(json.dumps({"update": {var["id"]: {day.isoformat(): entry}}}), flush=True)
+            # One bounded write keeps concurrent calendar events atomic on the Go pipe.
+            event = (json.dumps({"update": {var["id"]: {day.isoformat(): entry}}}) + "\n").encode()
+            if len(event) > os.fpathconf(1, "PC_PIPE_BUF") or os.write(1, event) != len(event):
+                raise OSError("cannot emit daily calendar update")
 
     handlers = {"plan": plan, "missing_hours": missing_hours, "cds": merge_cds, "gee": merge_gee, "calendar": calendar_index}
     print(json.dumps(handlers[request["action"]](request, root)))

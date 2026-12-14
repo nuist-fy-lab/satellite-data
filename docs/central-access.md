@@ -217,7 +217,18 @@ An accepted or queued job blocks further submissions. Queued and running jobs
 both count toward the limit. A successful result releases its slot when
 persisted. Up to two result transfers (including verification) and one daily
 archive merge can run alongside the next upstream request. Only a successful
-merge completes the batch.
+merge completes the batch. On Linux a GRIB merge shares one validated message
+index across up to four processes, bounded by CPU affinity and the number of
+variable/day pairs. Each process reads by offset and publishes one daily file
+at a time. Concurrent updates to the same file serialize under a day lock.
+Other platforms use the serial conversion path.
+
+With `h5py` and `libdeflate.so.0` available on Linux, the GRIB merger writes
+whole fields as shuffled, zlib-compressed chunks. It keeps existing midlatitude
+values and masks when adding polar data. The output uses the same NetCDF4
+layout and needs no extra reader plugins. Without these libraries the merger
+uses the standard netCDF4 writer. Compression failures abort the temporary
+file before publication.
 
 `GET /api/v1/downloads/{id}?details=1` returns `cds_timings` for active and
 finished daily CDS jobs. Times are UTC. `submitted_at`, `running_at` and

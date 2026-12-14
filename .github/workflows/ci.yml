@@ -107,7 +107,11 @@ jobs:
       - name: Check ERA5 daily NetCDF merges
         if: matrix.module == 'control'
         run: |
-          python3 -m pip install numpy==2.3.5 netCDF4==1.7.2 eccodes==2.50.1
+          if ! dpkg -s libdeflate0 >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y libdeflate0
+          fi
+          python3 -m pip install numpy==2.3.5 netCDF4==1.7.2 eccodes==2.50.1 h5py==3.15.1
+          PYTHONPATH=internal/era5daily python3 -c 'import archive; assert archive.grib_chunk_writer() is not None'
           python3 -m unittest discover -s internal/era5daily -p '*_test.py' -v
       - name: Run complete race suites on Linux
         if: toJSON(matrix.race_packages) != '[]'

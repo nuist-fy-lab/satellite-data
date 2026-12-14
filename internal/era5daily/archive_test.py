@@ -247,6 +247,90 @@ class DailyERA5Test(unittest.TestCase):
         self.assertEqual(len(cells), 124992)
         self.assertEqual(batch["start"], req["end"])
 
+    def test_grib_orientation_preserves_masks_and_column_order(self):
+        source = self.field.astype(np.float64) / 7
+        for rows, cols, start in [(False, False, 720), (True, True, 105), (False, True, 1439)]:
+            expected = source[::-1] if rows else source
+            order = (start + np.arange(1440) * (-1 if cols else 1)) % 1440
+            actual = archive.orient_grib(source, rows, cols, start)
+            np.testing.assert_array_equal(actual, expected[:, order].astype(np.float32))
+            masked = np.ma.masked_equal(source, source[0, 100])
+            actual = archive.orient_grib(masked, rows, cols, start)
+            np.testing.assert_array_equal(actual.mask, (expected[:, order] == source[0, 100]))
+
+    def test_grib_writer_optional_libraries(self):
+        with patch("sys.platform", "linux"), patch.dict("sys.modules", {"h5py": None}):
+            self.assertIsNone(archive.grib_chunk_writer())
+        with patch("sys.platform", "linux"), patch.dict("sys.modules", {"h5py": object()}), \
+                patch("ctypes.CDLL", side_effect=OSError("no libdeflate")):
+            self.assertIsNone(archive.grib_chunk_writer())
+
+    def test_grib_chunk_writer_matches_netcdf_increment(self):
+        writer = archive.grib_chunk_writer()
+        if writer is None:
+            self.skipTest("optional GRIB compression libraries unavailable")
+        previous = np.ma.masked_equal(self.field.copy(), self.field[200, 11])
+        incoming = np.ma.array(-self.field, mask=False)
+        incoming.mask[[1, 300, 720], 12] = True
+        paths = []
+        for name, backend in (("normal", None), ("direct", writer)):
+            path = archive.daily_path(self.root / name, Q, DAY)
+            paths.append(path)
+            archive.merge_day(path, Q, DAY, {
+                (DAY, 0, 500): (lambda: previous[archive.CENTRE], archive.GEE),
+                (DAY, 1, 500): (lambda: previous, archive.GEE),
+                (DAY, 2, 500): (lambda: previous[archive.CENTRE], archive.GEE),
+            })
+            fields = {(DAY, i, 500): (lambda: incoming.copy(), archive.CDS) for i in (0, 1, 3)}
+            versions = {key: ("0005", "0005") for key in fields}
+            self.assertEqual(archive.merge_day(path, Q, DAY, fields, versions, backend), 2)
+        with Dataset(paths[0]) as normal, Dataset(paths[1]) as direct:
+            for name in normal.variables:
+                a, b = normal[name], direct[name]
+                self.assertEqual(a.filters(), b.filters())
+                self.assertEqual(a.chunking(), b.chunking())
+                a.set_auto_mask(False)
+                b.set_auto_mask(False)
+                if name == "Q":
+                    for hour in range(4):
+                        self.assertTrue(a[hour, 1].tobytes() == b[hour, 1].tobytes())
+                else:
+                    np.testing.assert_array_equal(a[:], b[:])
+
+    def test_compression_error_does_not_publish_partial_day(self):
+        path = archive.daily_path(self.root, Q, DAY)
+        self.put(Q, 2, 500, self.field, archive.GEE)
+        before = path.stat()
+
+        def fail(path, name, slabs):
+            next(slabs)
+            raise OSError("compression failed")
+
+        with patch.object(archive, "publish_day") as publish, self.assertRaises(OSError):
+            archive.merge_day(path, Q, DAY, {(DAY, 0, 500): (lambda: self.field, archive.CDS)}, write_chunks=fail)
+        publish.assert_not_called()
+        self.assertEqual(path.stat().st_ino, before.st_ino)
+        self.assertEqual(archive.read_coverage(path, Q, DAY), {(2, 500)})
+        self.assertFalse(list(path.parent.glob("*.part")))
+
+    def test_parallel_days_preserve_concurrent_increments(self):
+        from datetime import timedelta
+
+        def write(job):
+            day, hour = job
+            path = archive.daily_path(self.root, Q, day)
+            return archive.merge_day(path, Q, day, {(day, hour, 500): (lambda: self.field + hour, archive.CDS)})
+
+        days = [DAY, DAY + timedelta(days=1)]
+        jobs = [(day, hour) for day in days for hour in (0, 1)]
+        self.assertEqual(archive.convert_days(write, jobs), 4)
+        self.assertEqual(archive.convert_days(write, jobs), 0)
+        for day in days:
+            with Dataset(archive.daily_path(self.root, Q, day)) as ds:
+                for h in range(2):
+                    np.testing.assert_array_equal(ds["Q"][h, 1], self.field + h)
+                    self.assertEqual(ds[archive.POLAR][h, 1], archive.CDS)
+
     def test_global_grib_increment(self):
         try:
             import eccodes as ec
