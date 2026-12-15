@@ -207,14 +207,20 @@ only that job's staged file. Ordinary non-daily orders keep their format. Orders
 ERA5 form extend these files and skip existing combinations of hour and level.
 Eligible fields use Earth Engine first. The CDS receives only outstanding
 selections. A coverage variable in each NetCDF records which slots have data.
-The daily ERA5 pipelines admit up to 64 GEE batches and three upstream CDS requests across
+The daily ERA5 pipelines admit up to 64 GEE batches and, by default, three upstream CDS requests across
 hourly single-level and pressure-level orders. GEE uses the supported cells
 of a pressure-level request and CDS plans the remaining pressure levels on a
 separate cursor. A GEE batch that needs CDS fallback releases its GEE slot
 and waits for a CDS slot. Existing upstream jobs keep their original selections.
-Up to two requests may wait for CDS to start. CDS releases a queue slot when
-processing begins. Queued and running jobs both count toward the upstream
-limit. A successful result releases its upstream slot when
+By default, up to two requests may wait for CDS to start. Administrators can
+change the queue limit in the reanalysis monitor or through
+`PUT /api/v1/era5/cds-limits` with a JSON integer field `queue_limit` (1–8). The
+setting is saved in the control-plane database and takes effect without a
+restart. The upstream limit is the queue limit plus one. Lowering the limit
+leaves submitted requests in place and holds new submissions until capacity
+is available. The change also applies to the batch-size simulation.
+CDS releases a queue slot when processing begins. Queued and running jobs
+both count toward the upstream limit. A successful result releases its upstream slot when
 persisted. Up to two result transfers (including verification) and one daily
 archive merge can run alongside the next upstream request. Only a successful
 merge completes the batch. On Linux a GRIB merge shares one validated message

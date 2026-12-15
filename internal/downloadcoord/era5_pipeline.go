@@ -158,6 +158,7 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		return 0, errors.New("ERA5 CDS transfer worker is disabled")
 	}
 	// Upgrade unsubmitted legacy daily slices. Bound jobs keep their original format.
+	original := part.Submission
 	if string(part.Submission.Inputs["data_format"]) != `"grib"` {
 		batch, err := era5BatchSelection(part.Order.CollectionID, part.OnDemandPart)
 		if err != nil {
@@ -179,6 +180,10 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		part.Submission = submission
 	}
 	if err := c.store.CheckpointERA5Submission(ctx, part, end); err != nil {
+		part.Submission = original
+		if errors.Is(err, state.ErrERA5AdmissionFull) {
+			return 2 * time.Second, nil
+		}
 		return 0, err
 	}
 	job, err := c.onDemand.Submit(ctx, part.Submission)

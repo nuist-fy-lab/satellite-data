@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -155,6 +156,34 @@ func TestERA5DailyOrdersScheduleAlongsideOverlappingOrders(t *testing.T) {
 
 }
 
+func TestERA5CDSQueueLimitPersistsAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetERA5CDSQueueLimit(t.Context(), 3); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	status, err := s.ERA5PipelineStatus(t.Context(), "")
+	if err != nil || status.CDSQueueLimit != 3 || status.CDSLimit != 4 {
+		t.Fatal(status, err)
+	}
+	capacity, err := s.ERA5Capacity(t.Context(), era5daily.PressureCollection)
+	if err != nil || capacity.QueueLimit != 3 || capacity.UpstreamLimit != 4 {
+		t.Fatal(capacity, err)
+	}
+}
+
 func TestERA5OrderPersistsInputsAndPreSubmissionCheckpoint(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	s, err := Open(path)
@@ -273,6 +302,9 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			ctx := t.Context()
 			var orders []DownloadRequest
 			t.Cleanup(func() {
+				if _, err := s.writer.Exec(`DELETE FROM era5_cds_settings WHERE id=1`); err != nil {
+					t.Error(err)
+				}
 				for _, order := range orders {
 					if _, err := s.writer.Exec(`DELETE FROM download_requests WHERE id=?`, order.ID); err != nil {
 						t.Error(err)
@@ -373,6 +405,26 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			other := claim("submit")
 			if other.Stage != "pending" || other.ID == queued.ID {
 				t.Fatalf("second pending reservation did not submit: %+v", other)
+			}
+			if limits, err := s.SetERA5CDSQueueLimit(ctx, 1); err != nil || limits.Queue != 1 || limits.Upstream != 2 {
+				t.Fatal(limits, err)
+			}
+			if err := s.CheckpointERA5Submission(ctx, &other, other.End); !errors.Is(err, ErrERA5AdmissionFull) {
+				t.Fatalf("submission ignored lowered limit after claim: %v", err)
+			}
+			if err := s.UpdateERA5Batch(ctx, other, 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := s.ClaimERA5Batch(ctx, "submit"); err != nil || ok {
+				t.Fatal("reduced queue admitted another submission", ok, err)
+			}
+			if _, err := s.SetERA5CDSQueueLimit(ctx, ERA5QueueLimit); err != nil {
+				t.Fatal(err)
+			}
+			if resumed := claim("submit"); resumed.ID != other.ID {
+				t.Fatalf("increasing the limit did not resume the waiting reservation: %+v", resumed)
+			} else {
+				other = resumed
 			}
 			other.Stage = "failed"
 			if err := s.UpdateERA5Batch(ctx, other, 0); err != nil {

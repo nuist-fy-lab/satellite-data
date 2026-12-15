@@ -21,6 +21,45 @@ func (s *Server) era5Activity(w http.ResponseWriter, r *http.Request) {
 	s.serveReanalysisActivity(w, r, false)
 }
 
+func (s *Server) era5CDSLimits(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodPut {
+		if !s.authorizeAdminMutation(w, r) {
+			return
+		}
+	} else if _, err := s.adminUser(r); err != nil {
+		s.writeAdminError(w, r)
+		return
+	}
+	if s.store == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("ERA5 调度设置暂不可用"))
+		return
+	}
+	var limits state.ERA5CDSLimits
+	var err error
+	if r.Method == http.MethodPut {
+		var input struct {
+			Queue int `json:"queue_limit"`
+		}
+		if err := decodeRequestJSON(w, r, &input); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		limits, err = s.store.SetERA5CDSQueueLimit(r.Context(), input.Queue)
+	} else {
+		limits, err = s.store.ERA5CDSLimits(r.Context())
+	}
+	if errors.Is(err, state.ErrERA5QueueLimit) {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("ERA5 调度设置暂不可用"))
+		return
+	}
+	writeJSON(w, http.StatusOK, limits)
+}
+
 func (s *Server) reanalysisActivity(w http.ResponseWriter, r *http.Request) {
 	s.serveReanalysisActivity(w, r, true)
 }

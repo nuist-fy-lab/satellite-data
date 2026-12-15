@@ -32,7 +32,7 @@ ORDER = [
     'download_monitor_samples', 'download_requests', 'download_groups',
     'download_group_members', 'download_request_tasks', 'era5_order_inputs',
     'era5_order_parts', 'era5_daily_requests', 'era5_daily_plans', 'era5_daily_gee_plans', 'era5_daily_batches',
-    'era5_result_manifest', 'era5_result_slices',
+    'era5_result_manifest', 'era5_result_slices', 'era5_cds_settings',
 ]
 
 

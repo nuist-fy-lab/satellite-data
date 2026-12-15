@@ -324,6 +324,11 @@
         <section class="download-section calendar-card" aria-labelledby="era5-transfer-title">
           <h2 id="era5-transfer-title">下载</h2>
           <div class="era5-provider-detail" id="era5-pipeline"></div>
+          <form id="era5-cds-limits" class="inventory-controls hidden" data-admin-only>
+            <label>CDS 排队上限<input id="era5-cds-queue-limit" type="number" min="1" max="8" step="1" required></label>
+            <button type="submit" disabled>保存</button>
+            <span id="era5-cds-limit-status" role="status"></span>
+          </form>
           <section class="download-provider" aria-labelledby="era5-gee-title"><h3 class="download-provider-name" id="era5-gee-title">Google Earth Engine</h3><div class="era5-provider-detail" id="era5-gee-transfer">读取中…</div></section>
           <section class="download-provider" aria-labelledby="era5-cds-title"><h3 class="download-provider-name" id="era5-cds-title">Copernicus CDS</h3><div class="era5-provider-detail" id="era5-cds-transfer">读取中…</div></section>
           <section class="download-provider" aria-labelledby="reanalysis-ads-title" id="reanalysis-ads-provider" hidden><h3 class="download-provider-name" id="reanalysis-ads-title">Copernicus ADS</h3><div class="era5-provider-detail" id="reanalysis-ads-transfer"></div></section>
@@ -643,6 +648,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=80"></script>
+  <script type="module" src="/app.js?v=81"></script>
 </body>
 </html>

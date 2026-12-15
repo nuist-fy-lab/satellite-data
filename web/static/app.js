@@ -1542,6 +1542,34 @@ function reanalysisTransferStatus(provider) {
     <p>${queued} 个传输排队 · ${verifying} 个待校验或校验中</p>`;
 }
 
+async function saveERA5CDSQueueLimit(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const input = $('#era5-cds-queue-limit');
+  const status = $('#era5-cds-limit-status');
+  const submit = form.querySelector('button');
+  if (submit.disabled) return;
+  submit.disabled = input.disabled = true;
+  status.textContent = '保存中…';
+  try {
+    const limits = await json('/api/v1/era5/cds-limits', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({queue_limit: input.valueAsNumber}),
+    });
+    input.value = input.defaultValue = limits.queue_limit;
+    status.textContent = `已生效 · 官方在途上限 ${limits.upstream_limit} 批`;
+    if (state.era5.monitorRequest) {
+      stopERA5Monitor();
+      loadERA5Activity();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    submit.disabled = input.disabled = false;
+  }
+}
+
 function renderERA5Activity({orders = [], gee = [], cds, ads, pipeline, page = 1, pages = 1}) {
   const now = Date.now();
   const earthEngine = gee.map(batch => {
@@ -1555,8 +1583,16 @@ function renderERA5Activity({orders = [], gee = [], cds, ads, pipeline, page = 1
     ['已就绪', pipeline.ready, '批'], ['待下载', pipeline.transfer + pipeline.gee, '批'],
     ['下载与归档', pipeline.downloading + pipeline.archiving, '批'],
   ] : [];
-  const pipelineSummary = pipeline ? `<p>GEE <strong>${pipeline.gee_in_flight} / ${pipeline.gee_limit}</strong> 批在途 · CDS <strong>${pipeline.cds_in_flight} / ${pipeline.cds_limit}</strong> 批在途</p>
+  const queueLimit = pipeline?.cds_queue_limit;
+  const pipelineSummary = pipeline ? `<p>GEE <strong>${pipeline.gee_in_flight} / ${pipeline.gee_limit}</strong> 批在途 · CDS <strong>${pipeline.cds_in_flight} / ${pipeline.cds_limit}</strong> 批在途${queueLimit ? ` · 官方排队 <strong>${pipeline.cds_queued} / ${queueLimit}</strong> 批` : ''}</p>
     <p>${stages.map(([label, count, unit]) => `${label} ${count} ${unit}`).join(' · ')}${pipeline.cds_waiting ? ` · 等待 CDS 名额 ${pipeline.cds_waiting} 批` : ''}</p>` : '';
+  if (queueLimit && state.access.user?.role === 'admin') {
+    const input = $('#era5-cds-queue-limit');
+    if (!input.disabled && document.activeElement !== input && input.value === input.defaultValue) {
+      input.value = input.defaultValue = queueLimit;
+    }
+    if (!input.disabled) $('#era5-cds-limits button').disabled = false;
+  }
   $('#reanalysis-ads-provider').hidden = !ads;
   const queue = orders.map(order => {
     const batch = gee.find(item => item.order_id === order.id);
@@ -6394,6 +6430,7 @@ async function health() {
 }
 
 function bind() {
+  $('#era5-cds-limits').addEventListener('submit', saveERA5CDSQueueLimit);
   if (!globalThis.CSS?.supports('width', '1cqi')) {
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fitYearCalendar).observe($('.calendar-wrap'));
     else window.addEventListener('resize', fitYearCalendar);

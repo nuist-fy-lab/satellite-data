@@ -22,6 +22,65 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
+func TestERA5CDSLimitsAdminUpdate(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	store, err := state.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	auth, err := authstore.Open(filepath.Join(dir, "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auth.Close()
+	session := func(role string) string {
+		t.Helper()
+		user, err := auth.CreateUser(ctx, role, "fixture-test-password", role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := auth.CreateSession(ctx, user.ID, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	admin, reader := session("admin"), session("user")
+	handler := NewWithAuth(provider.NewRegistry(), store, nil, auth, time.Hour)
+	for _, tc := range []struct {
+		method, token, origin, body string
+		status                      int
+		limits                      state.ERA5CDSLimits
+	}{
+		{"GET", "", "", "", 401, state.ERA5CDSLimits{}},
+		{"GET", admin, "", "", 200, state.ERA5CDSLimits{Queue: 2, Upstream: 3}},
+		{"PUT", reader, "", `{"queue_limit":3}`, 403, state.ERA5CDSLimits{}},
+		{"PUT", admin, "https://other.example", `{"queue_limit":3}`, 403, state.ERA5CDSLimits{}},
+		{"PUT", admin, "", `{"queue_limit":9}`, 400, state.ERA5CDSLimits{}},
+		{"PUT", admin, "http://example.com", `{"queue_limit":3}`, 200, state.ERA5CDSLimits{Queue: 3, Upstream: 4}},
+		{"GET", admin, "", "", 200, state.ERA5CDSLimits{Queue: 3, Upstream: 4}},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/v1/era5/cds-limits", strings.NewReader(tc.body))
+		req.Header.Set("Origin", tc.origin)
+		if tc.token != "" {
+			req.AddCookie(&http.Cookie{Name: accessSessionCookie, Value: tc.token})
+		}
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != tc.status {
+			t.Fatalf("%s %s returned %d, want %d: %s", tc.method, tc.body, res.Code, tc.status, res.Body)
+		}
+		if tc.status == 200 {
+			var limits state.ERA5CDSLimits
+			if err := json.Unmarshal(res.Body.Bytes(), &limits); err != nil || limits != tc.limits {
+				t.Fatalf("limits = %+v, want %+v: %v", limits, tc.limits, err)
+			}
+		}
+	}
+}
+
 func TestERA5CalendarServesPersistedCoverageWithoutOpeningArchive(t *testing.T) {
 	dir := t.TempDir()
 	runtime := &era5daily.Runtime{Root: filepath.Join(dir, "missing-archive"), Python: filepath.Join(dir, "missing-python")}

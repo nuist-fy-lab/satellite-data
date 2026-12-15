@@ -459,6 +459,9 @@ def cds_finish(sizes, rates, capacity):
     queue_limit = capacity.get("QueueLimit") or 2
     running = capacity.get("Running") or []
     queued = capacity.get("Queued") or []
+    jobs = max(1, len(sizes) + len(running) + len(queued))
+    upstream_limit = min(upstream_limit, jobs)
+    queue_limit = min(queue_limit, jobs)
     results = [(max(0, job["Fields"] * process - job["Elapsed"]), job["Fields"])
                for job in running]
     upstream = [ready for ready, _ in results] + [0] * max(0, upstream_limit - len(running))

@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS era5_daily_batches(
 );
 CREATE INDEX IF NOT EXISTS era5_daily_batch_order_idx ON era5_daily_batches(request_id,start_ts);
 CREATE INDEX IF NOT EXISTS era5_daily_batch_ready_idx ON era5_daily_batches(stage,next_attempt_ns,id);
+CREATE TABLE IF NOT EXISTS era5_cds_settings(
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ queue_limit INTEGER NOT NULL CHECK (queue_limit BETWEEN 1 AND 8)
+);
 CREATE TABLE IF NOT EXISTS era5_result_manifest(
  downloader_task_id INTEGER PRIMARY KEY,
  request_id INTEGER NOT NULL REFERENCES download_requests(id) ON DELETE CASCADE,

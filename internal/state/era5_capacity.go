@@ -11,7 +11,11 @@ import (
 // ERA5Capacity shares observations across annual orders for the same product.
 // A stage contributes as soon as both of its timestamps are available.
 func (s *Store) ERA5Capacity(ctx context.Context, collection string) (era5daily.Capacity, error) {
-	capacity := era5daily.Capacity{UpstreamLimit: ERA5BatchLimit, QueueLimit: ERA5QueueLimit}
+	limits, err := s.ERA5CDSLimits(ctx)
+	if err != nil {
+		return era5daily.Capacity{}, err
+	}
+	capacity := era5daily.Capacity{UpstreamLimit: limits.Upstream, QueueLimit: limits.Queue}
 	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(p.through_ts,r.cursor_ts),r.end_ts
  FROM download_requests r JOIN era5_daily_requests d ON d.request_id=r.id
  LEFT JOIN era5_daily_plans p ON p.request_id=r.id
@@ -36,7 +40,7 @@ func (s *Store) ERA5Capacity(ctx context.Context, collection string) (era5daily.
 	recent, err := s.db.QueryContext(ctx, `SELECT `+era5BatchColumns+` FROM era5_daily_batches
 	WHERE (`+activeUpstreamCDS+` OR (ready_at<>'' AND stage<>'failed')) AND request_id IN
 	 (SELECT id FROM download_requests WHERE collection_id=?)
-	 ORDER BY `+activeUpstreamCDS+` DESC,CASE WHEN `+activeUpstreamCDS+` THEN id ELSE -id END LIMIT ?`, collection, 16+ERA5BatchLimit)
+	 ORDER BY `+activeUpstreamCDS+` DESC,CASE WHEN `+activeUpstreamCDS+` THEN id ELSE -id END LIMIT ?`, collection, 16+limits.Upstream)
 	if err != nil {
 		return capacity, err
 	}
