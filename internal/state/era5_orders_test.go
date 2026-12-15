@@ -74,8 +74,20 @@ func TestERA5DailyOrdersScheduleAlongsideOverlappingOrders(t *testing.T) {
 			t.Fatalf("could not reserve a CDS batch: %t %v", ok, err)
 		}
 	}
-	if ok, err := s.ReserveERA5Batch(ctx, disjoint, OnDemandPart{Stage: "pending", Start: disjoint.Start, End: disjoint.End}); err != nil || ok {
-		t.Fatalf("accepted CDS job must block another submission: %t %v", ok, err)
+	reserve(disjoint)
+	if ok, err := s.ReserveERA5Batch(ctx, pressure, OnDemandPart{Stage: "pending", Start: pressure.Start, End: pressure.End}); err != nil || ok {
+		t.Fatalf("third waiting reservation admitted: %t %v", ok, err)
+	}
+	next, ok, err := s.ClaimERA5Batch(ctx, "submit")
+	if err != nil || !ok || next.Order.ID != disjoint.ID {
+		t.Fatalf("next CDS job not admitted: %+v %v", next, err)
+	}
+	if err := s.CheckpointERA5Submission(ctx, &next, next.End); err != nil {
+		t.Fatal(err)
+	}
+	next.Stage, next.JobID = "upstream_queued", "second-queued"
+	if err := s.UpdateERA5Batch(ctx, next, 0); err != nil {
+		t.Fatal(err)
 	}
 	job, ok, err := s.ClaimERA5Batch(ctx, "poll")
 	if err != nil || !ok || job.JobID != "blh-job" {
@@ -85,20 +97,26 @@ func TestERA5DailyOrdersScheduleAlongsideOverlappingOrders(t *testing.T) {
 	if err := s.UpdateERA5Batch(ctx, job, 0); err != nil {
 		t.Fatal(err)
 	}
-	reserve(disjoint)
-	next, ok, err := s.ClaimERA5Batch(ctx, "submit")
-	if err != nil || !ok || next.Order.ID != disjoint.ID {
-		t.Fatalf("next CDS job not admitted: %+v %v", next, err)
+	reserve(second)
+	if ok, err := s.ReserveERA5Batch(ctx, pressure, OnDemandPart{Stage: "pending", Start: pressure.Start, End: pressure.End}); err != nil || ok {
+		t.Fatalf("fourth upstream reservation admitted: %t %v", ok, err)
 	}
-	if err := s.CheckpointERA5Submission(ctx, &next, next.End); err != nil {
+	third, ok, err := s.ClaimERA5Batch(ctx, "submit")
+	if err != nil || !ok || third.Order.ID != second.ID {
+		t.Fatalf("third upstream slot did not submit: %+v %v", third, err)
+	}
+	if err := s.CheckpointERA5Submission(ctx, &third, third.End); err != nil {
 		t.Fatal(err)
 	}
-	next.Stage, next.JobID = "upstream_running", "second-running"
-	if err := s.UpdateERA5Batch(ctx, next, 0); err != nil {
+	third.Stage, third.JobID = "upstream_queued", "third-queued"
+	if err := s.UpdateERA5Batch(ctx, third, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='upstream_running' WHERE id=?`, next.ID); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := s.ReserveERA5Batch(ctx, pressure, OnDemandPart{Stage: "pending", Start: pressure.Start, End: pressure.End}); err != nil || ok {
-		t.Fatalf("third upstream reservation admitted: %t %v", ok, err)
+		t.Fatalf("total upstream limit ignored with two running and one queued: %t %v", ok, err)
 	}
 	if err := s.AdvanceERA5Plan(ctx, first, first.End, first.End, 1, 0); err != nil {
 		t.Fatal(err)
@@ -306,8 +324,8 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 				})
 			}
 			workers.Wait()
-			if got := admitted.Load(); got != 1 {
-				t.Fatalf("admitted %d batches before the first started, want 1", got)
+			if got := admitted.Load(); got != ERA5QueueLimit {
+				t.Fatalf("admitted %d batches before the first started, want %d", got, ERA5QueueLimit)
 			}
 			pressure := orders[1]
 			inputs, err := s.OnDemandInputs(ctx, pressure.ID)
@@ -323,7 +341,7 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 				}
 			}
 			pipeline, err := s.ERA5PipelineStatus(ctx, "")
-			if err != nil || pipeline.CDSLimit != 2 || pipeline.CDSInFlight != 1 || pipeline.GEEInFlight != ERA5GEEBatchLimit {
+			if err != nil || pipeline.CDSLimit != ERA5BatchLimit || pipeline.CDSInFlight != ERA5QueueLimit || pipeline.GEEInFlight != ERA5GEEBatchLimit {
 				t.Fatalf("pipeline status %+v: %v", pipeline, err)
 			}
 
@@ -340,12 +358,24 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			if err := s.UpdateERA5Batch(ctx, fallback, 0); err != nil {
 				t.Fatal(err)
 			}
+			plan, err := s.ERA5Plan(ctx, pressure)
+			if err != nil || plan.CDSAvailable || !plan.CDSWaiting {
+				t.Fatal("full queue must hold the GEE fallback", plan, err)
+			}
 			queued := claim("submit")
 			if err := s.CheckpointERA5Submission(ctx, &queued, queued.End); err != nil {
 				t.Fatal(err)
 			}
 			queued.Stage, queued.JobID = "upstream_queued", "accepted-job"
 			if err := s.UpdateERA5Batch(ctx, queued, 0); err != nil {
+				t.Fatal(err)
+			}
+			other := claim("submit")
+			if other.Stage != "pending" || other.ID == queued.ID {
+				t.Fatalf("second pending reservation did not submit: %+v", other)
+			}
+			other.Stage = "failed"
+			if err := s.UpdateERA5Batch(ctx, other, 0); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.RecoverDownloadRequests(ctx); err != nil {
@@ -359,14 +389,11 @@ func TestERA5PipelineIndependentCapacityAndRecovery(t *testing.T) {
 			if err != nil || pipeline.CDSInFlight != 1 || pipeline.CDSWaiting != 1 || pipeline.Preparing != 1 {
 				t.Fatalf("pipeline status %+v: %v", pipeline, err)
 			}
-			if _, ok, err := s.ClaimERA5Batch(ctx, "submit"); ok || err != nil {
-				t.Fatalf("GEE fallback entered full CDS capacity: %t %v", ok, err)
-			}
 			restored.Stage = "upstream_running"
 			if err := s.UpdateERA5Batch(ctx, restored, 0); err != nil {
 				t.Fatal(err)
 			}
-			plan, err := s.ERA5Plan(ctx, restored.Order)
+			plan, err = s.ERA5Plan(ctx, restored.Order)
 			if err != nil || !plan.CDSAvailable || !plan.CDSWaiting {
 				t.Fatal("running job must allow a waiting batch", plan, err)
 			}
@@ -615,7 +642,14 @@ func TestERA5CapacityAcrossYears(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err = s.ERA5Capacity(ctx, era5daily.PressureCollection)
-	if err != nil || len(c.Samples) != 0 || c.Running == nil || c.Running.Fields != 16 || c.Running.Elapsed <= 0 || c.Running.Queue != 3600 {
+	if err != nil || len(c.Samples) != 0 || len(c.Running) != 1 || c.Running[0].Fields != 16 || c.Running[0].Elapsed <= 0 || c.Running[0].Queue != 3600 {
+		t.Fatal(c, err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='upstream_queued',running_at='' WHERE request_id=?`, testOrder); err != nil {
+		t.Fatal(err)
+	}
+	c, err = s.ERA5Capacity(ctx, era5daily.PressureCollection)
+	if err != nil || c.QueueLimit != 2 || c.UpstreamLimit != 3 || len(c.Running) != 0 || len(c.Queued) != 1 || c.Queued[0].Fields != 16 || c.Queued[0].Elapsed <= 0 {
 		t.Fatal(c, err)
 	}
 }

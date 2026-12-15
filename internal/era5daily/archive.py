@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
 import fcntl
+from heapq import heapify, heappop, heappush, heapreplace
 import json
 import os
 from pathlib import Path
@@ -451,22 +452,33 @@ def cds_blocks(variables, day, end, missing, first):
             for (days, hours, levels), group in groups.items()]
 
 
-def cds_finish(sizes, rates, running=None):
-    """Solve earliest starts for a fixed batch order and two upstream slots."""
+def cds_finish(sizes, rates, capacity):
+    """Solve earliest starts under the upstream and waiting limits."""
     queue, process, download, archive = rates
-    started = free = last = 0
-    results = []
-    if running:
-        fields, elapsed = running["Fields"], running["Elapsed"]
-        last = max(0, fields * process - elapsed)
-        results.append((last, fields))
-    for n in sizes:
-        # Submission requires the previous start AND a free slot. A short
-        # second job may finish first, so retain the later of the two ends.
-        started = max(started, free) + queue
-        ready = started + process * n
-        free, last = min(last, ready), max(last, ready)
-        results.append((ready, n))
+    upstream_limit = capacity.get("UpstreamLimit") or 3
+    queue_limit = capacity.get("QueueLimit") or 2
+    running = capacity.get("Running") or []
+    queued = capacity.get("Queued") or []
+    results = [(max(0, job["Fields"] * process - job["Elapsed"]), job["Fields"])
+               for job in running]
+    upstream = [ready for ready, _ in results] + [0] * max(0, upstream_limit - len(running))
+    heapify(upstream)
+    waiting = []
+    for job in queued:
+        start = max(heappop(upstream), queue - job["Elapsed"])
+        ready = start + process * job["Fields"]
+        heappush(upstream, ready)
+        heappush(waiting, start)
+        results.append((ready, job["Fields"]))
+    for _ in range(max(0, queue_limit - len(waiting))):
+        heappush(waiting, 0)
+    for fields in sizes:
+        submitted = max(upstream[0], waiting[0])
+        start = submitted + queue
+        ready = start + process * fields
+        heapreplace(upstream, ready)
+        heapreplace(waiting, start)
+        results.append((ready, fields))
 
     # Shared download bandwidth and a single writer. Each finish time is
     # the minimum satisfying both arrival and resource precedence bounds.
@@ -481,10 +493,8 @@ def cds_partition(blocks, capacity):
     """Compare balanced partitions over the remaining monthly planning windows."""
     rates = cds_rates(capacity)
     # Include the current job's observed wait as soon as processing starts.
-    running = capacity.get("Running")
     waits = [s["Queue"] for s in capacity.get("Samples") or [] if s.get("Queue", 0) > 0]
-    if running and running.get("Queue", 0) > 0:
-        waits.append(running["Queue"])
+    waits.extend(job["Queue"] for job in capacity.get("Running") or [] if job.get("Queue", 0) > 0)
     scenarios = [rates]
     if len(waits) >= 3:
         upper = quantiles(waits, n=4, method="inclusive")[2]
@@ -506,19 +516,20 @@ def cds_partition(blocks, capacity):
         rest.extend(split(n, (n + 119999) // 120000))
 
     best = None
+    queue_limit = capacity.get("QueueLimit") or 2
     for groups in range(1, count + 1):
         widths = split(count, groups)
         for periods in range(1, days + 1):
             jobs = groups * periods + len(rest)
-            # Only one request can wait in the official queue at a time.
-            if best and jobs * horizon * rates[0] > best[0][0]:
+            queue_waves = (jobs * horizon + queue_limit - 1) // queue_limit
+            if best and queue_waves * rates[0] > best[0][0]:
                 break
             spans = split(days, periods)
             peak = widths[0] * spans[0] * per_day
             if peak > 120000:
                 continue
             sizes = [w * d * per_day for d in spans for w in widths] + rest
-            cost = sum(cds_finish(sizes * horizon, scenario, running)
+            cost = sum(cds_finish(sizes * horizon, scenario, capacity)
                        for scenario in scenarios) / len(scenarios)
             candidate = (cost, jobs, peak, periods), (widths[0], spans[0])
             if best is None or candidate < best:

@@ -129,10 +129,17 @@ type RunningJob struct {
 	Elapsed, Queue float64
 }
 
+type QueuedJob struct {
+	Fields  int
+	Elapsed float64
+}
+
 type Capacity struct {
-	Running *RunningJob
-	Months  int
-	Samples []Sample
+	UpstreamLimit, QueueLimit int
+	Running                   []RunningJob
+	Queued                    []QueuedJob
+	Months                    int
+	Samples                   []Sample
 }
 
 func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection, reserved []ReservedBatch, provider string, capacity *Capacity) (Batch, error) {

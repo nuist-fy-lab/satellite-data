@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
+	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
@@ -317,6 +318,47 @@ func TestUncertainERA5SubmissionIsNeverAutomaticallyRepeated(t *testing.T) {
 	}
 	if len(cds.submissions) != 1 {
 		t.Fatal("uncertain CDS POST was repeated")
+	}
+}
+
+func TestDailyERA5RequeuesRejectedRateLimitedSubmission(t *testing.T) {
+	s, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	const collection = era5daily.SingleCollection
+	inputs := map[string]json.RawMessage{"variable": json.RawMessage(`["2m_temperature"]`), era5daily.Mode: json.RawMessage(`true`)}
+	order, err := s.EnqueueERA5Order(ctx, collection, start, start.AddDate(0, 0, 1), inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ClaimERA5DailyRequest(ctx, collection); err != nil || !ok {
+		t.Fatal("claim order", ok, err)
+	}
+	part := state.OnDemandPart{Start: order.Start, End: order.End, Stage: "pending", Submission: copernicus.Submission{
+		CollectionID: collection, Inputs: map[string]json.RawMessage{"day": json.RawMessage(`["01"]`), "data_format": json.RawMessage(`"grib"`)},
+	}}
+	if ok, err := s.ReserveERA5Batch(ctx, order, part); err != nil || !ok {
+		t.Fatal("reserve batch", ok, err)
+	}
+	batch, ok, err := s.ClaimERA5Batch(ctx, "submit")
+	if err != nil || !ok {
+		t.Fatal("claim batch", ok, err)
+	}
+	transfers, _, _ := fakeTransferClient(t)
+	cds := &fakeCDS{submitError: &copernicus.HTTPError{Status: http.StatusTooManyRequests}}
+	c := Coordinator{store: s, downloader: transfers, onDemand: cds}
+	if _, err := c.submitERA5Batch(ctx, &batch); !errors.Is(err, cds.submitError) || batch.Stage != "pending" {
+		t.Fatalf("rate limited submission ended in %q: %v", batch.Stage, err)
+	}
+	if err := s.UpdateERA5Batch(ctx, batch, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ClaimERA5Batch(ctx, "submit"); err != nil || ok {
+		t.Fatal("rate limited batch became eligible before backoff elapsed", ok, err)
 	}
 }
 

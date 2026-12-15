@@ -196,6 +196,11 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		return era5CDSPollInterval, nil
 	}
 	var rejection *copernicus.HTTPError
+	if errors.As(err, &rejection) && rejection.Status == 429 {
+		// Rate limiting rejects the submission before it creates a job.
+		part.Stage = "pending"
+		return 0, err
+	}
 	if errors.As(err, &rejection) && rejection.RequestTooLarge {
 		batch, parseErr := era5BatchSelection(part.Order.CollectionID, part.OnDemandPart)
 		if parseErr != nil || len(batch.Fields()) == 1 && !part.Start.AddDate(0, 0, 1).Before(part.End) {
