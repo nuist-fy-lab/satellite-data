@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,7 +21,7 @@ import (
 )
 
 func TestCDSSegments(t *testing.T) {
-	for _, mode := range []string{"parallel", "fallback", "ignore-after-probe", "wrong-etag", "retry", "resume", "legacy", "slow", "corrupt", "bad-range", "rate-limit"} {
+	for _, mode := range []string{"suffix", "parallel", "fallback", "ignore-after-probe", "wrong-etag", "retry", "resume", "legacy", "slow", "corrupt", "bad-range", "rate-limit"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("SATDOWN_DATA1_DOWNLOAD_ROOT", "")
 			root := t.TempDir()
@@ -60,6 +61,12 @@ func TestCDSSegments(t *testing.T) {
 					}
 					if start == 0 && hits.Add(1) == 1 {
 						switch mode {
+						case "suffix":
+							w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-3/%d", len(data)))
+							w.Header().Set("Content-Length", "4")
+							w.WriteHeader(206)
+							w.Write(data[:2])
+							return
 						case "wrong-etag":
 							w.Header().Set("ETag", `"changed"`)
 						case "bad-range":
@@ -169,6 +176,9 @@ func TestCDSSegments(t *testing.T) {
 			if calls != want {
 				t.Fatalf("extra full-file verification passes: got %d, want %d", calls, want)
 			}
+			if mode == "suffix" && (hits.Load() != 1 || progress != task.Size) {
+				t.Fatal(hits.Load(), progress)
+			}
 			if mode == "parallel" && (peak.Load() < 4 || peak.Load() > 8 || progress != task.Size) {
 				t.Fatal(peak.Load(), progress)
 			}
@@ -258,5 +268,23 @@ func TestReadbackInvalidation(t *testing.T) {
 				t.Fatal("accepted invalid payload")
 			}
 		})
+	}
+}
+
+func TestCDSKeepHealthyRanges(t *testing.T) {
+	p := segmentPlan{Object: partIdentity{Size: 16}, Chunk: 4, Done: map[int64]string{}}
+	err := p.run(t.Context(), func(ctx context.Context, off, length int64) (string, error) {
+		if off == 0 {
+			return "", io.ErrUnexpectedEOF
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+			return "hash", nil
+		}
+	}, func(off int64, h string) error { p.Done[off] = h; return nil })
+	if !errors.Is(err, io.ErrUnexpectedEOF) || len(p.Done) != 3 {
+		t.Fatal(err, p.Done)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"os"
@@ -190,11 +191,23 @@ func (p segmentPlan) run(ctx context.Context, fetch func(context.Context, int64,
 		r := <-results
 		active--
 		if r.err == nil {
-			r.err = commit(r.off, r.hash)
+			if err := commit(r.off, r.hash); err != nil {
+				failure = err
+				cancel()
+			}
 		}
-		if r.err != nil && failure == nil {
-			failure = r.err
-			cancel()
+		if r.err != nil {
+			// Stop scheduling, but let healthy siblings finish their checkpoints
+			// after a transient network failure. Never mask a later hard error.
+			if failure == nil {
+				failure = r.err
+			}
+			if !retrySegment(r.err) {
+				if ctx.Err() == nil {
+					failure = r.err
+				}
+				cancel()
+			}
 		}
 		if r.err == nil && limit < 8 {
 			limit++
@@ -206,14 +219,39 @@ func (p segmentPlan) run(ctx context.Context, fetch func(context.Context, int64,
 	return ctx.Err()
 }
 
+func retrySegment(err error) bool {
+	var status *HTTPError
+	if errors.As(err, &status) {
+		return status.Status >= 500 && status.RetryAfter == 0
+	}
+	var integrity *IntegrityError
+	var file *os.PathError
+	return !errors.Is(err, errNoRanges) && !errors.Is(err, spoolbudget.ErrFull) && !errors.As(err, &integrity) && !errors.As(err, &file) && !errors.Is(err, context.Canceled) && !errors.Is(err, io.ErrShortWrite)
+}
+
 func (h *HTTP) fetchSegment(ctx context.Context, task model.Task, a auth.Authorizer, dst io.WriterAt, tag string, off, length int64, report func(int64)) (string, error) {
+	// The validator and exact Content-Range bind every suffix to the same object.
+	digest := sha256.New()
+	end := off + length
+	consecutive := 0
 	for attempt := 0; ; attempt++ {
-		hash, err := h.segmentAttempt(ctx, task, a, dst, tag, off, length, report, attempt == 0)
-		var integrity *IntegrityError
-		var status *HTTPError
-		if err == nil || attempt >= 2 || ctx.Err() != nil || errors.Is(err, errNoRanges) || errors.Is(err, spoolbudget.ErrFull) || errors.As(err, &integrity) ||
-			errors.As(err, &status) && (status.RetryAfter > 0 || status.Status < 500) {
-			return hash, err
+		before := off
+		pulse := func(n int64) { off += n; report(n) }
+		sum, err := h.segmentAttempt(ctx, task, a, dst, tag, off, end-off, pulse, attempt == 0, digest)
+		if err == nil || ctx.Err() != nil || !retrySegment(err) || attempt >= 11 {
+			return sum, err
+		}
+		if off == end {
+			// A missing framing check cannot be retried with an empty range.
+			return "", err
+		}
+		if off == before {
+			consecutive++
+		} else {
+			consecutive = 0
+		}
+		if consecutive >= 3 {
+			return "", err
 		}
 		slog.Warn("retry CDS segment", "task", task.ID, "offset", off, "attempt", attempt+2, "cause", fmt.Sprintf("%T", err))
 		select {
@@ -224,7 +262,7 @@ func (h *HTTP) fetchSegment(ctx context.Context, task model.Task, a auth.Authori
 	}
 }
 
-func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Authorizer, dst io.WriterAt, tag string, off, length int64, report func(int64), first bool) (string, error) {
+func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Authorizer, dst io.WriterAt, tag string, off, length int64, report func(int64), first bool, digest hash.Hash) (string, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	timeout := h.idleTimeout
@@ -266,8 +304,7 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 		slow = newThroughputWatchdog(policy, cancel)
 	}
 	defer slow.Stop()
-	hash := sha256.New()
-	target := progressWriter{Writer: io.MultiWriter(io.NewOffsetWriter(dst, off), hash), report: func(n int64) { idle.Pulse(); slow.Add(n); report(n) }}
+	target := progressWriter{Writer: io.MultiWriter(io.NewOffsetWriter(dst, off), digest), report: func(n int64) { idle.Pulse(); slow.Add(n); report(n) }}
 	n, err := io.CopyBuffer(target, io.LimitReader(resp.Body, length), make([]byte, transferBufferSize))
 	if ctx.Err() != nil {
 		return "", context.Cause(ctx)
@@ -281,7 +318,7 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 	if _, err = io.ReadFull(resp.Body, make([]byte, 1)); err != io.EOF {
 		return "", &IntegrityError{Detail: "invalid CDS segment framing"}
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 func (p segmentPlan) verify(ctx context.Context, f *os.File, watch *idleWatchdog) (string, error) {
