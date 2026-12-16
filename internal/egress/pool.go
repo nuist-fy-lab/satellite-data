@@ -411,7 +411,48 @@ func (p *Pool) selectRouteLocked(source string, limit int, now time.Time) (route
 	return routeSelection{index: primary, reason: reason}, true
 }
 
+func (p *Pool) routeScore(source string, route Route, bps float64) float64 {
+	return bps / (1 + loadPenaltyFactor*float64(p.active[source][route.budgetKey(p.byTunnel)]))
+}
+
 func (p *Pool) selectPrimaryLocked(source string, eligible []int, now time.Time) (int, string) {
+
+	// Revisit the CDS relay before rotating through stale direct routes.
+	// Only eligible routes can be selected, so shared IP limits and cooldowns
+	// still apply. Once measured, compare against the other active options.
+	if source == "era5" && !p.byTunnel {
+		for _, idx := range eligible {
+			route := p.cfg.Routes[idx]
+			if route.ID != "east-hpc" {
+				continue
+			}
+			m := p.metricLocked(source, route.ID)
+			if m.active == 0 && (!m.hasSample || now.Sub(m.lastObserved) >= sourceRouteProbeInterval) &&
+				(m.lastTrial.IsZero() || now.Sub(m.lastTrial) >= sourceProbeCooldown) {
+				m.lastTrial = now
+				return idx, "cds_relay_probe"
+			}
+			if m.hasSample && now.Sub(m.lastObserved) < sourceRouteProbeInterval && m.emaBps > 0 {
+				// Prefer the relay only while it leads after the per-IP load penalty.
+				score := p.routeScore(source, route, m.emaBps)
+				bestOther := 0.0
+				for _, other := range eligible {
+					if other == idx {
+						continue
+					}
+					r := p.cfg.Routes[other]
+					o := p.metricLocked(source, r.ID)
+					if o.hasSample && now.Sub(o.lastObserved) < sourceRouteProbeInterval {
+						bestOther = max(bestOther, p.routeScore(source, r, o.emaBps))
+					}
+				}
+				if score >= bestOther {
+					return idx, primaryThroughput
+				}
+			}
+			break
+		}
+	}
 
 	// Priority 1: explore unmeasured idle routes first, spreading across IPs.
 	bestUnmeasuredIdx := -1
@@ -478,7 +519,7 @@ func (p *Pool) selectPrimaryLocked(source string, eligible []int, now time.Time)
 			bps = m.emaBps
 		}
 		activeOnIP := p.active[source][route.budgetKey(p.byTunnel)]
-		score := bps / (1.0 + loadPenaltyFactor*float64(activeOnIP))
+		score := p.routeScore(source, route, bps)
 		if bestIdx == -1 || score > bestScore || (score == bestScore && activeOnIP < bestActiveOnIP) {
 			bestIdx = idx
 			bestScore = score

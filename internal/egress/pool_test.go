@@ -516,3 +516,53 @@ func (b *egressLogBuffer) find(t *testing.T, message, reason string) map[string]
 	t.Fatalf("missing %q (reason %q)", message, reason)
 	return nil
 }
+
+func TestERA5RelayPreference(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		source          string
+		age             time.Duration
+		speed           float64
+		blocked, shared bool
+		want            string
+	}{
+		{"cold", "era5", 0, -1, false, false, "east-hpc"},
+		{"recover before older probe", "era5", 3 * time.Minute, 1, false, false, "east-hpc"},
+		{"measured leader", "era5", 0, 20, false, false, "east-hpc"},
+		{"slow relay", "era5", 0, 1, false, false, "direct"},
+		{"cooldown", "era5", 0, 20, true, false, "direct"},
+		{"shared budget", "era5", 0, 20, false, true, "direct"},
+		{"other sources", "modis", 0, -1, false, false, "direct"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes := []Route{{ID: "direct", PublicIP: "192.0.2.1"}, {ID: "east-hpc", PublicIP: "192.0.2.2"}, {ID: "other", PublicIP: "192.0.2.3"}}
+			if tc.shared {
+				routes[2].PublicIP = routes[1].PublicIP
+			}
+			p, now := newTimedPool(&Config{Routes: routes, PerIPLimits: map[string]int{tc.source: 2}}, time.Now())
+			p.active[tc.source] = map[string]int{}
+			if tc.shared {
+				p.active[tc.source][routes[2].budgetKey(false)] = 2
+			}
+			if tc.blocked {
+				p.blocked["east-hpc"] = now.Add(time.Minute)
+			}
+			if tc.speed >= 0 {
+				for id, speed := range map[string]float64{"direct": 5, "east-hpc": tc.speed, "other": 1} {
+					m := p.metricLocked(tc.source, id)
+					m.emaBps, m.hasSample, m.lastObserved = speed, true, *now
+					if id == "east-hpc" {
+						m.lastObserved = now.Add(-tc.age)
+					}
+					if id == "direct" && (tc.speed > 5 || tc.age > 0) {
+						m.lastObserved = now.Add(-5 * time.Minute)
+					}
+				}
+			}
+			choice, ok := p.selectRouteLocked(tc.source, 2, *now)
+			if !ok || routes[choice.index].ID != tc.want {
+				t.Fatalf("got %+v, want %s", choice, tc.want)
+			}
+		})
+	}
+}
