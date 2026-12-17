@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var errNoRanges = errors.New("CDS object cannot be safely segmented")
+var errNoRanges = errors.New("object cannot be safely segmented")
 
 // Nest the identity so an older downloader never appends to a sparse file.
 type segmentPlan struct {
@@ -42,7 +42,7 @@ func (p segmentPlan) save(path string) error {
 	return os.Rename(path+".tmp", path)
 }
 
-func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, ready string, existing int64, a auth.Authorizer, watch *idleWatchdog, progress ...func(int64)) (DownloadResult, error) {
+func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, ready string, existing, segmentSize int64, a auth.Authorizer, watch *idleWatchdog, progress ...func(int64)) (DownloadResult, error) {
 	// Probe before changing a previous single-stream checkpoint.
 	probe, err := h.get(ctx, task.URL, "bytes=0-0", "", a)
 	if err != nil {
@@ -65,11 +65,17 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 	if probe.StatusCode != 206 || !strongETag(tag) {
 		return DownloadResult{}, errNoRanges
 	}
-	if n != 1 || !ok || start != 0 || end != 0 || size != task.Size || strongETag(task.ETag) && task.ETag != tag {
-		return DownloadResult{}, &IntegrityError{Detail: "CDS result identity differs from manifest"}
+	if task.SourceID != "era5" && ok && size == 0 {
+		return DownloadResult{}, errNoRanges
 	}
+	if n != 1 || !ok || start != 0 || end != 0 || (task.SourceID == "era5" && size != task.Size) || strongETag(task.ETag) && task.ETag != tag {
+		return DownloadResult{}, &IntegrityError{Detail: "range probe does not match expected object"}
+	}
+	// Satellite catalog sizes may be rounded. Pin all ranges to the
+	// exact length and strong validator returned by this probe.
+	task.Size = size
 	meta := path + ".json"
-	plan := segmentPlan{Object: partIdentity{URLHash: urlHash(task.URL), ETag: tag, Size: size}, Chunk: h.segmentSize, Done: make(map[int64]string)}
+	plan := segmentPlan{Object: partIdentity{URLHash: urlHash(task.URL), ETag: tag, Size: size}, Chunk: segmentSize, Done: make(map[int64]string)}
 	if existing > 0 {
 		data, _ := os.ReadFile(meta)
 		var old segmentPlan
@@ -107,7 +113,7 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 			mu.Unlock()
 		}
 	}
-	slog.Info("CDS segmented transfer", "task", task.ID, "segment_bytes", plan.Chunk, "completed_segments", len(plan.Done), "prefix_bytes", plan.Prefix)
+	slog.Info("segmented transfer", "source", task.SourceID, "task", task.ID, "segment_bytes", plan.Chunk, "completed_segments", len(plan.Done), "prefix_bytes", plan.Prefix)
 	err = plan.run(ctx, func(ctx context.Context, off, length int64) (string, error) {
 		return h.fetchSegment(ctx, task, a, writer, tag, off, length, report)
 	}, func(off int64, digest string) error {
@@ -149,7 +155,7 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 		return DownloadResult{}, err
 	}
 	if version(&before) != version(&after) {
-		return DownloadResult{}, &IntegrityError{Detail: "CDS staging changed during readback"}
+		return DownloadResult{}, &IntegrityError{Detail: "staging changed during readback"}
 	}
 	if err = f.Close(); err != nil {
 		return DownloadResult{}, err
@@ -253,7 +259,7 @@ func (h *HTTP) fetchSegment(ctx context.Context, task model.Task, a auth.Authori
 		if consecutive >= 3 {
 			return "", err
 		}
-		slog.Warn("retry CDS segment", "task", task.ID, "offset", off, "attempt", attempt+2, "cause", fmt.Sprintf("%T", err))
+		slog.Warn("retry segment", "source", task.SourceID, "task", task.ID, "offset", off, "attempt", attempt+2, "cause", fmt.Sprintf("%T", err))
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -281,7 +287,7 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 200 && resp.Header.Get("ETag") != "" && resp.Header.Get("ETag") != tag {
-		return "", &IntegrityError{Detail: "CDS object changed during segmented transfer"}
+		return "", &IntegrityError{Detail: "object changed during segmented transfer"}
 	}
 	if resp.StatusCode == 200 || resp.StatusCode == 416 {
 		return "", errNoRanges
@@ -292,7 +298,7 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 	start, end, size, ok := parseContentRange(resp.Header.Get("Content-Range"))
 	encoding := resp.Header.Get("Content-Encoding")
 	if !ok || start != off || end != off+length-1 || size != task.Size || resp.Header.Get("ETag") != tag || resp.ContentLength >= 0 && resp.ContentLength != length || encoding != "" && !strings.EqualFold(encoding, "identity") {
-		return "", &IntegrityError{Detail: "CDS segment identity or range mismatch"}
+		return "", &IntegrityError{Detail: "segment identity or range mismatch"}
 	}
 	var slow *throughputWatchdog
 	if first {
@@ -316,7 +322,7 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 		return "", io.ErrUnexpectedEOF
 	}
 	if _, err = io.ReadFull(resp.Body, make([]byte, 1)); err != io.EOF {
-		return "", &IntegrityError{Detail: "invalid CDS segment framing"}
+		return "", &IntegrityError{Detail: "invalid segment framing"}
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
@@ -328,7 +334,7 @@ func (p segmentPlan) verify(ctx context.Context, f *os.File, watch *idleWatchdog
 	}
 	if info.Size() != p.Object.Size {
 		clear(p.Done)
-		return "", &IntegrityError{Detail: "CDS staging size mismatch"}
+		return "", &IntegrityError{Detail: "staging size mismatch"}
 	}
 	whole := sha256.New()
 	buf := make([]byte, transferBufferSize)
@@ -348,7 +354,7 @@ func (p segmentPlan) verify(ctx context.Context, f *os.File, watch *idleWatchdog
 		}
 		if n != length || off >= p.Prefix && hex.EncodeToString(part.Sum(nil)) != p.Done[off] {
 			delete(p.Done, off)
-			return "", &IntegrityError{Detail: "CDS segment failed readback"}
+			return "", &IntegrityError{Detail: "segment failed readback"}
 		}
 		off += length
 	}

@@ -28,7 +28,10 @@ import (
 
 var contentRangePattern = regexp.MustCompile(`(?i)^bytes\s+(\d+)-(\d+)/(\d+|\*)$`)
 
-const transferBufferSize = 128 << 10
+const (
+	transferBufferSize   = 128 << 10
+	satelliteSegmentSize = 64 << 20
+)
 
 type HTTPError struct {
 	Status     int
@@ -329,6 +332,19 @@ func urlHash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (h *HTTP) segmentSizeFor(task model.Task) int64 {
+	switch task.SourceID {
+	case "era5":
+		return h.segmentSize
+	case "cams", "gee":
+		return 0
+	}
+	if strings.HasPrefix(task.URL, "sftp:") {
+		return 0
+	}
+	return satelliteSegmentSize
+}
+
 func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot string, authorizer auth.Authorizer, onProgress ...func(int64)) (DownloadResult, error) {
 	requestCtx := ctx
 	var cancel context.CancelCauseFunc
@@ -387,8 +403,9 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 		return DownloadResult{}, err
 	}
 	var identity partIdentity
-	if task.SourceID == "era5" && h.segmentSize > 0 && task.Size > h.segmentSize {
-		result, err := h.downloadSegments(requestCtx, task, partPath, readyPath, resumeFrom, authorizer, watchdog, onProgress...)
+	segmentSize := h.segmentSizeFor(task)
+	if segmentSize > 0 && task.Size > segmentSize {
+		result, err := h.downloadSegments(requestCtx, task, partPath, readyPath, resumeFrom, segmentSize, authorizer, watchdog, onProgress...)
 		if !errors.Is(err, errNoRanges) {
 			if cause := context.Cause(requestCtx); err != nil && cause != nil {
 				return DownloadResult{}, cause
@@ -732,7 +749,7 @@ func promoteVerified(task model.Task, archiveRoot string, official []OfficialChe
 	defer unlock()
 	if reuse {
 		if now, ok := readyVersion(source); !ok || now != proof.version {
-			return PromoteResult{}, &IntegrityError{Detail: "CDS staging changed before publication"}
+			return PromoteResult{}, &IntegrityError{Detail: "segmented staging changed before publication"}
 		}
 	}
 	if source == target {

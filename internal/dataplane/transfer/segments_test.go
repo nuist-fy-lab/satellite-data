@@ -189,6 +189,26 @@ func TestCDSSegments(t *testing.T) {
 	}
 }
 
+func TestSatelliteSegmentSize(t *testing.T) {
+	client := NewHTTP(nil)
+	for _, tc := range []struct {
+		source string
+		want   int64
+	}{
+		{"era5", 256 << 20},
+		{"modis", 64 << 20},
+		{"viirs", 64 << 20},
+		{"goes", 64 << 20}, {"cams", 0},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			got := client.segmentSizeFor(model.Task{TaskSpec: model.TaskSpec{SourceID: tc.source}})
+			if got != tc.want {
+				t.Fatalf("segment size=%d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCDSSegmentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -286,5 +306,52 @@ func TestCDSKeepHealthyRanges(t *testing.T) {
 	}, func(off int64, h string) error { p.Done[off] = h; return nil })
 	if !errors.Is(err, io.ErrUnexpectedEOF) || len(p.Done) != 3 {
 		t.Fatal(err, p.Done)
+	}
+}
+
+func TestSatelliteRangesWithRoundedCatalogSize(t *testing.T) {
+	t.Setenv("SATDOWN_DATA1_DOWNLOAD_ROOT", "")
+	const total = 64<<20 + 37
+	const tag = `"stable"`
+	var spans atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var start, end int64
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		switch {
+		case start == 0 && end == 0:
+			spans.Or(1)
+		case start == 0 && end == satelliteSegmentSize-1:
+			spans.Or(2)
+		case start == satelliteSegmentSize && end == total-1:
+			spans.Or(4)
+		default:
+			t.Errorf("unexpected range %d-%d", start, end)
+			w.WriteHeader(416)
+			return
+		}
+		if end != 0 && r.Header.Get("If-Range") != tag {
+			t.Error("missing validator")
+		}
+		w.Header().Set("ETag", tag)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+		w.WriteHeader(206)
+		buf := make([]byte, 64<<10)
+		for remaining := end - start + 1; remaining > 0; {
+			n, err := w.Write(buf[:min(remaining, int64(len(buf)))])
+			if err != nil {
+				return
+			}
+			remaining -= int64(n)
+		}
+	}))
+	defer server.Close()
+	task := model.Task{ID: 1, TaskSpec: model.TaskSpec{SourceID: "viirs", Name: "test.nc", Size: total - 1, URL: server.URL}}
+	result, err := NewHTTP(server.Client()).Download(t.Context(), task, t.TempDir(), nil)
+	if err != nil || result.Size != total || spans.Load() != 7 {
+		t.Fatal(err, result.Size, spans.Load())
 	}
 }
