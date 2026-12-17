@@ -355,3 +355,17 @@ func TestSatelliteRangesWithRoundedCatalogSize(t *testing.T) {
 		t.Fatal(err, result.Size, spans.Load())
 	}
 }
+
+func TestSegmentRecyclingBounded(t *testing.T) {
+	base := NewHTTP(nil)
+	client := base.WithSegmentRecycling()
+	if base.segmentPolicy(0).enabled() || client.lowThroughput.enabled() {
+		t.Fatal("changed shared or single-stream policy")
+	}
+	for i := 0; i < 12; i++ {
+		p := client.segmentPolicy(i)
+		if p.enabled() != (i < 3) || p.enabled() && p.Threshold() != 64<<10 {
+			t.Fatal(i, p)
+		}
+	}
+}

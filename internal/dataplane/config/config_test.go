@@ -279,3 +279,20 @@ func TestLoadAlignsDefaultArchiveRootAndExpandsSystemdHome(t *testing.T) {
 		t.Fatalf("DBPath=%q want %q", cfg.DBPath, want)
 	}
 }
+
+func TestLAADSSegmentRecycling(t *testing.T) {
+	for _, source := range []string{"MODIS", "VIIRS", "ERA5"} {
+		t.Setenv("SATDOWN_"+source+"_RECYCLE_SLOW_SEGMENTS", "")
+	}
+	for _, p := range Load().Providers {
+		if p.RecycleSlowSegments != (p.SourceID == "modis" || p.SourceID == "viirs") {
+			t.Fatal(p.SourceID)
+		}
+	}
+	t.Setenv("SATDOWN_VIIRS_RECYCLE_SLOW_SEGMENTS", "false")
+	for _, p := range Load().Providers {
+		if p.SourceID == "viirs" && p.RecycleSlowSegments {
+			t.Fatal("override ignored")
+		}
+	}
+}

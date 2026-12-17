@@ -20,6 +20,7 @@ type Provider struct {
 	VerifyConcurrency          int
 	RequestTimeout             time.Duration
 	LowThroughput              LowThroughputPolicy
+	RecycleSlowSegments        bool
 	AuthRef                    string
 }
 
@@ -172,6 +173,7 @@ func provider(source string, enabled bool, initialTransfers, maxTransfers int, t
 		TransferConcurrency:        transferConcurrency,
 		VerifyConcurrency:          envInt(prefix+"_VERIFY_CONCURRENCY", 10, 1, 32),
 		RequestTimeout:             envDuration(prefix+"_REQUEST_TIMEOUT", timeout),
+		RecycleSlowSegments:        envBool(prefix+"_RECYCLE_SLOW_SEGMENTS", source == "modis" || source == "viirs"),
 		LowThroughput: LowThroughputPolicy{
 			Profile:             profile,
 			Enabled:             envBool(prefix+"_LOW_THROUGHPUT_ENABLED", lowThroughputDefault),

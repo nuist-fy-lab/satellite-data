@@ -83,10 +83,11 @@ type PromoteResult struct {
 }
 
 type HTTP struct {
-	client        *http.Client
-	idleTimeout   time.Duration
-	lowThroughput LowThroughputPolicy
-	segmentSize   int64
+	client          *http.Client
+	idleTimeout     time.Duration
+	lowThroughput   LowThroughputPolicy
+	recycleSegments bool
+	segmentSize     int64
 }
 
 func NewHTTP(timeoutClient *http.Client, idleTimeout ...time.Duration) *HTTP {

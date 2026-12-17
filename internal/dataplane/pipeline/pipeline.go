@@ -553,6 +553,9 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 				},
 			})
 		}
+		if provider.RecycleSlowSegments {
+			transferClient = transferClient.WithSegmentRecycling()
+		}
 		if task.SourceID == "era5" {
 			if err := r.store.StartERA5Download(ctx, task.ID); err != nil {
 				flow.finish(false, false, provider.TransferConcurrency)

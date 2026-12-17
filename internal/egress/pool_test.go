@@ -565,3 +565,24 @@ func TestAdaptiveRelayPreferenceForAllSources(t *testing.T) {
 		})
 	}
 }
+
+func TestLAADSRelayWarmup(t *testing.T) {
+	for _, source := range []string{"modis", "viirs"} {
+		t.Run(source, func(t *testing.T) {
+			p, _ := newTimedPool(&Config{Routes: []Route{{ID: "direct", PublicIP: "192.0.2.1"}, {ID: "east-hpc", PublicIP: "192.0.2.2"}}}, time.Now())
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			for i, want := range []string{"east-hpc", "east-hpc", "east-hpc", "direct"} {
+				r, release, err := p.Acquire(ctx, source)
+				if err != nil || r.ID != want {
+					t.Fatalf("request %d: got %s, %v", i, r.ID, err)
+				}
+				if i == 0 {
+					release()
+				} else {
+					defer release()
+				}
+			}
+		})
+	}
+}

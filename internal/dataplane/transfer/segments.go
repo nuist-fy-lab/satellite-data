@@ -235,6 +235,30 @@ func retrySegment(err error) bool {
 	return !errors.Is(err, errNoRanges) && !errors.Is(err, spoolbudget.ErrFull) && !errors.As(err, &integrity) && !errors.As(err, &file) && !errors.Is(err, context.Canceled) && !errors.Is(err, io.ErrShortWrite)
 }
 
+// WithSegmentRecycling leaves single-stream downloads unchanged.
+func (h *HTTP) WithSegmentRecycling() *HTTP {
+	clone := *h
+	clone.recycleSegments = true
+	return &clone
+}
+
+func (h *HTTP) segmentPolicy(attempt int) LowThroughputPolicy {
+	if h.recycleSegments {
+		// Bound route changes even when every available route is slow.
+		// Progress on the final stream is preferable to endless reconnects.
+		if attempt >= 3 {
+			return LowThroughputPolicy{}
+		}
+		return LowThroughputPolicy{StartupGrace: 20 * time.Second, Window: 20 * time.Second, Sustain: 20 * time.Second, Threshold: func() int64 { return 64 << 10 }}
+	}
+	if attempt != 0 || !h.lowThroughput.enabled() {
+		return LowThroughputPolicy{}
+	}
+	policy := h.lowThroughput
+	policy.Threshold = func() int64 { return max(64<<10, h.lowThroughput.Threshold()/8) }
+	return policy
+}
+
 func (h *HTTP) fetchSegment(ctx context.Context, task model.Task, a auth.Authorizer, dst io.WriterAt, tag string, off, length int64, report func(int64)) (string, error) {
 	// The validator and exact Content-Range bind every suffix to the same object.
 	digest := sha256.New()
@@ -243,7 +267,7 @@ func (h *HTTP) fetchSegment(ctx context.Context, task model.Task, a auth.Authori
 	for attempt := 0; ; attempt++ {
 		before := off
 		pulse := func(n int64) { off += n; report(n) }
-		sum, err := h.segmentAttempt(ctx, task, a, dst, tag, off, end-off, pulse, attempt == 0, digest)
+		sum, err := h.segmentAttempt(ctx, task, a, dst, tag, off, end-off, pulse, attempt, digest)
 		if err == nil || ctx.Err() != nil || !retrySegment(err) || attempt >= 11 {
 			return sum, err
 		}
@@ -268,7 +292,7 @@ func (h *HTTP) fetchSegment(ctx context.Context, task model.Task, a auth.Authori
 	}
 }
 
-func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Authorizer, dst io.WriterAt, tag string, off, length int64, report func(int64), first bool, digest hash.Hash) (string, error) {
+func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Authorizer, dst io.WriterAt, tag string, off, length int64, report func(int64), attempt int, digest hash.Hash) (string, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	timeout := h.idleTimeout
@@ -300,15 +324,7 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 	if !ok || start != off || end != off+length-1 || size != task.Size || resp.Header.Get("ETag") != tag || resp.ContentLength >= 0 && resp.ContentLength != length || encoding != "" && !strings.EqualFold(encoding, "identity") {
 		return "", &IntegrityError{Detail: "segment identity or range mismatch"}
 	}
-	var slow *throughputWatchdog
-	if first {
-		policy := h.lowThroughput
-		if policy.enabled() {
-			// The adaptive baseline is per file. Compare a stream to a share of it.
-			policy.Threshold = func() int64 { return max(64<<10, h.lowThroughput.Threshold()/8) }
-		}
-		slow = newThroughputWatchdog(policy, cancel)
-	}
+	slow := newThroughputWatchdog(h.segmentPolicy(attempt), cancel)
 	defer slow.Stop()
 	target := progressWriter{Writer: io.MultiWriter(io.NewOffsetWriter(dst, off), digest), report: func(n int64) { idle.Pulse(); slow.Add(n); report(n) }}
 	n, err := io.CopyBuffer(target, io.LimitReader(resp.Body, length), make([]byte, transferBufferSize))
