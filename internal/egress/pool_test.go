@@ -517,7 +517,7 @@ func (b *egressLogBuffer) find(t *testing.T, message, reason string) map[string]
 	return nil
 }
 
-func TestERA5RelayPreference(t *testing.T) {
+func TestAdaptiveRelayPreferenceForAllSources(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		source          string
@@ -526,13 +526,12 @@ func TestERA5RelayPreference(t *testing.T) {
 		blocked, shared bool
 		want            string
 	}{
-		{"cold", "era5", 0, -1, false, false, "east-hpc"},
-		{"recover before older probe", "era5", 3 * time.Minute, 1, false, false, "east-hpc"},
-		{"measured leader", "era5", 0, 20, false, false, "east-hpc"},
-		{"slow relay", "era5", 0, 1, false, false, "direct"},
-		{"cooldown", "era5", 0, 20, true, false, "direct"},
-		{"shared budget", "era5", 0, 20, false, true, "direct"},
-		{"other sources", "modis", 0, -1, false, false, "direct"},
+		{"cold", "modis", 0, -1, false, false, "east-hpc"},
+		{"recover before older probe", "viirs", 3 * time.Minute, 1, false, false, "east-hpc"},
+		{"measured leader", "modis", 0, 20, false, false, "east-hpc"},
+		{"slow relay", "viirs", 0, 1, false, false, "direct"},
+		{"cooldown", "modis", 0, 20, true, false, "direct"},
+		{"shared budget", "viirs", 0, 20, false, true, "direct"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			routes := []Route{{ID: "direct", PublicIP: "192.0.2.1"}, {ID: "east-hpc", PublicIP: "192.0.2.2"}, {ID: "other", PublicIP: "192.0.2.3"}}
