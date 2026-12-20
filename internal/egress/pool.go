@@ -420,7 +420,7 @@ func (p *Pool) selectPrimaryLocked(source string, eligible []int, now time.Time)
 	// Revisit the adaptive relay before rotating through stale direct routes.
 	// Only eligible routes can be selected, so shared IP limits and cooldowns
 	// still apply. Once measured, compare against the other active options.
-	if !p.byTunnel {
+	if !p.byTunnel && source != "goes" {
 		for _, idx := range eligible {
 			route := p.cfg.Routes[idx]
 			if route.ID != "east-hpc" {
