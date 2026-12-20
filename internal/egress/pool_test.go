@@ -532,7 +532,7 @@ func TestAdaptiveRelayPreferenceForAllSources(t *testing.T) {
 		{"ERA5 warmup", "era5", 0, -1, false, false, "east-hpc"},
 		{"GOES keeps existing routing", "goes", 0, -1, false, false, "direct"},
 		{"measured leader", "modis", 0, 20, false, false, "east-hpc"},
-		{"slow relay", "viirs", 0, 1, false, false, "direct"},
+		{"slow relay remains preferred for non-GOES", "viirs", 0, 1, false, false, "east-hpc"},
 		{"cooldown", "modis", 0, 20, true, false, "direct"},
 		{"shared budget", "viirs", 0, 20, false, true, "direct"},
 	} {

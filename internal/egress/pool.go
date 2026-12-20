@@ -387,7 +387,10 @@ func (p *Pool) selectRouteLocked(source string, limit int, now time.Time) (route
 		if activeOnIP > limit || (activeOnIP == limit && !p.extraCapacityLocked(route, m, bestBps, now)) {
 			continue
 		}
-		if m != nil && m.active >= 1 && m.slowAgainst(bestBps) {
+		// Non-GOES sources keep East-HPC eligible while it recovers. It is
+		// the preferred path and should not be discarded because its first
+		// sample is temporarily zero.
+		if m != nil && m.active >= 1 && m.slowAgainst(bestBps) && !(source != "goes" && route.ID == "east-hpc") {
 			continue
 		}
 		if route.Backup {
@@ -436,6 +439,9 @@ func (p *Pool) selectPrimaryLocked(source string, eligible []int, now time.Time)
 			// Let the first two LAADS streams use the relay while it warms up.
 			if source != "goes" && m.active < 2 && !m.lastTrial.IsZero() && now.Sub(m.lastTrial) < sourceProbeCooldown && (!m.hasSample || m.lastObserved.Before(m.lastTrial)) {
 				return idx, "relay_warmup"
+			}
+			if source != "goes" && m.hasSample && now.Sub(m.lastObserved) < sourceRouteProbeInterval && m.emaBps > 0 {
+				return idx, "east_hpc_preferred"
 			}
 			if m.hasSample && now.Sub(m.lastObserved) < sourceRouteProbeInterval && m.emaBps > 0 {
 				// Prefer the relay only while it leads after the per-IP load penalty.
