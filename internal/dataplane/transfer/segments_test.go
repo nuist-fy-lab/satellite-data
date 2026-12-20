@@ -198,6 +198,7 @@ func TestSatelliteSegmentSize(t *testing.T) {
 		{"era5", 256 << 20},
 		{"modis", 64 << 20},
 		{"viirs", 64 << 20},
+		{"earthcare", 0},
 		{"goes", 64 << 20}, {"cams", 0},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
@@ -206,6 +207,26 @@ func TestSatelliteSegmentSize(t *testing.T) {
 				t.Fatalf("segment size=%d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEarthCAREAdaptiveSegmentSize(t *testing.T) {
+	client := NewHTTP(nil)
+	for _, tc := range []struct {
+		size int64
+		want int64
+	}{
+		{15 << 20, 0},
+		{16 << 20, 8 << 20},
+		{63 << 20, 8 << 20},
+		{64 << 20, 16 << 20},
+		{255 << 20, 16 << 20},
+		{256 << 20, 64 << 20},
+	} {
+		got := client.segmentSizeFor(model.Task{TaskSpec: model.TaskSpec{SourceID: "earthcare", Size: tc.size}})
+		if got != tc.want {
+			t.Fatalf("size=%d segment size=%d, want %d", tc.size, got, tc.want)
+		}
 	}
 }
 
