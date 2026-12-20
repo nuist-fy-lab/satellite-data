@@ -434,7 +434,7 @@ func (p *Pool) selectPrimaryLocked(source string, eligible []int, now time.Time)
 			}
 			// A range probe can finish before the first throughput sample.
 			// Let the first two LAADS streams use the relay while it warms up.
-			if (source == "modis" || source == "viirs" || source == "earthcare") && m.active < 2 && !m.lastTrial.IsZero() && now.Sub(m.lastTrial) < sourceProbeCooldown && (!m.hasSample || m.lastObserved.Before(m.lastTrial)) {
+			if source != "goes" && m.active < 2 && !m.lastTrial.IsZero() && now.Sub(m.lastTrial) < sourceProbeCooldown && (!m.hasSample || m.lastObserved.Before(m.lastTrial)) {
 				return idx, "relay_warmup"
 			}
 			if m.hasSample && now.Sub(m.lastObserved) < sourceRouteProbeInterval && m.emaBps > 0 {

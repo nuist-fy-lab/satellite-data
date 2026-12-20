@@ -529,6 +529,8 @@ func TestAdaptiveRelayPreferenceForAllSources(t *testing.T) {
 		{"cold", "modis", 0, -1, false, false, "east-hpc"},
 		{"recover before older probe", "viirs", 3 * time.Minute, 1, false, false, "east-hpc"},
 		{"EarthCARE warmup", "earthcare", 0, -1, false, false, "east-hpc"},
+		{"ERA5 warmup", "era5", 0, -1, false, false, "east-hpc"},
+		{"GOES keeps existing routing", "goes", 0, -1, false, false, "direct"},
 		{"measured leader", "modis", 0, 20, false, false, "east-hpc"},
 		{"slow relay", "viirs", 0, 1, false, false, "direct"},
 		{"cooldown", "modis", 0, 20, true, false, "direct"},
