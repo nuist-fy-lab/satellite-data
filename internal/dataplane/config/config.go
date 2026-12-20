@@ -63,7 +63,9 @@ func Load() Config {
 		provider("mtg", true, 2, 2, 10*time.Minute),
 		provider("iasi", true, 2, 2, 10*time.Minute),
 		provider("iasi-ng", true, 2, 2, 10*time.Minute),
-		provider("earthcare", true, 2, 2, 10*time.Minute),
+		// MAAP HTTP assets use the shared ranged-transfer path. JAXA SFTP
+		// assets remain single-stream because segmentSizeFor excludes SFTP.
+		provider("earthcare", true, 4, 8, 10*time.Minute),
 		provider("calipso", true, 3, 3, 10*time.Minute),
 		provider("gpm", true, 2, 2, 30*time.Minute),
 		provider("sentinel", true, 2, 2, time.Hour),
@@ -147,7 +149,7 @@ func provider(source string, enabled bool, initialTransfers, maxTransfers int, t
 	// Recycling *every* MODIS connection every two minutes forces fresh TCP
 	// slow starts and prevents long granules from ever finishing. Prefer
 	// capped adaptive concurrency exploration and ordinary timeout handling.
-	lowThroughputDefault := source == "goes" || source == "era5"
+	lowThroughputDefault := source == "goes" || source == "era5" || source == "earthcare"
 	profile := "default"
 	grace, window, sustain := 30*time.Second, 30*time.Second, 45*time.Second
 	floor, fraction := int64(64<<10), 0.15
@@ -173,7 +175,7 @@ func provider(source string, enabled bool, initialTransfers, maxTransfers int, t
 		TransferConcurrency:        transferConcurrency,
 		VerifyConcurrency:          envInt(prefix+"_VERIFY_CONCURRENCY", 10, 1, 32),
 		RequestTimeout:             envDuration(prefix+"_REQUEST_TIMEOUT", timeout),
-		RecycleSlowSegments:        envBool(prefix+"_RECYCLE_SLOW_SEGMENTS", source == "modis" || source == "viirs"),
+		RecycleSlowSegments:        envBool(prefix+"_RECYCLE_SLOW_SEGMENTS", source == "modis" || source == "viirs" || source == "earthcare"),
 		LowThroughput: LowThroughputPolicy{
 			Profile:             profile,
 			Enabled:             envBool(prefix+"_LOW_THROUGHPUT_ENABLED", lowThroughputDefault),

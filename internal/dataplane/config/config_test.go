@@ -281,11 +281,11 @@ func TestLoadAlignsDefaultArchiveRootAndExpandsSystemdHome(t *testing.T) {
 }
 
 func TestLAADSSegmentRecycling(t *testing.T) {
-	for _, source := range []string{"MODIS", "VIIRS", "ERA5"} {
+	for _, source := range []string{"MODIS", "VIIRS", "ERA5", "EARTHCARE"} {
 		t.Setenv("SATDOWN_"+source+"_RECYCLE_SLOW_SEGMENTS", "")
 	}
 	for _, p := range Load().Providers {
-		if p.RecycleSlowSegments != (p.SourceID == "modis" || p.SourceID == "viirs") {
+		if p.RecycleSlowSegments != (p.SourceID == "modis" || p.SourceID == "viirs" || p.SourceID == "earthcare") {
 			t.Fatal(p.SourceID)
 		}
 	}
@@ -295,4 +295,16 @@ func TestLAADSSegmentRecycling(t *testing.T) {
 			t.Fatal("override ignored")
 		}
 	}
+}
+
+func TestEarthCAREUsesAdaptiveHTTPDefaults(t *testing.T) {
+	for _, p := range Load().Providers {
+		if p.SourceID == "earthcare" {
+			if p.InitialTransferConcurrency != 4 || p.TransferConcurrency != 8 || !p.LowThroughput.Enabled || !p.RecycleSlowSegments {
+				t.Fatalf("unexpected EarthCARE transfer defaults: %+v", p)
+			}
+			return
+		}
+	}
+	t.Fatal("EarthCARE worker missing")
 }
