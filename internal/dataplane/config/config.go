@@ -170,6 +170,12 @@ func provider(source string, enabled bool, initialTransfers, maxTransfers int, t
 			floor, fraction = 64<<10, 0.12
 		}
 	}
+	if source == "earthcare" {
+		// Recycle stalled MAAP objects quickly enough to keep both CRM slots
+		// available for useful large-file transfers.
+		grace, window, sustain = 20*time.Second, 20*time.Second, 20*time.Second
+		floor = 512 << 10
+	}
 	return Provider{
 		SourceID:                   source,
 		ArchiveRoot:                strings.TrimSpace(os.Getenv(prefix + "_ARCHIVE_ROOT")),

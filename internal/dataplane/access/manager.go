@@ -23,6 +23,8 @@ import (
 var ErrNoRoute = errors.New("no usable central access route")
 var ErrCentralUnavailable = errors.New("central access service unavailable")
 
+const earthCAREIdleTimeout = 45 * time.Second
+
 type Route struct {
 	AccountID             int64
 	CredentialID, ProxyID *int64
@@ -119,7 +121,11 @@ func (m *Manager) Resolve(ctx context.Context, source, collection string, timeou
 		return Route{}, ErrNoRoute
 	}
 	client := &http.Client{Transport: &centralTransport{manager: m, source: source}}
-	return Route{Transfer: transfer.NewHTTP(client, timeout)}, nil
+	idleTimeout := timeout
+	if source == "earthcare" && (idleTimeout <= 0 || idleTimeout > earthCAREIdleTimeout) {
+		idleTimeout = earthCAREIdleTimeout
+	}
+	return Route{Transfer: transfer.NewHTTP(client, idleTimeout)}, nil
 }
 
 func (m *Manager) EarthCAREArchiveSHA256(ctx context.Context, query model.ArchiveProofQuery) (string, error) {

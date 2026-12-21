@@ -300,7 +300,9 @@ func TestLAADSSegmentRecycling(t *testing.T) {
 func TestEarthCAREUsesAdaptiveHTTPDefaults(t *testing.T) {
 	for _, p := range Load().Providers {
 		if p.SourceID == "earthcare" {
-			if p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 || !p.LowThroughput.Enabled || !p.RecycleSlowSegments {
+			if p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 || !p.LowThroughput.Enabled || !p.RecycleSlowSegments ||
+				p.LowThroughput.StartupGrace != 20*time.Second || p.LowThroughput.Window != 20*time.Second ||
+				p.LowThroughput.Sustain != 20*time.Second || p.LowThroughput.FloorBytesPerSecond != 512<<10 {
 				t.Fatalf("unexpected EarthCARE transfer defaults: %+v", p)
 			}
 			return

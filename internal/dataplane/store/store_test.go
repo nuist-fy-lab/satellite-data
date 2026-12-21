@@ -463,6 +463,37 @@ func TestClaimTransferPrioritizesReadyRetry(t *testing.T) {
 	}
 }
 
+func TestEarthCAREClaimPrioritizesLargeDataAssets(t *testing.T) {
+	state, err := Open(filepath.Join(t.TempDir(), "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	ctx := context.Background()
+	assets := []model.TaskSpec{
+		{Key: "earthcare-header", SourceID: "earthcare", CollectionID: "maap", Name: "product.HDR", URL: "https://example.invalid/header", RelativeDir: "earthcare", Size: 4 << 10},
+		{Key: "earthcare-h5", SourceID: "earthcare", CollectionID: "maap", Name: "product.h5", URL: "https://example.invalid/product", RelativeDir: "earthcare", Size: 128 << 20},
+	}
+	for _, asset := range assets {
+		if _, _, err := state.Enqueue(ctx, asset); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := state.RetryTransfer(ctx, 1, errors.New("temporary upstream timeout"), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.db.ExecContext(ctx, "UPDATE tasks SET next_attempt_ns=? WHERE id=1", time.Now().Add(-time.Second).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := state.ClaimTransfer(ctx, "earthcare")
+	if err != nil || !ok {
+		t.Fatalf("claim ok=%v err=%v", ok, err)
+	}
+	if claimed.Name != "product.h5" {
+		t.Fatalf("claimed %q before large data asset", claimed.Name)
+	}
+}
+
 func TestClaimVerifyPrioritizesReadyRetry(t *testing.T) {
 	state, err := Open(filepath.Join(t.TempDir(), "state.sqlite3"))
 	if err != nil {

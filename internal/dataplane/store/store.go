@@ -419,7 +419,10 @@ func (s *Store) claimTransfer(ctx context.Context, sourceID string, archiveOnly 
 		err = tx.QueryRowContext(ctx, `
 			SELECT id FROM tasks
 			WHERE source_id=? AND state IN ('queued','retry_wait') AND next_attempt_ns<=?
-			ORDER BY CASE state WHEN 'retry_wait' THEN 0 ELSE 1 END, next_attempt_ns, id
+			ORDER BY CASE WHEN source_id='earthcare' AND (lower(filename) LIKE '%.h5' OR lower(filename) LIKE '%.hdf5' OR lower(filename) LIKE '%.nc') THEN 0 ELSE 1 END,
+				CASE state WHEN 'retry_wait' THEN 0 ELSE 1 END,
+				CASE WHEN source_id='earthcare' THEN -expected_size ELSE 0 END,
+				next_attempt_ns, id
 			LIMIT 1`, sourceID, now.UnixNano()).Scan(&id)
 	}
 	if errors.Is(err, sql.ErrNoRows) && sourceID == "earthcare" {
