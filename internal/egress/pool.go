@@ -667,7 +667,11 @@ func (p *Pool) MarkSourceFailure(source, routeID string, status int) {
 		return
 	}
 	now := p.clock()
-	until := now.Add(sourceRouteProbeInterval)
+	cooldown := sourceRouteProbeInterval
+	if source == "earthcare" {
+		cooldown = 5 * time.Second
+	}
+	until := now.Add(cooldown)
 	if p.byTunnel {
 		until = now.Add(15 * time.Second)
 	}
@@ -685,8 +689,14 @@ func (p *Pool) MarkSourceNetworkFailure(source, routeID string) {
 	}
 	now := p.clock()
 	cooldown := 30 * time.Second
+	if source == "earthcare" {
+		cooldown = 5 * time.Second
+	}
 	if p.byTunnel {
 		cooldown = 15 * time.Second
+		if source == "earthcare" {
+			cooldown = 5 * time.Second
+		}
 	}
 	until := now.Add(cooldown)
 	p.markSourceCooldown(source, routeID, until)

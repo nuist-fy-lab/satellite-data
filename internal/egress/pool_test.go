@@ -517,6 +517,19 @@ func TestSourceNetworkFailureCoolsOnlyTheFailedSource(t *testing.T) {
 	release()
 }
 
+func TestEarthCAREFailureCooldownIsShort(t *testing.T) {
+	p, now := newTimedPool(&Config{Routes: []Route{{ID: "east-hpc", PublicIP: "192.0.2.1"}}}, time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC))
+	p.MarkSourceNetworkFailure("earthcare", "east-hpc")
+	metric := p.metricLocked("earthcare", "east-hpc")
+	if want := now.Add(5 * time.Second); !metric.blockedUntil.Equal(want) {
+		t.Fatalf("EarthCARE network cooldown=%v, want %v", metric.blockedUntil, want)
+	}
+	p.MarkSourceFailure("earthcare", "east-hpc", 504)
+	if want := now.Add(5 * time.Second); !metric.blockedUntil.Equal(want) {
+		t.Fatalf("EarthCARE HTTP cooldown=%v, want %v", metric.blockedUntil, want)
+	}
+}
+
 func TestPrimaryHTTPFailureCoolsOnlyTheFailedSource(t *testing.T) {
 	p, _ := newTimedPool(&Config{Routes: []Route{
 		{ID: "east-hpc", PublicIP: "192.0.2.1"},
