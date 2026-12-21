@@ -325,9 +325,6 @@ func (p *Pool) routeAvailableLocked(source string, route Route, now time.Time) b
 	if now.Before(p.blocked[route.ID]) {
 		return false
 	}
-	if !route.Backup && !p.byTunnel {
-		return true
-	}
 	if route.Backup && !slices.Contains(route.Sources, source) {
 		return false
 	}
@@ -662,12 +659,38 @@ func (p *Pool) MarkSourceFailure(source, routeID string, status int) {
 	if p == nil || routeID == "" {
 		return
 	}
-	p.mu.Lock()
 	now := p.clock()
 	until := now.Add(sourceRouteProbeInterval)
 	if p.byTunnel {
 		until = now.Add(15 * time.Second)
 	}
+	p.markSourceCooldown(source, routeID, until)
+	slog.Warn("download egress cooldown", "event_at", now.UTC(), "source", source, "route", routeID,
+		"scope", "source", "reason", "upstream_http_status", "http_status", status, "blocked_until", until.UTC())
+}
+
+// MarkSourceNetworkFailure retires one source's connection on a route after a
+// transport failure. The route remains available to other sources and can be
+// probed again after a short cooldown.
+func (p *Pool) MarkSourceNetworkFailure(source, routeID string) {
+	if p == nil || routeID == "" {
+		return
+	}
+	now := p.clock()
+	cooldown := 30 * time.Second
+	if p.byTunnel {
+		cooldown = 15 * time.Second
+	}
+	until := now.Add(cooldown)
+	p.markSourceCooldown(source, routeID, until)
+	slog.Warn("download egress cooldown", "event_at", now.UTC(), "source", source, "route", routeID,
+		"scope", "source", "reason", "upstream_network_failure", "blocked_until", until.UTC())
+}
+
+func (p *Pool) markSourceCooldown(source, routeID string, until time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.clock()
 	m := p.metricLocked(source, routeID)
 	m.blockedUntil = until
 	m.hasSample = false
@@ -675,9 +698,6 @@ func (p *Pool) MarkSourceFailure(source, routeID string, status int) {
 	if !m.capacity.trialUntil.IsZero() {
 		m.capacity.finish(now)
 	}
-	p.mu.Unlock()
-	slog.Warn("download egress cooldown", "event_at", now.UTC(), "source", source, "route", routeID,
-		"scope", "source", "reason", "upstream_http_status", "http_status", status, "blocked_until", until.UTC())
 }
 
 func (p *Pool) MarkNetworkFailure(source, routeID string) {
@@ -754,6 +774,7 @@ type Status struct {
 	PublicIP        string            `json:"public_ip"`
 	Backup          bool              `json:"backup,omitempty"`
 	Sources         []string          `json:"sources,omitempty"`
+	PreferredBySrc  map[string]bool   `json:"preferred_by_source,omitempty"`
 	Blocked         bool              `json:"blocked"`
 	BlockedBySource map[string]bool   `json:"blocked_by_source,omitempty"`
 	SlowBySource    map[string]bool   `json:"slow_by_source,omitempty"`
@@ -815,11 +836,14 @@ func (p *Pool) Snapshot() []Status {
 		entry := Status{
 			ID: r.ID, PublicIP: r.PublicIP, Backup: r.Backup, Sources: slices.Clone(r.Sources),
 			Blocked: now.Before(p.blocked[r.ID]), ActiveTransfers: route.active,
-			ActiveBySrc: make(map[string]int), RatesBySource: make(map[string]Rate),
+			PreferredBySrc: make(map[string]bool), ActiveBySrc: make(map[string]int), RatesBySource: make(map[string]Rate),
 			BlockedBySource: make(map[string]bool), SlowBySource: make(map[string]bool), Rate: route.rate.status(),
 		}
 		for source, metrics := range p.sourceStats {
 			if m := metrics[r.ID]; m != nil {
+				entry.PreferredBySrc[source] = source != "goes" && r.ID == "east-hpc" &&
+					m.hasSample && m.emaBps > 0 && now.Sub(m.lastObserved) < sourceRouteProbeInterval &&
+					p.routeAvailableLocked(source, r, now)
 				entry.ActiveBySrc[source] = m.active
 				entry.RatesBySource[source] = m.traffic.status()
 				if now.Before(m.blockedUntil) {

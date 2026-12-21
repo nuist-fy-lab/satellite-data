@@ -335,9 +335,10 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	response, err := route.client.Do(upstream)
 	if err != nil {
 		if pool != nil {
-			if r.Context().Err() == nil {
-				pool.MarkNetworkFailure(request.SourceID, transferEgressID)
-			}
+			// The downloader cancels this request when a segment watchdog
+			// retires a slow connection. Cool the source route so the next
+			// segment is acquired from a different egress.
+			pool.MarkSourceNetworkFailure(request.SourceID, transferEgressID)
 		} else {
 			s.Store.markProxyFailure(r.Context(), route)
 		}
@@ -345,12 +346,17 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer response.Body.Close()
-	if backupEgress {
+	if pool != nil {
 		switch response.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			// A transient upstream or gateway failure identifies the current
+			// egress path as unhealthy for this source. Cool it before the next
+			// ranged request so a slow path is replaced by another route.
 			pool.MarkSourceFailure(request.SourceID, transferEgressID, response.StatusCode)
-			http.Error(w, "backup download egress rejected by upstream", http.StatusBadGateway)
-			return
+			if backupEgress {
+				http.Error(w, "backup download egress rejected by upstream", http.StatusBadGateway)
+				return
+			}
 		}
 	}
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
@@ -395,6 +401,9 @@ func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
 	}
 	_, copyErr := io.CopyBuffer(diagnostics.writer(w, recordBytes), response.Body, make([]byte, 128<<10))
 	if copyErr != nil {
+		if pool != nil && transferEgressID != "" {
+			pool.MarkSourceNetworkFailure(request.SourceID, transferEgressID)
+		}
 		// A normal handler return would terminate a chunked response
 		// successfully even though the upstream body was truncated.
 		panic(http.ErrAbortHandler)

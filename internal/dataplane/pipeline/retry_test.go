@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -48,6 +49,13 @@ func TestExponentialRetryEqualJitterIsBoundedAndIncreasing(t *testing.T) {
 	}
 	if got := retryDelay(1000000); got < retryMaxDelay/2 || got > retryMaxDelay {
 		t.Fatalf("extreme attempt must be capped: %v", got)
+	}
+}
+
+func TestFastPathUnexpectedEOFIsRetried(t *testing.T) {
+	decision := transferRetryDecision(model.Task{Attempts: 1}, io.ErrUnexpectedEOF, time.Now())
+	if decision.terminal || decision.delay <= 0 {
+		t.Fatalf("unexpected EOF was not retryable: %+v", decision)
 	}
 }
 

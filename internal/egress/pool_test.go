@@ -491,6 +491,54 @@ func TestBackupProviderFailureIsIsolated(t *testing.T) {
 	}
 }
 
+func TestSourceNetworkFailureCoolsOnlyTheFailedSource(t *testing.T) {
+	p, now := newTimedPool(&Config{Routes: []Route{
+		{ID: "east-hpc", PublicIP: "192.0.2.1"},
+		{ID: "direct", PublicIP: "192.0.2.2"},
+	}}, time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC))
+	for _, source := range []string{"earthcare", "modis"} {
+		m := p.metricLocked(source, "east-hpc")
+		m.hasSample, m.emaBps, m.lastObserved = true, 10<<20, *now
+	}
+	p.MarkSourceNetworkFailure("earthcare", "east-hpc")
+	if !p.Snapshot()[0].BlockedBySource["earthcare"] || p.Snapshot()[0].BlockedBySource["modis"] {
+		t.Fatalf("network failure was not isolated by source: %+v", p.Snapshot()[0])
+	}
+	if route, release, err := p.Acquire(t.Context(), "earthcare"); err != nil || route.ID != "direct" {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("earthcare did not leave the cooled route: route=%+v err=%v", route, err)
+	} else {
+		release()
+	}
+	route, release, err := p.Acquire(t.Context(), "modis")
+	if err != nil || route.ID != "east-hpc" {
+		t.Fatalf("healthy source lost East-HPC after another source failed: route=%+v err=%v", route, err)
+	}
+	release()
+}
+
+func TestPrimaryHTTPFailureCoolsOnlyTheFailedSource(t *testing.T) {
+	p, _ := newTimedPool(&Config{Routes: []Route{
+		{ID: "east-hpc", PublicIP: "192.0.2.1"},
+		{ID: "direct", PublicIP: "192.0.2.2"},
+	}}, time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC))
+	p.MarkSourceFailure("earthcare", "east-hpc", 504)
+	rows := p.Snapshot()
+	if !rows[0].BlockedBySource["earthcare"] || rows[0].BlockedBySource["modis"] {
+		t.Fatalf("primary HTTP failure was not isolated: %+v", rows[0])
+	}
+	route, release, err := p.Acquire(t.Context(), "earthcare")
+	if err != nil || route.ID != "direct" {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("EarthCARE did not switch after 504: route=%+v err=%v", route, err)
+	}
+	release()
+}
+
 type egressLogBuffer struct{ bytes.Buffer }
 
 func captureEgressLogs(t *testing.T) *egressLogBuffer {
@@ -566,6 +614,23 @@ func TestAdaptiveRelayPreferenceForAllSources(t *testing.T) {
 				t.Fatalf("got %+v, want %s", choice, tc.want)
 			}
 		})
+	}
+}
+
+func TestEastHPCIsSelectedWhenHealthyForEarthCARE(t *testing.T) {
+	p, now := newTimedPool(&Config{Routes: []Route{
+		{ID: "direct", PublicIP: "192.0.2.1"},
+		{ID: "east-hpc", PublicIP: "192.0.2.2"},
+	}}, time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC))
+	m := p.metricLocked("earthcare", "east-hpc")
+	m.hasSample, m.emaBps, m.lastObserved = true, 5<<20, *now
+	route, release, err := p.Acquire(t.Context(), "earthcare")
+	if err != nil || route.ID != "east-hpc" {
+		t.Fatalf("healthy East-HPC was not selected: route=%+v err=%v", route, err)
+	}
+	release()
+	if !p.Snapshot()[1].PreferredBySrc["earthcare"] {
+		t.Fatal("healthy East-HPC was not reported as preferred")
 	}
 }
 
