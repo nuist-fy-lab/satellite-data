@@ -338,11 +338,12 @@ func (h *HTTP) segmentSizeFor(task model.Task) int64 {
 	case "era5":
 		return h.segmentSize
 	case "earthcare":
-		// MAAP is more stable with two long-lived 64 MiB ranges. Smaller
-		// chunks create request gaps and can leave a stream idle long enough
-		// to hit the upstream read timeout.
+		// Keep the two task-level CRM slots while filling the four-channel
+		// East-HPC tunnel with several stable Range requests per asset.
+		// 32 MiB gives the current EarthCARE assets enough parallelism without
+		// the request churn of smaller chunks.
 		if task.Size >= 64<<20 {
-			return 64 << 20
+			return 32 << 20
 		}
 		return 0
 	case "cams", "gee":
