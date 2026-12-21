@@ -574,7 +574,7 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			flow.addBytes(n)
 		})
 		if err != nil {
-			flow.finish(false, ctx.Err() == nil && isCongestion(err), provider.TransferConcurrency)
+			flow.finish(false, ctx.Err() == nil && providerCongested(provider, err), provider.TransferConcurrency)
 			if ctx.Err() != nil {
 				// Recover will requeue this claim with its partial file intact.
 				return
@@ -682,6 +682,17 @@ func (r *Runtime) scheduleTransferRetry(ctx context.Context, source string, task
 	}
 	slog.Info("schedule download retry", "provider", source, "task", task.ID,
 		"attempt", task.Attempts, "delay", decision.delay, "error", cause)
+}
+
+func providerCongested(provider config.Provider, err error) bool {
+	// EarthCARE is pinned to one two-slot CRM exit. A transient upstream
+	// failure already cools that route and retries the task. Halving the only
+	// two slots here makes recovery unnecessarily serial and takes eight clean
+	// completions to restore the second slot.
+	if provider.SourceID == "earthcare" && provider.TransferConcurrency <= 2 {
+		return false
+	}
+	return isCongestion(err)
 }
 
 func isCredentialFailure(err error) bool {

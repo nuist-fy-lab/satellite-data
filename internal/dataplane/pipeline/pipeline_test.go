@@ -383,6 +383,17 @@ func TestCongestionClassification(t *testing.T) {
 	}
 }
 
+func TestEarthCARETransientCongestionKeepsTwoTransferSlots(t *testing.T) {
+	earthcare := config.Provider{SourceID: "earthcare", TransferConcurrency: 2}
+	if providerCongested(earthcare, &transfer.HTTPError{Status: http.StatusGatewayTimeout}) {
+		t.Fatal("EarthCARE transient failure must preserve its two configured slots")
+	}
+	other := config.Provider{SourceID: "modis", TransferConcurrency: 8}
+	if !providerCongested(other, &transfer.HTTPError{Status: http.StatusGatewayTimeout}) {
+		t.Fatal("other providers must retain congestion backoff")
+	}
+}
+
 func TestHighCeilingBurst502CutsOncePerEpochAndSustainedCongestionStillHalves(t *testing.T) {
 	now := time.Now()
 	flow := &providerFlow{limit: 72, initial: 36, active: 10, gap: 200 * time.Millisecond}
