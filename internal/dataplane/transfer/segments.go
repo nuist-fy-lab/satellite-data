@@ -26,6 +26,51 @@ var errNoRanges = errors.New("object cannot be safely segmented")
 
 const earthCARERangeProbeTimeout = 10 * time.Second
 
+func rangeValidator(header http.Header) (string, bool) {
+	if tag := header.Get("ETag"); strongETag(tag) {
+		return "etag:" + tag, true
+	}
+	if modified := strings.TrimSpace(header.Get("Last-Modified")); modified != "" {
+		return "last-modified:" + modified, true
+	}
+	return "", false
+}
+
+func rangeValidatorValue(tag string) (string, bool) {
+	if strings.HasPrefix(tag, "etag:") {
+		return strings.TrimPrefix(tag, "etag:"), true
+	}
+	if strings.HasPrefix(tag, "last-modified:") {
+		return strings.TrimPrefix(tag, "last-modified:"), true
+	}
+	// Keep accepting checkpoints written by versions that stored a raw ETag.
+	if strongETag(tag) {
+		return tag, true
+	}
+	return "", false
+}
+
+func normalizeRangeValidator(tag string) string {
+	if strings.HasPrefix(tag, "etag:") || strings.HasPrefix(tag, "last-modified:") {
+		return tag
+	}
+	if strongETag(tag) {
+		return "etag:" + tag
+	}
+	return tag
+}
+
+func matchesRangeValidator(header http.Header, tag string) bool {
+	expected, ok := rangeValidatorValue(tag)
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(tag, "last-modified:") {
+		return strings.TrimSpace(header.Get("Last-Modified")) == expected
+	}
+	return header.Get("ETag") == expected
+}
+
 // Nest the identity so an older downloader never appends to a sparse file.
 type segmentPlan struct {
 	Object partIdentity
@@ -51,7 +96,7 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 	if err != nil {
 		return DownloadResult{}, err
 	}
-	tag := probe.Header.Get("ETag")
+	tag, hasValidator := rangeValidator(probe.Header)
 	start, end, size, ok := parseContentRange(probe.Header.Get("Content-Range"))
 	var n int64
 	var readErr error
@@ -65,13 +110,13 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 	if readErr != nil {
 		return DownloadResult{}, readErr
 	}
-	if probe.StatusCode != 206 || !strongETag(tag) {
+	if probe.StatusCode != 206 || !hasValidator {
 		return DownloadResult{}, errNoRanges
 	}
 	if task.SourceID != "era5" && ok && size == 0 {
 		return DownloadResult{}, errNoRanges
 	}
-	if n != 1 || !ok || start != 0 || end != 0 || (task.SourceID == "era5" && size != task.Size) || strongETag(task.ETag) && task.ETag != tag {
+	if n != 1 || !ok || start != 0 || end != 0 || (task.SourceID == "era5" && size != task.Size) || strongETag(task.ETag) && tag != "etag:"+task.ETag {
 		return DownloadResult{}, &IntegrityError{Detail: "range probe does not match expected object"}
 	}
 	// Satellite catalog sizes may be rounded. Pin all ranges to the
@@ -83,9 +128,13 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 		data, _ := os.ReadFile(meta)
 		var old segmentPlan
 		var stream partIdentity
-		if json.Unmarshal(data, &old) == nil && old.Object == plan.Object && old.Chunk == plan.Chunk && old.Done != nil && old.Prefix >= 0 && old.Prefix <= existing && existing <= size {
+		oldErr := json.Unmarshal(data, &old)
+		old.Object.ETag = normalizeRangeValidator(old.Object.ETag)
+		streamErr := json.Unmarshal(data, &stream)
+		stream.ETag = normalizeRangeValidator(stream.ETag)
+		if oldErr == nil && old.Object == plan.Object && old.Chunk == plan.Chunk && old.Done != nil && old.Prefix >= 0 && old.Prefix <= existing && existing <= size {
 			plan = old
-		} else if json.Unmarshal(data, &stream) == nil && stream == plan.Object && existing < size {
+		} else if streamErr == nil && stream == plan.Object && existing < size {
 			plan.Prefix = existing
 		} else if err := discardPart(path, meta); err != nil {
 			return DownloadResult{}, err
@@ -322,7 +371,11 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 	idle := newIdleWatchdog(timeout, cancel)
 	defer idle.Stop()
 	span := fmt.Sprintf("bytes=%d-%d", off, off+length-1)
-	resp, err := h.get(ctx, task.URL, span, tag, a)
+	ifRange, ok := rangeValidatorValue(tag)
+	if !ok {
+		return "", errNoRanges
+	}
+	resp, err := h.get(ctx, task.URL, span, ifRange, a)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", context.Cause(ctx)
@@ -330,7 +383,7 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 200 && resp.Header.Get("ETag") != "" && resp.Header.Get("ETag") != tag {
+	if resp.StatusCode == 200 && !matchesRangeValidator(resp.Header, tag) && (resp.Header.Get("ETag") != "" || resp.Header.Get("Last-Modified") != "") {
 		return "", &IntegrityError{Detail: "object changed during segmented transfer"}
 	}
 	if resp.StatusCode == 200 || resp.StatusCode == 416 {
@@ -341,7 +394,7 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 	}
 	start, end, size, ok := parseContentRange(resp.Header.Get("Content-Range"))
 	encoding := resp.Header.Get("Content-Encoding")
-	if !ok || start != off || end != off+length-1 || size != task.Size || resp.Header.Get("ETag") != tag || resp.ContentLength >= 0 && resp.ContentLength != length || encoding != "" && !strings.EqualFold(encoding, "identity") {
+	if !ok || start != off || end != off+length-1 || size != task.Size || !matchesRangeValidator(resp.Header, tag) || resp.ContentLength >= 0 && resp.ContentLength != length || encoding != "" && !strings.EqualFold(encoding, "identity") {
 		return "", &IntegrityError{Detail: "segment identity or range mismatch"}
 	}
 	slow := newThroughputWatchdog(h.segmentPolicy(attempt), cancel)

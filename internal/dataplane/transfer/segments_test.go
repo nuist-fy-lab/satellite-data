@@ -249,6 +249,55 @@ func TestEarthCARERangeProbeTimeoutFallsBack(t *testing.T) {
 	}
 }
 
+func TestRangeValidatorUsesLastModifiedWhenETagIsAbsent(t *testing.T) {
+	header := make(http.Header)
+	header.Set("Last-Modified", "Tue, 30 Dec 2025 17:33:46 GMT")
+	tag, ok := rangeValidator(header)
+	if !ok || tag != "last-modified:Tue, 30 Dec 2025 17:33:46 GMT" {
+		t.Fatalf("validator=%q ok=%v", tag, ok)
+	}
+	if value, ok := rangeValidatorValue(tag); !ok || value != "Tue, 30 Dec 2025 17:33:46 GMT" {
+		t.Fatalf("if-range=%q ok=%v", value, ok)
+	}
+	if !matchesRangeValidator(header, tag) {
+		t.Fatal("last-modified validator did not match")
+	}
+}
+
+func TestSegmentsAcceptLastModifiedValidator(t *testing.T) {
+	data := []byte("abcdefghijklmnopqrstuvwxyz0123456789")
+	modified := "Tue, 30 Dec 2025 17:33:46 GMT"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Last-Modified", modified)
+		span := r.Header.Get("Range")
+		if span == "" {
+			_, _ = w.Write(data)
+			return
+		}
+		var start, end int
+		if _, err := fmt.Sscanf(span, "bytes=%d-%d", &start, &end); err != nil || span != "bytes=0-0" && r.Header.Get("If-Range") != modified {
+			http.Error(w, "invalid range", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[start : end+1])
+	}))
+	defer server.Close()
+	client := NewHTTP(server.Client())
+	client.segmentSize = 4
+	task := model.Task{ID: 9, TaskSpec: model.TaskSpec{SourceID: "era5", Name: "last-modified.grib", URL: server.URL, Size: int64(len(data))}}
+	result, err := client.Download(t.Context(), task, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(result.Path)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("got=%q err=%v", got, err)
+	}
+}
+
 func TestCDSSegmentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
