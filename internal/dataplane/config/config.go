@@ -65,7 +65,10 @@ func Load() Config {
 		provider("iasi-ng", true, 2, 2, 10*time.Minute),
 		// MAAP HTTP assets use the shared ranged-transfer path. JAXA SFTP
 		// assets remain single-stream because segmentSizeFor excludes SFTP.
-		provider("earthcare", true, 4, 8, 10*time.Minute),
+		// CRM measurements are stable with two 64 MiB HTTP ranges. More
+		// concurrent EarthCARE streams time out on MAAP, so keep this source
+		// at a provider-wide ceiling instead of multiplying by every egress IP.
+		provider("earthcare", true, 2, 2, 10*time.Minute),
 		provider("calipso", true, 3, 3, 10*time.Minute),
 		provider("gpm", true, 2, 2, 30*time.Minute),
 		provider("sentinel", true, 2, 2, time.Hour),
@@ -98,7 +101,7 @@ func Load() Config {
 		for idx := range cfg.Providers {
 			p := &cfg.Providers[idx]
 			// CDSE limits parallel downloads by account across IPs.
-			if p.SourceID == "sentinel" {
+			if p.SourceID == "sentinel" || p.SourceID == "earthcare" {
 				continue
 			}
 			// Existing source-specific values are per-IP budgets. Do not inflate

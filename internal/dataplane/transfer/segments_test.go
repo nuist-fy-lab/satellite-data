@@ -217,10 +217,10 @@ func TestEarthCAREAdaptiveSegmentSize(t *testing.T) {
 		want int64
 	}{
 		{15 << 20, 0},
-		{16 << 20, 8 << 20},
-		{63 << 20, 8 << 20},
-		{64 << 20, 16 << 20},
-		{255 << 20, 16 << 20},
+		{16 << 20, 0},
+		{63 << 20, 0},
+		{64 << 20, 64 << 20},
+		{255 << 20, 64 << 20},
 		{256 << 20, 64 << 20},
 	} {
 		got := client.segmentSizeFor(model.Task{TaskSpec: model.TaskSpec{SourceID: "earthcare", Size: tc.size}})

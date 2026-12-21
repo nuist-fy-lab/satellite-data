@@ -338,20 +338,13 @@ func (h *HTTP) segmentSizeFor(task model.Task) int64 {
 	case "era5":
 		return h.segmentSize
 	case "earthcare":
-		// EarthCARE MAAP assets are commonly 30–70 MiB. A fixed 64 MiB
-		// chunk leaves most of them single-stream, so size the chunks to
-		// expose a bounded amount of parallelism without creating dozens of
-		// requests for a large product.
-		switch {
-		case task.Size >= 256<<20:
+		// MAAP is more stable with two long-lived 64 MiB ranges. Smaller
+		// chunks create request gaps and can leave a stream idle long enough
+		// to hit the upstream read timeout.
+		if task.Size >= 64<<20 {
 			return 64 << 20
-		case task.Size >= 64<<20:
-			return 16 << 20
-		case task.Size >= 16<<20:
-			return 8 << 20
-		default:
-			return 0
 		}
+		return 0
 	case "cams", "gee":
 		return 0
 	}
