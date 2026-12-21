@@ -9,6 +9,7 @@
   "version": 1,
   "providers": {
     "earthcare": {
+      "minimum_transfer_concurrency": 4,
       "initial_transfer_concurrency": 4,
       "transfer_concurrency": 4,
       "verify_concurrency": 10,

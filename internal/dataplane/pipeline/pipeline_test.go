@@ -136,6 +136,16 @@ func TestProviderFlowAdaptsWithinCeiling(t *testing.T) {
 	}
 }
 
+func TestProviderFlowRespectsMinimumConcurrency(t *testing.T) {
+	now := time.Now()
+	flow := &providerFlow{limit: 4, minimum: 4, initial: 4, active: 4, gap: 200 * time.Millisecond}
+	flow.finishAt(now, false, true, 4)
+	limit, _, _, _ := flow.snapshot()
+	if limit != 4 {
+		t.Fatalf("congestion reduced below configured minimum: %d", limit)
+	}
+}
+
 func TestArchiveReadbackRateIsSeparateFromDownloadRate(t *testing.T) {
 	now := time.Now()
 	flow := &providerFlow{lastSample: now, now: func() time.Time { return now }}

@@ -66,6 +66,7 @@ type ArchiveProofQuery struct {
 type ProviderStatus struct {
 	SourceID                   string         `json:"source_id"`
 	Enabled                    bool           `json:"enabled"`
+	MinimumTransferConcurrency int            `json:"minimum_transfer_concurrency"`
 	InitialTransferConcurrency int            `json:"initial_transfer_concurrency"`
 	TransferConcurrency        int            `json:"transfer_concurrency"`
 	VerifyConcurrency          int            `json:"verify_concurrency"`

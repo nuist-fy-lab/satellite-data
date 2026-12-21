@@ -76,20 +76,20 @@ func (r *Runtime) ArchiveRelativeDir(source, relativeDir string) string {
 
 type providerFlow struct {
 	sync.Mutex
-	limit, initial, active, successes int
-	bytes, lastBytes                  int64
-	archiveBytes, lastArchiveBytes    int64
-	lastSample                        time.Time
-	rate, archiveRate                 float64
-	gap                               time.Duration
-	nextStart                         time.Time
-	errorRate                         float64
-	normalTransferRates               []float64
-	probeAt                           time.Time
-	probeBytes                        int64
-	probeBlockedUntil                 time.Time
-	lastCongestionCut                 time.Time
-	now                               func() time.Time
+	limit, minimum, initial, active, successes int
+	bytes, lastBytes                           int64
+	archiveBytes, lastArchiveBytes             int64
+	lastSample                                 time.Time
+	rate, archiveRate                          float64
+	gap                                        time.Duration
+	nextStart                                  time.Time
+	errorRate                                  float64
+	normalTransferRates                        []float64
+	probeAt                                    time.Time
+	probeBytes                                 int64
+	probeBlockedUntil                          time.Time
+	lastCongestionCut                          time.Time
+	now                                        func() time.Time
 }
 
 const (
@@ -179,7 +179,7 @@ func (f *providerFlow) finishAt(now time.Time, success, congested bool, ceiling 
 		}
 		if f.errorRate >= 0.2 {
 			if ceiling <= 8 || f.lastCongestionCut.IsZero() || now.Sub(f.lastCongestionCut) >= congestionCutEpoch {
-				f.limit = max(1, f.limit/2)
+				f.limit = max(max(1, f.minimum), f.limit/2)
 				f.gap = min(5*time.Second, max(100*time.Millisecond, f.gap*2))
 				if next := now.Add(f.gap); next.After(f.nextStart) {
 					f.nextStart = next
@@ -331,8 +331,9 @@ func New(cfg config.Config, state *store.Store, accessManager *access.Manager) (
 			return nil, fmt.Errorf("duplicate provider %q", item.SourceID)
 		}
 		providers[item.SourceID] = item
-		initial := max(1, min(item.InitialTransferConcurrency, item.TransferConcurrency))
-		flows[item.SourceID] = &providerFlow{limit: initial, initial: initial,
+		minimum := max(1, min(item.MinimumTransferConcurrency, item.TransferConcurrency))
+		initial := max(minimum, min(item.InitialTransferConcurrency, item.TransferConcurrency))
+		flows[item.SourceID] = &providerFlow{limit: initial, minimum: minimum, initial: initial,
 			gap: 200 * time.Millisecond, lastSample: time.Now(), probeAt: time.Now()}
 	}
 	return &Runtime{
@@ -449,8 +450,10 @@ func (r *Runtime) ReloadDownloadConfig() error {
 		r.provider[source] = current
 		flow := r.flows[source]
 		flow.Lock()
-		flow.initial = min(updated.InitialTransferConcurrency, updated.TransferConcurrency)
+		flow.minimum = min(updated.MinimumTransferConcurrency, updated.TransferConcurrency)
+		flow.initial = max(flow.minimum, min(updated.InitialTransferConcurrency, updated.TransferConcurrency))
 		flow.limit = min(updated.TransferConcurrency, max(flow.initial, flow.limit))
+		flow.limit = max(flow.minimum, flow.limit)
 		flow.Unlock()
 	}
 	r.providerMu.Unlock()
@@ -484,6 +487,7 @@ func (r *Runtime) ProviderStatuses(ctx context.Context) ([]model.ProviderStatus,
 		status := model.ProviderStatus{
 			SourceID:                   item.SourceID,
 			Enabled:                    item.Enabled,
+			MinimumTransferConcurrency: item.MinimumTransferConcurrency,
 			InitialTransferConcurrency: item.InitialTransferConcurrency,
 			TransferConcurrency:        item.TransferConcurrency,
 			VerifyConcurrency:          item.VerifyConcurrency,
@@ -779,10 +783,9 @@ func (r *Runtime) scheduleTransferRetry(ctx context.Context, source string, task
 }
 
 func providerCongested(provider config.Provider, err error) bool {
-	// Keep a pinned EarthCARE route from becoming single-stream after it has
-	// already backed off to two or fewer active slots. The route cooldown and
-	// task retry still handle the transient failure.
-	if provider.SourceID == "earthcare" && provider.TransferConcurrency <= 2 {
+	// EarthCARE keeps its configured floor while the failed task retries its
+	// own Range checkpoint. Other sources retain the shared AIMD backoff.
+	if provider.SourceID == "earthcare" {
 		return false
 	}
 	return isCongestion(err)

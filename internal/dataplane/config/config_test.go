@@ -300,7 +300,7 @@ func TestLAADSSegmentRecycling(t *testing.T) {
 func TestEarthCAREUsesAdaptiveHTTPDefaults(t *testing.T) {
 	for _, p := range Load().Providers {
 		if p.SourceID == "earthcare" {
-			if p.InitialTransferConcurrency != 4 || p.TransferConcurrency != 4 || p.SegmentSizeBytes != 32<<20 || !p.LowThroughput.Enabled || !p.RecycleSlowSegments ||
+			if p.MinimumTransferConcurrency != 4 || p.InitialTransferConcurrency != 4 || p.TransferConcurrency != 4 || p.SegmentSizeBytes != 32<<20 || !p.LowThroughput.Enabled || !p.RecycleSlowSegments ||
 				p.LowThroughput.StartupGrace != 20*time.Second || p.LowThroughput.Window != 20*time.Second ||
 				p.LowThroughput.Sustain != 20*time.Second || p.LowThroughput.FloorBytesPerSecond != 512<<10 {
 				t.Fatalf("unexpected EarthCARE transfer defaults: %+v", p)
@@ -348,7 +348,7 @@ func TestDownloadConfigFileOverridesUnifiedParameters(t *testing.T) {
 			continue
 		}
 		if p.InitialTransferConcurrency != 4 || p.TransferConcurrency != 4 || p.VerifyConcurrency != 6 ||
-			p.RequestTimeout != 17*time.Minute || p.SegmentSizeBytes != 32<<20 ||
+			p.MinimumTransferConcurrency != 4 || p.RequestTimeout != 17*time.Minute || p.SegmentSizeBytes != 32<<20 ||
 			p.LowThroughput.Profile != "stable" || p.LowThroughput.StartupGrace != 25*time.Second ||
 			p.LowThroughput.Window != 30*time.Second || p.LowThroughput.Sustain != 35*time.Second ||
 			p.LowThroughput.FloorBytesPerSecond != 512<<10 || p.LowThroughput.BaselineFraction != 0.2 {

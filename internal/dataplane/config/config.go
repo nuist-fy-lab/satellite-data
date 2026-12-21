@@ -14,6 +14,7 @@ import (
 )
 
 type DownloadParameters struct {
+	MinimumTransferConcurrency int
 	InitialTransferConcurrency int
 	TransferConcurrency        int
 	VerifyConcurrency          int
@@ -184,11 +185,16 @@ func provider(source string, enabled bool, initialTransfers, maxTransfers int, t
 		grace, window, sustain = 20*time.Second, 20*time.Second, 20*time.Second
 		floor = 512 << 10
 	}
+	minimumTransfers := 1
+	if source == "earthcare" {
+		minimumTransfers = min(initialTransfers, transferConcurrency)
+	}
 	return Provider{
 		SourceID:    source,
 		ArchiveRoot: strings.TrimSpace(os.Getenv(prefix + "_ARCHIVE_ROOT")),
 		Enabled:     envBool(prefix+"_ENABLED", enabled),
 		DownloadParameters: DownloadParameters{
+			MinimumTransferConcurrency: envInt(prefix+"_MINIMUM_TRANSFER_CONCURRENCY", minimumTransfers, 1, transferConcurrency),
 			InitialTransferConcurrency: envInt(prefix+"_INITIAL_TRANSFER_CONCURRENCY", min(initialTransfers, transferConcurrency), 1, transferConcurrency),
 			TransferConcurrency:        transferConcurrency,
 			VerifyConcurrency:          envInt(prefix+"_VERIFY_CONCURRENCY", 10, 1, 32),
@@ -229,6 +235,7 @@ type downloadConfigFile struct {
 
 type downloadProviderFile struct {
 	Enabled                    *bool                      `json:"enabled,omitempty"`
+	MinimumTransferConcurrency *int                       `json:"minimum_transfer_concurrency,omitempty"`
 	InitialTransferConcurrency *int                       `json:"initial_transfer_concurrency,omitempty"`
 	TransferConcurrency        *int                       `json:"transfer_concurrency,omitempty"`
 	VerifyConcurrency          *int                       `json:"verify_concurrency,omitempty"`
@@ -286,6 +293,9 @@ func applyDownloadProviderFile(provider *Provider, override downloadProviderFile
 	if override.InitialTransferConcurrency != nil {
 		provider.InitialTransferConcurrency = *override.InitialTransferConcurrency
 	}
+	if override.MinimumTransferConcurrency != nil {
+		provider.MinimumTransferConcurrency = *override.MinimumTransferConcurrency
+	}
 	if override.TransferConcurrency != nil {
 		provider.TransferConcurrency = *override.TransferConcurrency
 	}
@@ -339,6 +349,7 @@ func applyDownloadProviderFile(provider *Provider, override downloadProviderFile
 	}
 	policy := provider.LowThroughput
 	if provider.TransferConcurrency < 1 || provider.TransferConcurrency > 128 ||
+		provider.MinimumTransferConcurrency < 1 || provider.MinimumTransferConcurrency > provider.TransferConcurrency ||
 		provider.InitialTransferConcurrency < 1 || provider.InitialTransferConcurrency > provider.TransferConcurrency ||
 		provider.VerifyConcurrency < 1 || provider.VerifyConcurrency > 32 || provider.SegmentSizeBytes < 0 ||
 		policy.StartupGrace <= 0 || policy.Window <= 0 || policy.Sustain <= 0 ||
