@@ -216,6 +216,37 @@ func TestProviderFlowCanGrowAboveInitialLimit(t *testing.T) {
 	}
 }
 
+func TestReloadDownloadConfigUpdatesProviderAndFlow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "download-parameters.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"providers":{"modis":{"initial_transfer_concurrency":4,"transfer_concurrency":4,"verify_concurrency":3,"segment_size_bytes":16777216,"request_timeout":"12m"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SATDOWN_DOWNLOAD_CONFIG_FILE", path)
+	runtime := &Runtime{
+		provider: map[string]config.Provider{
+			"modis": {SourceID: "modis", Enabled: true, DownloadParameters: config.DownloadParameters{
+				InitialTransferConcurrency: 1, TransferConcurrency: 1, VerifyConcurrency: 1,
+			}},
+		},
+		flows: map[string]*providerFlow{"modis": {initial: 1, limit: 1}},
+	}
+	if err := runtime.ReloadDownloadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	provider, ok := runtime.Provider("modis")
+	if !ok {
+		t.Fatal("reloaded provider missing")
+	}
+	if provider.InitialTransferConcurrency != 4 || provider.TransferConcurrency != 4 || provider.VerifyConcurrency != 3 ||
+		provider.SegmentSizeBytes != 16<<20 || provider.RequestTimeout != 12*time.Minute {
+		t.Fatalf("provider parameters were not hot reloaded: %+v", provider)
+	}
+	limit, _, _, _ := runtime.flows["modis"].snapshot()
+	if limit != 4 {
+		t.Fatalf("adaptive flow limit=%d, want 4 after hot reload", limit)
+	}
+}
+
 func TestMODISExploresDuringLongSlowTransfersWithoutCompletedFiles(t *testing.T) {
 	now := time.Now()
 	flow := &providerFlow{
@@ -384,11 +415,11 @@ func TestCongestionClassification(t *testing.T) {
 }
 
 func TestEarthCARETransientCongestionKeepsTwoTransferSlots(t *testing.T) {
-	earthcare := config.Provider{SourceID: "earthcare", TransferConcurrency: 2}
+	earthcare := config.Provider{SourceID: "earthcare", DownloadParameters: config.DownloadParameters{TransferConcurrency: 2}}
 	if providerCongested(earthcare, &transfer.HTTPError{Status: http.StatusGatewayTimeout}) {
 		t.Fatal("EarthCARE transient failure must preserve its two configured slots")
 	}
-	other := config.Provider{SourceID: "modis", TransferConcurrency: 8}
+	other := config.Provider{SourceID: "modis", DownloadParameters: config.DownloadParameters{TransferConcurrency: 8}}
 	if !providerCongested(other, &transfer.HTTPError{Status: http.StatusGatewayTimeout}) {
 		t.Fatal("other providers must retain congestion backoff")
 	}
@@ -464,7 +495,7 @@ func TestPausedTransfersStillPromoteStagedFiles(t *testing.T) {
 	cfg := config.Config{
 		TransfersPaused: true,
 		ArchiveRoot:     filepath.Join(root, "archive"),
-		Providers:       []config.Provider{{SourceID: "modis", Enabled: true, TransferConcurrency: 2, VerifyConcurrency: 1}},
+		Providers:       []config.Provider{{SourceID: "modis", Enabled: true, DownloadParameters: config.DownloadParameters{TransferConcurrency: 2, VerifyConcurrency: 1}}},
 	}
 	if err := os.Mkdir(cfg.ArchiveRoot, 0o700); err != nil {
 		t.Fatal(err)
@@ -541,7 +572,7 @@ func TestTransfersWaitForCentralAndResumePartialFile(t *testing.T) {
 	}
 	cfg := config.Config{
 		DownloadRoot: root,
-		Providers:    []config.Provider{{SourceID: "modis", Enabled: true, TransferConcurrency: 1}},
+		Providers:    []config.Provider{{SourceID: "modis", Enabled: true, DownloadParameters: config.DownloadParameters{TransferConcurrency: 1}}},
 	}
 	runtime, err := New(cfg, db, manager)
 	if err != nil {

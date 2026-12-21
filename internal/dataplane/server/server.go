@@ -28,6 +28,7 @@ func New(state *store.Store, runtime *pipeline.Runtime) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /v1/providers", s.providers)
+	mux.HandleFunc("POST /v1/config/reload", s.reloadConfig)
 	mux.HandleFunc("POST /v1/tasks", s.enqueue)
 	mux.HandleFunc("POST /v1/tasks/adopt-verified", s.adoptVerified)
 	mux.HandleFunc("GET /v1/tasks", s.tasks)
@@ -42,6 +43,19 @@ func New(state *store.Store, runtime *pipeline.Runtime) http.Handler {
 		})
 	}
 	return withHeaders(mux)
+}
+
+func (s *Server) reloadConfig(w http.ResponseWriter, r *http.Request) {
+	if err := s.pipeline.ReloadDownloadConfig(); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	providers, err := s.pipeline.ProviderStatuses(r.Context())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reloaded": true, "providers": providers})
 }
 
 func (s *Server) reservedCapacity(w http.ResponseWriter, r *http.Request) {

@@ -66,8 +66,14 @@ type ArchiveProofQuery struct {
 type ProviderStatus struct {
 	SourceID                   string         `json:"source_id"`
 	Enabled                    bool           `json:"enabled"`
+	InitialTransferConcurrency int            `json:"initial_transfer_concurrency"`
 	TransferConcurrency        int            `json:"transfer_concurrency"`
 	VerifyConcurrency          int            `json:"verify_concurrency"`
+	RequestTimeout             string         `json:"request_timeout"`
+	SegmentSizeBytes           int64          `json:"segment_size_bytes"`
+	RecycleSlowSegments        bool           `json:"recycle_slow_segments"`
+	LowThroughputProfile       string         `json:"low_throughput_profile"`
+	LowThroughputEnabled       bool           `json:"low_throughput_enabled"`
 	AdaptiveConcurrency        int            `json:"adaptive_concurrency"`
 	ActiveTransfers            int            `json:"active_transfers"`
 	BytesPerSecond             float64        `json:"bytes_per_second"`

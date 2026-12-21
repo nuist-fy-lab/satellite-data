@@ -30,18 +30,19 @@ import (
 )
 
 type Runtime struct {
-	cfg      config.Config
-	store    *store.Store
-	access   *access.Manager
-	provider map[string]config.Provider
-	flows    map[string]*providerFlow
-	events   *archiveevent.Notifier
-	official *transfer.OfficialResolver
-	wg       sync.WaitGroup
+	providerMu sync.RWMutex
+	cfg        config.Config
+	store      *store.Store
+	access     *access.Manager
+	provider   map[string]config.Provider
+	flows      map[string]*providerFlow
+	events     *archiveevent.Notifier
+	official   *transfer.OfficialResolver
+	wg         sync.WaitGroup
 }
 
 func (r *Runtime) ArchiveRootFor(source string) (string, error) {
-	p, ok := r.provider[source]
+	p, ok := r.Provider(source)
 	if !ok || !p.Enabled {
 		return "", fmt.Errorf("archive provider %s unavailable", source)
 	}
@@ -347,45 +348,61 @@ func (r *Runtime) Run(ctx context.Context) {
 		defer r.wg.Done()
 		r.events.Run(ctx)
 	}()
-	for _, item := range r.cfg.Providers {
-		if !item.Enabled {
-			continue
+	for _, item := range r.providerSnapshot() {
+		r.wg.Add(1)
+		go r.providerSupervisor(ctx, item.SourceID)
+	}
+}
+
+func (r *Runtime) providerSupervisor(ctx context.Context, source string) {
+	defer r.wg.Done()
+	transferWorkers, verifyWorkers := 0, 0
+	transferTicker := time.NewTicker(250 * time.Millisecond)
+	probeTicker := time.NewTicker(5 * time.Second)
+	defer transferTicker.Stop()
+	defer probeTicker.Stop()
+	for {
+		item, ok := r.Provider(source)
+		if !ok {
+			return
 		}
-		item := item
-		if !r.cfg.TransfersPaused && item.TransferConcurrency > 1 {
+		transferLimit := 0
+		if !r.cfg.TransfersPaused && item.Enabled {
+			transferLimit = item.TransferConcurrency
+		}
+		for transferWorkers < transferLimit {
+			worker := transferWorkers
+			transferWorkers++
 			r.wg.Add(1)
-			go func() {
+			go func(worker int) {
 				defer r.wg.Done()
-				ticker := time.NewTicker(5 * time.Second)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case now := <-ticker.C:
-						before, after, rate := r.flows[item.SourceID].probeProgress(now, item.TransferConcurrency)
-						if after > before {
-							slog.Info("adaptive concurrency grows on useful in-flight progress",
-								"provider", item.SourceID, "from", before, "to", after, "ceiling", item.TransferConcurrency,
-								"aggregate_bytes_per_second", rate)
-						}
-					}
+				r.transferLoop(ctx, source, worker)
+			}(worker)
+		}
+		verifyLimit := 0
+		if item.Enabled {
+			verifyLimit = item.VerifyConcurrency
+		}
+		for verifyWorkers < verifyLimit {
+			worker := verifyWorkers
+			verifyWorkers++
+			r.wg.Add(1)
+			go func(worker int) {
+				defer r.wg.Done()
+				r.verifyLoop(ctx, source, worker)
+			}(worker)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-probeTicker.C:
+			if item.Enabled && item.TransferConcurrency > 1 {
+				before, after, rate := r.flows[source].probeProgress(now, item.TransferConcurrency)
+				if after > before {
+					slog.Info("adaptive concurrency grows on useful in-flight progress", "provider", source, "from", before, "to", after, "ceiling", item.TransferConcurrency, "aggregate_bytes_per_second", rate)
 				}
-			}()
-		}
-		for worker := 0; !r.cfg.TransfersPaused && worker < item.TransferConcurrency; worker++ {
-			r.wg.Add(1)
-			go func(worker int) {
-				defer r.wg.Done()
-				r.transferLoop(ctx, item, worker)
-			}(worker)
-		}
-		for worker := 0; worker < item.VerifyConcurrency; worker++ {
-			r.wg.Add(1)
-			go func(worker int) {
-				defer r.wg.Done()
-				r.verifyLoop(ctx, item, worker)
-			}(worker)
+			}
+		case <-transferTicker.C:
 		}
 	}
 }
@@ -395,8 +412,58 @@ func (r *Runtime) Wait() {
 }
 
 func (r *Runtime) Provider(sourceID string) (config.Provider, bool) {
+	r.providerMu.RLock()
+	defer r.providerMu.RUnlock()
 	item, ok := r.provider[sourceID]
 	return item, ok
+}
+
+func (r *Runtime) providerSnapshot() []config.Provider {
+	r.providerMu.RLock()
+	defer r.providerMu.RUnlock()
+	out := make([]config.Provider, 0, len(r.provider))
+	for _, item := range r.provider {
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SourceID < out[j].SourceID })
+	return out
+}
+
+func (r *Runtime) ReloadDownloadConfig() error {
+	next := config.Load()
+	if next.EgressConfigError != nil {
+		return next.EgressConfigError
+	}
+	if next.DownloadConfigError != nil {
+		return next.DownloadConfigError
+	}
+	r.providerMu.Lock()
+	for source, current := range r.provider {
+		updated, ok := nextProvider(next.Providers, source)
+		if !ok {
+			r.providerMu.Unlock()
+			return fmt.Errorf("reloaded configuration removed provider %q", source)
+		}
+		current.Enabled = updated.Enabled
+		current.DownloadParameters = updated.DownloadParameters
+		r.provider[source] = current
+		flow := r.flows[source]
+		flow.Lock()
+		flow.initial = min(updated.InitialTransferConcurrency, updated.TransferConcurrency)
+		flow.limit = min(updated.TransferConcurrency, max(flow.initial, flow.limit))
+		flow.Unlock()
+	}
+	r.providerMu.Unlock()
+	return nil
+}
+
+func nextProvider(providers []config.Provider, source string) (config.Provider, bool) {
+	for _, item := range providers {
+		if item.SourceID == source {
+			return item, true
+		}
+	}
+	return config.Provider{}, false
 }
 
 func (r *Runtime) ProviderStatuses(ctx context.Context) ([]model.ProviderStatus, error) {
@@ -405,8 +472,9 @@ func (r *Runtime) ProviderStatuses(ctx context.Context) ([]model.ProviderStatus,
 		return nil, err
 	}
 	configured := r.access.ConfiguredProviders(ctx)
-	out := make([]model.ProviderStatus, 0, len(r.cfg.Providers))
-	for _, item := range r.cfg.Providers {
+	providers := r.providerSnapshot()
+	out := make([]model.ProviderStatus, 0, len(providers))
+	for _, item := range providers {
 		counts := maps.Clone(bySource[item.SourceID])
 		if counts == nil {
 			counts = map[string]int{}
@@ -414,10 +482,22 @@ func (r *Runtime) ProviderStatuses(ctx context.Context) ([]model.ProviderStatus,
 		limit, _, rate, archiveRate := r.flows[item.SourceID].snapshot()
 		active := providerActiveTransfers(counts)
 		status := model.ProviderStatus{
-			SourceID: item.SourceID, Enabled: item.Enabled,
-			TransferConcurrency: item.TransferConcurrency, VerifyConcurrency: item.VerifyConcurrency,
-			AdaptiveConcurrency: limit, ActiveTransfers: active, BytesPerSecond: rate,
-			AuthRef: item.AuthRef, AuthConfigured: configured[item.SourceID], States: counts,
+			SourceID:                   item.SourceID,
+			Enabled:                    item.Enabled,
+			InitialTransferConcurrency: item.InitialTransferConcurrency,
+			TransferConcurrency:        item.TransferConcurrency,
+			VerifyConcurrency:          item.VerifyConcurrency,
+			RequestTimeout:             item.RequestTimeout.String(),
+			SegmentSizeBytes:           item.SegmentSizeBytes,
+			RecycleSlowSegments:        item.RecycleSlowSegments,
+			LowThroughputProfile:       item.LowThroughput.Profile,
+			LowThroughputEnabled:       item.LowThroughput.Enabled,
+			AdaptiveConcurrency:        limit,
+			ActiveTransfers:            active,
+			BytesPerSecond:             rate,
+			AuthRef:                    item.AuthRef,
+			AuthConfigured:             configured[item.SourceID],
+			States:                     counts,
 		}
 		if archiveRate > 0 || counts["archive_check"]+counts["archive_checking"] > 0 {
 			status.ArchiveCheckBytesPerSecond = &archiveRate
@@ -432,7 +512,7 @@ func providerActiveTransfers(counts map[string]int) int {
 }
 
 func (r *Runtime) ValidateTask(spec model.TaskSpec) error {
-	provider, ok := r.provider[spec.SourceID]
+	provider, ok := r.Provider(spec.SourceID)
 	if !ok {
 		return fmt.Errorf("unknown provider %q", spec.SourceID)
 	}
@@ -471,11 +551,25 @@ func (r *Runtime) ValidateTask(spec model.TaskSpec) error {
 	return nil
 }
 
-func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, worker int) {
-	poll := worknotify.NewWaiter(r.store.TransferWork(provider.SourceID))
+func (r *Runtime) transferLoop(ctx context.Context, source string, worker int) {
+	poll := worknotify.NewWaiter(r.store.TransferWork(source))
 	defer poll.Stop()
-	flow := r.flows[provider.SourceID]
-	for poll.Wait(ctx) {
+	flow := r.flows[source]
+	for {
+		provider, ok := r.Provider(source)
+		if !ok {
+			return
+		}
+		if !provider.Enabled || r.cfg.TransfersPaused || worker >= provider.TransferConcurrency {
+			poll.Idle(500 * time.Millisecond)
+			if !poll.Wait(ctx) {
+				return
+			}
+			continue
+		}
+		if !poll.Wait(ctx) {
+			return
+		}
 		// A task can enter waiting_auth whenever the centre reports no usable
 		// route. Anonymous providers such as GOES have an empty AuthRef, but
 		// still depend on the centre for direct/proxy routing. Release their
@@ -496,12 +590,12 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 		}
 
 		var task model.Task
-		var ok bool
+		var claimed bool
 		var err error
 		if centralUnavailable {
-			task, ok, err = r.store.ClaimEarthCAREArchiveCheck(ctx)
+			task, claimed, err = r.store.ClaimEarthCAREArchiveCheck(ctx)
 		} else {
-			task, ok, err = r.store.ClaimTransfer(ctx, provider.SourceID)
+			task, claimed, err = r.store.ClaimTransfer(ctx, provider.SourceID)
 		}
 		if err != nil {
 			flow.finish(false, false, provider.TransferConcurrency)
@@ -509,7 +603,7 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			poll.Reset(500 * time.Millisecond)
 			continue
 		}
-		if !ok {
+		if !claimed {
 			flow.finish(false, false, provider.TransferConcurrency)
 			if centralUnavailable {
 				poll.Reset(centralRetryDelay)
@@ -542,7 +636,7 @@ func (r *Runtime) transferLoop(ctx context.Context, provider config.Provider, wo
 			flow.finish(false, false, provider.TransferConcurrency)
 			return
 		}
-		transferClient := route.Transfer
+		transferClient := route.Transfer.WithSegmentSize(provider.SegmentSizeBytes)
 		if provider.LowThroughput.Enabled {
 			transferClient = transferClient.WithLowThroughput(transfer.LowThroughputPolicy{
 				StartupGrace: provider.LowThroughput.StartupGrace,
@@ -685,10 +779,9 @@ func (r *Runtime) scheduleTransferRetry(ctx context.Context, source string, task
 }
 
 func providerCongested(provider config.Provider, err error) bool {
-	// EarthCARE is pinned to one two-slot CRM exit. A transient upstream
-	// failure already cools that route and retries the task. Halving the only
-	// two slots here makes recovery unnecessarily serial and takes eight clean
-	// completions to restore the second slot.
+	// Keep a pinned EarthCARE route from becoming single-stream after it has
+	// already backed off to two or fewer active slots. The route cooldown and
+	// task retry still handle the transient failure.
 	if provider.SourceID == "earthcare" && provider.TransferConcurrency <= 2 {
 		return false
 	}
@@ -700,10 +793,24 @@ func isCredentialFailure(err error) bool {
 		strings.Contains(strings.ToLower(err.Error()), "token") && strings.Contains(strings.ToLower(err.Error()), "not configured")
 }
 
-func (r *Runtime) verifyLoop(ctx context.Context, provider config.Provider, worker int) {
-	poll := worknotify.NewWaiter(r.store.VerificationWork(provider.SourceID))
+func (r *Runtime) verifyLoop(ctx context.Context, source string, worker int) {
+	poll := worknotify.NewWaiter(r.store.VerificationWork(source))
 	defer poll.Stop()
-	for poll.Wait(ctx) {
+	for {
+		provider, ok := r.Provider(source)
+		if !ok {
+			return
+		}
+		if !provider.Enabled || worker >= provider.VerifyConcurrency {
+			poll.Idle(500 * time.Millisecond)
+			if !poll.Wait(ctx) {
+				return
+			}
+			continue
+		}
+		if !poll.Wait(ctx) {
+			return
+		}
 		task, ok, err := r.store.ClaimVerify(ctx, provider.SourceID)
 		if err != nil {
 			slog.Warn("claim provider verification", "provider", provider.SourceID, "worker", worker, "error", err)

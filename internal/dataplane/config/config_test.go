@@ -300,7 +300,7 @@ func TestLAADSSegmentRecycling(t *testing.T) {
 func TestEarthCAREUsesAdaptiveHTTPDefaults(t *testing.T) {
 	for _, p := range Load().Providers {
 		if p.SourceID == "earthcare" {
-			if p.InitialTransferConcurrency != 2 || p.TransferConcurrency != 2 || !p.LowThroughput.Enabled || !p.RecycleSlowSegments ||
+			if p.InitialTransferConcurrency != 4 || p.TransferConcurrency != 4 || p.SegmentSizeBytes != 32<<20 || !p.LowThroughput.Enabled || !p.RecycleSlowSegments ||
 				p.LowThroughput.StartupGrace != 20*time.Second || p.LowThroughput.Window != 20*time.Second ||
 				p.LowThroughput.Sustain != 20*time.Second || p.LowThroughput.FloorBytesPerSecond != 512<<10 {
 				t.Fatalf("unexpected EarthCARE transfer defaults: %+v", p)
@@ -309,4 +309,63 @@ func TestEarthCAREUsesAdaptiveHTTPDefaults(t *testing.T) {
 		}
 	}
 	t.Fatal("EarthCARE worker missing")
+}
+
+func TestDownloadConfigFileOverridesUnifiedParameters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "download-parameters.json")
+	data := `{
+  "version": 1,
+  "providers": {
+    "earthcare": {
+      "initial_transfer_concurrency": 4,
+      "transfer_concurrency": 4,
+      "verify_concurrency": 6,
+      "request_timeout": "17m",
+      "segment_size_bytes": 33554432,
+      "recycle_slow_segments": true,
+      "low_throughput": {
+        "profile": "stable",
+        "enabled": true,
+        "startup_grace": "25s",
+        "window": "30s",
+        "sustain": "35s",
+        "floor_bytes_per_second": 524288,
+        "baseline_fraction": 0.2
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SATDOWN_DOWNLOAD_CONFIG_FILE", path)
+	cfg := Load()
+	if cfg.DownloadConfigError != nil {
+		t.Fatal(cfg.DownloadConfigError)
+	}
+	for _, p := range cfg.Providers {
+		if p.SourceID != "earthcare" {
+			continue
+		}
+		if p.InitialTransferConcurrency != 4 || p.TransferConcurrency != 4 || p.VerifyConcurrency != 6 ||
+			p.RequestTimeout != 17*time.Minute || p.SegmentSizeBytes != 32<<20 ||
+			p.LowThroughput.Profile != "stable" || p.LowThroughput.StartupGrace != 25*time.Second ||
+			p.LowThroughput.Window != 30*time.Second || p.LowThroughput.Sustain != 35*time.Second ||
+			p.LowThroughput.FloorBytesPerSecond != 512<<10 || p.LowThroughput.BaselineFraction != 0.2 {
+			t.Fatalf("unified download override was not applied: %+v", p)
+		}
+		return
+	}
+	t.Fatal("EarthCARE provider missing")
+}
+
+func TestDownloadConfigFileRejectsUnknownProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "download-parameters.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"providers":{"unknown":{"transfer_concurrency":4}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SATDOWN_DOWNLOAD_CONFIG_FILE", path)
+	if cfg := Load(); cfg.DownloadConfigError == nil {
+		t.Fatal("unknown provider should reject the normalized parameter file")
+	}
 }

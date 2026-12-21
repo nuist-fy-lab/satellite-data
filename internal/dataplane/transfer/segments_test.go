@@ -230,6 +230,19 @@ func TestEarthCAREAdaptiveSegmentSize(t *testing.T) {
 	}
 }
 
+func TestSegmentSizeOverrideIsSharedAcrossSources(t *testing.T) {
+	client := NewHTTP(nil).WithSegmentSize(32 << 20)
+	for _, source := range []string{"goes", "modis", "viirs", "earthcare", "era5"} {
+		got := client.segmentSizeFor(model.Task{TaskSpec: model.TaskSpec{SourceID: source, Size: 256 << 20}})
+		if got != 32<<20 {
+			t.Fatalf("source %s segment size=%d, want %d", source, got, 32<<20)
+		}
+	}
+	if got := client.segmentSizeFor(model.Task{TaskSpec: model.TaskSpec{SourceID: "earthcare", URL: "sftp://example/file", Size: 256 << 20}}); got != 0 {
+		t.Fatalf("SFTP must remain unsegmented, got %d", got)
+	}
+}
+
 func TestEarthCARERangeProbeTimeoutFallsBack(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Range") == "bytes=0-0" {

@@ -83,11 +83,13 @@ type PromoteResult struct {
 }
 
 type HTTP struct {
-	client          *http.Client
-	idleTimeout     time.Duration
-	lowThroughput   LowThroughputPolicy
-	recycleSegments bool
-	segmentSize     int64
+	client             *http.Client
+	idleTimeout        time.Duration
+	lowThroughput      LowThroughputPolicy
+	recycleSegments    bool
+	segmentSize        int64
+	segmentOverride    int64
+	hasSegmentOverride bool
 }
 
 func NewHTTP(timeoutClient *http.Client, idleTimeout ...time.Duration) *HTTP {
@@ -119,6 +121,13 @@ func (p LowThroughputPolicy) enabled() bool {
 func (h *HTTP) WithLowThroughput(policy LowThroughputPolicy) *HTTP {
 	clone := *h
 	clone.lowThroughput = policy
+	return &clone
+}
+
+func (h *HTTP) WithSegmentSize(size int64) *HTTP {
+	clone := *h
+	clone.segmentOverride = max(0, size)
+	clone.hasSegmentOverride = true
 	return &clone
 }
 
@@ -334,6 +343,12 @@ func urlHash(value string) string {
 }
 
 func (h *HTTP) segmentSizeFor(task model.Task) int64 {
+	if strings.HasPrefix(task.URL, "sftp:") {
+		return 0
+	}
+	if h.hasSegmentOverride {
+		return h.segmentOverride
+	}
 	switch task.SourceID {
 	case "era5":
 		return h.segmentSize
@@ -347,9 +362,6 @@ func (h *HTTP) segmentSizeFor(task model.Task) int64 {
 		}
 		return 0
 	case "cams", "gee":
-		return 0
-	}
-	if strings.HasPrefix(task.URL, "sftp:") {
 		return 0
 	}
 	return satelliteSegmentSize

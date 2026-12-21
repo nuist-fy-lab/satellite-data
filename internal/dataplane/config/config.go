@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,17 +13,22 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
-type Provider struct {
-	SourceID                   string
-	ArchiveRoot                string
-	Enabled                    bool
+type DownloadParameters struct {
 	InitialTransferConcurrency int
 	TransferConcurrency        int
 	VerifyConcurrency          int
 	RequestTimeout             time.Duration
+	SegmentSizeBytes           int64
 	LowThroughput              LowThroughputPolicy
 	RecycleSlowSegments        bool
-	AuthRef                    string
+}
+
+type Provider struct {
+	SourceID    string
+	ArchiveRoot string
+	Enabled     bool
+	DownloadParameters
+	AuthRef string
 }
 
 type LowThroughputPolicy struct {
@@ -44,8 +51,10 @@ type Config struct {
 	ArchiveGroupGeostationary bool
 	ArchiveGroupWritable      bool
 	ArchiveEventSocket        string
+	DownloadConfigFile        string
 	Providers                 []Provider
 	EgressConfigError         error
+	DownloadConfigError       error
 	EgressUniqueIPs           int
 }
 
@@ -63,12 +72,7 @@ func Load() Config {
 		provider("mtg", true, 2, 2, 10*time.Minute),
 		provider("iasi", true, 2, 2, 10*time.Minute),
 		provider("iasi-ng", true, 2, 2, 10*time.Minute),
-		// MAAP HTTP assets use the shared ranged-transfer path. JAXA SFTP
-		// assets remain single-stream because segmentSizeFor excludes SFTP.
-		// CRM measurements are stable with two 64 MiB HTTP ranges. More
-		// concurrent EarthCARE streams time out on MAAP, so keep this source
-		// at a provider-wide ceiling instead of multiplying by every egress IP.
-		provider("earthcare", true, 2, 2, 10*time.Minute),
+		provider("earthcare", true, 4, 4, 10*time.Minute),
 		provider("calipso", true, 3, 3, 10*time.Minute),
 		provider("gpm", true, 2, 2, 30*time.Minute),
 		provider("sentinel", true, 2, 2, time.Hour),
@@ -86,6 +90,7 @@ func Load() Config {
 		ArchiveGroupGeostationary: envBool("SATDOWN_ARCHIVE_GROUP_GEOSTATIONARY", false),
 		ArchiveGroupWritable:      envBool("SATDOWN_ARCHIVE_GROUP_WRITABLE", true),
 		ArchiveEventSocket:        expandHomeToken(env("SATDOWN_ARCHIVE_EVENT_SOCKET", filepath.Join(runtime, "satellite-data", "archive-events.sock")), home),
+		DownloadConfigFile:        expandHomeToken(env("SATDOWN_DOWNLOAD_CONFIG_FILE", filepath.Join(home, ".config", "satellite-data", "download-parameters.json")), home),
 		Providers:                 providers,
 	}
 	// Each distinct observed NAT public IP contributes its own transfer slots.
@@ -116,6 +121,9 @@ func Load() Config {
 				p.LowThroughput.BaselineFraction = 0
 			}
 		}
+	}
+	if err := applyDownloadConfigFile(cfg.DownloadConfigFile, cfg.Providers); err != nil {
+		cfg.DownloadConfigError = err
 	}
 	return cfg
 }
@@ -177,25 +185,167 @@ func provider(source string, enabled bool, initialTransfers, maxTransfers int, t
 		floor = 512 << 10
 	}
 	return Provider{
-		SourceID:                   source,
-		ArchiveRoot:                strings.TrimSpace(os.Getenv(prefix + "_ARCHIVE_ROOT")),
-		Enabled:                    envBool(prefix+"_ENABLED", enabled),
-		InitialTransferConcurrency: envInt(prefix+"_INITIAL_TRANSFER_CONCURRENCY", min(initialTransfers, transferConcurrency), 1, transferConcurrency),
-		TransferConcurrency:        transferConcurrency,
-		VerifyConcurrency:          envInt(prefix+"_VERIFY_CONCURRENCY", 10, 1, 32),
-		RequestTimeout:             envDuration(prefix+"_REQUEST_TIMEOUT", timeout),
-		RecycleSlowSegments:        envBool(prefix+"_RECYCLE_SLOW_SEGMENTS", source == "modis" || source == "viirs" || source == "earthcare"),
-		LowThroughput: LowThroughputPolicy{
-			Profile:             profile,
-			Enabled:             envBool(prefix+"_LOW_THROUGHPUT_ENABLED", lowThroughputDefault),
-			StartupGrace:        envDuration(prefix+"_LOW_THROUGHPUT_STARTUP_GRACE", grace),
-			Window:              envDuration(prefix+"_LOW_THROUGHPUT_WINDOW", window),
-			Sustain:             envDuration(prefix+"_LOW_THROUGHPUT_SUSTAIN", sustain),
-			FloorBytesPerSecond: envInt64(prefix+"_LOW_THROUGHPUT_FLOOR_BPS", floor, 1, 1<<40),
-			BaselineFraction:    envFloat(prefix+"_LOW_THROUGHPUT_BASELINE_FRACTION", fraction, 0.01, 1),
+		SourceID:    source,
+		ArchiveRoot: strings.TrimSpace(os.Getenv(prefix + "_ARCHIVE_ROOT")),
+		Enabled:     envBool(prefix+"_ENABLED", enabled),
+		DownloadParameters: DownloadParameters{
+			InitialTransferConcurrency: envInt(prefix+"_INITIAL_TRANSFER_CONCURRENCY", min(initialTransfers, transferConcurrency), 1, transferConcurrency),
+			TransferConcurrency:        transferConcurrency,
+			VerifyConcurrency:          envInt(prefix+"_VERIFY_CONCURRENCY", 10, 1, 32),
+			RequestTimeout:             envDuration(prefix+"_REQUEST_TIMEOUT", timeout),
+			SegmentSizeBytes:           defaultSegmentSize(source),
+			RecycleSlowSegments:        envBool(prefix+"_RECYCLE_SLOW_SEGMENTS", source == "modis" || source == "viirs" || source == "earthcare"),
+			LowThroughput: LowThroughputPolicy{
+				Profile:             profile,
+				Enabled:             envBool(prefix+"_LOW_THROUGHPUT_ENABLED", lowThroughputDefault),
+				StartupGrace:        envDuration(prefix+"_LOW_THROUGHPUT_STARTUP_GRACE", grace),
+				Window:              envDuration(prefix+"_LOW_THROUGHPUT_WINDOW", window),
+				Sustain:             envDuration(prefix+"_LOW_THROUGHPUT_SUSTAIN", sustain),
+				FloorBytesPerSecond: envInt64(prefix+"_LOW_THROUGHPUT_FLOOR_BPS", floor, 1, 1<<40),
+				BaselineFraction:    envFloat(prefix+"_LOW_THROUGHPUT_BASELINE_FRACTION", fraction, 0.01, 1),
+			},
 		},
 		AuthRef: access.DefaultCredentialKind(),
 	}
+}
+
+func defaultSegmentSize(source string) int64 {
+	switch source {
+	case "era5":
+		return 256 << 20
+	case "earthcare":
+		return 32 << 20
+	case "cams", "gee":
+		return 0
+	default:
+		return 64 << 20
+	}
+}
+
+type downloadConfigFile struct {
+	Version   int                             `json:"version"`
+	Providers map[string]downloadProviderFile `json:"providers"`
+}
+
+type downloadProviderFile struct {
+	Enabled                    *bool                      `json:"enabled,omitempty"`
+	InitialTransferConcurrency *int                       `json:"initial_transfer_concurrency,omitempty"`
+	TransferConcurrency        *int                       `json:"transfer_concurrency,omitempty"`
+	VerifyConcurrency          *int                       `json:"verify_concurrency,omitempty"`
+	RequestTimeout             string                     `json:"request_timeout,omitempty"`
+	SegmentSizeBytes           *int64                     `json:"segment_size_bytes,omitempty"`
+	RecycleSlowSegments        *bool                      `json:"recycle_slow_segments,omitempty"`
+	LowThroughput              *downloadLowThroughputFile `json:"low_throughput,omitempty"`
+}
+
+type downloadLowThroughputFile struct {
+	Profile             string   `json:"profile,omitempty"`
+	Enabled             *bool    `json:"enabled,omitempty"`
+	StartupGrace        string   `json:"startup_grace,omitempty"`
+	Window              string   `json:"window,omitempty"`
+	Sustain             string   `json:"sustain,omitempty"`
+	FloorBytesPerSecond *int64   `json:"floor_bytes_per_second,omitempty"`
+	BaselineFraction    *float64 `json:"baseline_fraction,omitempty"`
+}
+
+func applyDownloadConfigFile(path string, providers []Provider) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var file downloadConfigFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return err
+	}
+	if file.Version != 1 {
+		return errors.New("download parameter file version must be 1")
+	}
+	bySource := make(map[string]*Provider, len(providers))
+	for i := range providers {
+		bySource[providers[i].SourceID] = &providers[i]
+	}
+	for source, override := range file.Providers {
+		p := bySource[source]
+		if p == nil {
+			return errors.New("download parameter file contains unknown provider " + source)
+		}
+		if err := applyDownloadProviderFile(p, override); err != nil {
+			return errors.New(source + ": " + err.Error())
+		}
+	}
+	return nil
+}
+
+func applyDownloadProviderFile(provider *Provider, override downloadProviderFile) error {
+	if override.Enabled != nil {
+		provider.Enabled = *override.Enabled
+	}
+	if override.InitialTransferConcurrency != nil {
+		provider.InitialTransferConcurrency = *override.InitialTransferConcurrency
+	}
+	if override.TransferConcurrency != nil {
+		provider.TransferConcurrency = *override.TransferConcurrency
+	}
+	if override.VerifyConcurrency != nil {
+		provider.VerifyConcurrency = *override.VerifyConcurrency
+	}
+	if override.RequestTimeout != "" {
+		value, err := time.ParseDuration(override.RequestTimeout)
+		if err != nil || value <= 0 {
+			return errors.New("request_timeout must be a positive duration")
+		}
+		provider.RequestTimeout = value
+	}
+	if override.SegmentSizeBytes != nil {
+		provider.SegmentSizeBytes = *override.SegmentSizeBytes
+	}
+	if override.RecycleSlowSegments != nil {
+		provider.RecycleSlowSegments = *override.RecycleSlowSegments
+	}
+	if low := override.LowThroughput; low != nil {
+		if low.Profile != "" {
+			provider.LowThroughput.Profile = low.Profile
+		}
+		if low.Enabled != nil {
+			provider.LowThroughput.Enabled = *low.Enabled
+		}
+		for _, item := range []struct {
+			name   string
+			value  string
+			target *time.Duration
+		}{
+			{name: "startup_grace", value: low.StartupGrace, target: &provider.LowThroughput.StartupGrace},
+			{name: "window", value: low.Window, target: &provider.LowThroughput.Window},
+			{name: "sustain", value: low.Sustain, target: &provider.LowThroughput.Sustain},
+		} {
+			if item.value == "" {
+				continue
+			}
+			parsed, err := time.ParseDuration(item.value)
+			if err != nil || parsed <= 0 {
+				return errors.New(item.name + " must be a positive duration")
+			}
+			*item.target = parsed
+		}
+		if low.FloorBytesPerSecond != nil {
+			provider.LowThroughput.FloorBytesPerSecond = *low.FloorBytesPerSecond
+		}
+		if low.BaselineFraction != nil {
+			provider.LowThroughput.BaselineFraction = *low.BaselineFraction
+		}
+	}
+	policy := provider.LowThroughput
+	if provider.TransferConcurrency < 1 || provider.TransferConcurrency > 128 ||
+		provider.InitialTransferConcurrency < 1 || provider.InitialTransferConcurrency > provider.TransferConcurrency ||
+		provider.VerifyConcurrency < 1 || provider.VerifyConcurrency > 32 || provider.SegmentSizeBytes < 0 ||
+		policy.StartupGrace <= 0 || policy.Window <= 0 || policy.Sustain <= 0 ||
+		policy.FloorBytesPerSecond <= 0 || policy.BaselineFraction < 0 || policy.BaselineFraction > 1 {
+		return errors.New("invalid normalized download parameters")
+	}
+	return nil
 }
 
 func env(name, fallback string) string {

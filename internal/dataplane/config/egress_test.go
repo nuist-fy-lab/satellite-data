@@ -26,7 +26,7 @@ func TestDownloadEgressScalesByUniquePublicIP(t *testing.T) {
 		if v.SourceID == "goes" && (v.TransferConcurrency != 16 || v.InitialTransferConcurrency != 8) {
 			t.Fatalf("goes incorrectly scaled: %+v", v)
 		}
-		if v.SourceID == "earthcare" && (v.TransferConcurrency != 2 || v.InitialTransferConcurrency != 2) {
+		if v.SourceID == "earthcare" && (v.TransferConcurrency != 4 || v.InitialTransferConcurrency != 4) {
 			t.Fatalf("earthcare incorrectly scaled: %+v", v)
 		}
 	}
