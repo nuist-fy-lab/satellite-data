@@ -504,13 +504,11 @@ func TestSourceNetworkFailureCoolsOnlyTheFailedSource(t *testing.T) {
 	if !p.Snapshot()[0].BlockedBySource["earthcare"] || p.Snapshot()[0].BlockedBySource["modis"] {
 		t.Fatalf("network failure was not isolated by source: %+v", p.Snapshot()[0])
 	}
-	if route, release, err := p.Acquire(t.Context(), "earthcare"); err != nil || route.ID != "direct" {
-		if release != nil {
-			release()
-		}
-		t.Fatalf("earthcare did not leave the cooled route: route=%+v err=%v", route, err)
-	} else {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	if route, release, err := p.Acquire(ctx, "earthcare"); err == nil {
 		release()
+		t.Fatalf("earthcare fell back after East-HPC failure: route=%+v", route)
 	}
 	route, release, err := p.Acquire(t.Context(), "modis")
 	if err != nil || route.ID != "east-hpc" {
@@ -529,14 +527,12 @@ func TestPrimaryHTTPFailureCoolsOnlyTheFailedSource(t *testing.T) {
 	if !rows[0].BlockedBySource["earthcare"] || rows[0].BlockedBySource["modis"] {
 		t.Fatalf("primary HTTP failure was not isolated: %+v", rows[0])
 	}
-	route, release, err := p.Acquire(t.Context(), "earthcare")
-	if err != nil || route.ID != "direct" {
-		if release != nil {
-			release()
-		}
-		t.Fatalf("EarthCARE did not switch after 504: route=%+v err=%v", route, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	if route, release, err := p.Acquire(ctx, "earthcare"); err == nil {
+		release()
+		t.Fatalf("EarthCARE fell back after 504: route=%+v", route)
 	}
-	release()
 }
 
 type egressLogBuffer struct{ bytes.Buffer }

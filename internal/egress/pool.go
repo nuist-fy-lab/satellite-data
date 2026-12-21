@@ -321,7 +321,14 @@ type routeSelection struct {
 
 const primaryThroughput = "primary_throughput"
 
+func routeAllowedForSource(source string, route Route) bool {
+	return source != "earthcare" || route.ID == "east-hpc"
+}
+
 func (p *Pool) routeAvailableLocked(source string, route Route, now time.Time) bool {
+	if !routeAllowedForSource(source, route) {
+		return false
+	}
 	if now.Before(p.blocked[route.ID]) {
 		return false
 	}
