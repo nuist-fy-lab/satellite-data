@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -661,5 +662,21 @@ func TestLAADSRelayWarmup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReloadConfigUpdatesPerIPLimitWithoutChangingRoutes(t *testing.T) {
+	routes := []Route{{ID: "east-hpc", Proxy: "socks5://127.0.0.1:17980", PublicIP: "192.0.2.1"}}
+	p := NewPool(&Config{Routes: routes, PerIPLimits: map[string]int{"earthcare": 2}})
+	next := &Config{Routes: slices.Clone(routes), PerIPLimits: map[string]int{"earthcare": 4}}
+	if err := p.ReloadConfig(next); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.cfg.Limit("earthcare"); got != 4 {
+		t.Fatalf("EarthCARE per-IP limit=%d, want 4", got)
+	}
+	changedRoute := &Config{Routes: []Route{{ID: "other", Proxy: routes[0].Proxy, PublicIP: routes[0].PublicIP}}, PerIPLimits: map[string]int{"earthcare": 4}}
+	if err := p.ReloadConfig(changedRoute); err == nil {
+		t.Fatal("route topology change should be rejected during hot reload")
 	}
 }

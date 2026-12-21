@@ -125,6 +125,21 @@ func (s *Service) ConfigureDownloadEgress(cfg *egress.Config) {
 	}
 }
 
+// ReloadDownloadEgress applies live-safe per-IP limits from the configured
+// file. Active transfers keep their routes, while new acquisitions use the
+// updated limits.
+func (s *Service) ReloadDownloadEgress(filename string) error {
+	cfg, err := egress.Load(filename)
+	if err != nil {
+		return err
+	}
+	if s.egress == nil {
+		s.ConfigureDownloadEgress(cfg)
+		return nil
+	}
+	return s.egress.ReloadConfig(cfg)
+}
+
 func (s *Service) fetchEgress(source string) *egress.Pool {
 	if source == copernicus.ERA5 && s.cdsEgress != nil {
 		return s.cdsEgress

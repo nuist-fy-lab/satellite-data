@@ -39,7 +39,7 @@ type Config struct {
 var DefaultPerIPLimits = map[string]int{
 	"goes": 8, "himawari8": 4, "himawari9": 4,
 	"modis": 4, "viirs": 4, "mtg": 2, "iasi": 2,
-	"iasi-ng": 2, "earthcare": 2, "calipso": 3,
+	"iasi-ng": 2, "earthcare": 4, "calipso": 3,
 	"cloudsat": 2, "era5": 2, "gpm": 2, "cams": 2, "sentinel": 2, "gee": 10,
 }
 
@@ -579,14 +579,14 @@ func (p *Pool) Acquire(ctx context.Context, source string) (Route, func(), error
 	if p == nil {
 		return Route{}, func() {}, nil
 	}
-	limit := p.cfg.Limit(source)
-	if p.relayLimit > 0 {
-		limit = p.relayLimit
-	}
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		p.mu.Lock()
+		limit := p.cfg.Limit(source)
+		if p.relayLimit > 0 {
+			limit = p.relayLimit
+		}
 		if p.active[source] == nil {
 			p.active[source] = make(map[string]int)
 		}
@@ -658,6 +658,29 @@ func (p *Pool) Acquire(ctx context.Context, source string) (Route, func(), error
 		case <-ticker.C:
 		}
 	}
+}
+
+// ReloadConfig applies live-safe egress settings without replacing routes or
+// active transfers. Route identity and endpoints stay fixed so existing
+// connections remain valid while new acquisitions use the new limits.
+func (p *Pool) ReloadConfig(next *Config) error {
+	if p == nil || next == nil {
+		return errors.New("egress configuration is unavailable")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(next.Routes) != len(p.cfg.Routes) {
+		return errors.New("egress route topology cannot be hot reloaded")
+	}
+	for i, route := range next.Routes {
+		current := p.cfg.Routes[i]
+		if route.ID != current.ID || route.Proxy != current.Proxy || route.PublicIP != current.PublicIP ||
+			route.Backup != current.Backup || !slices.Equal(route.Sources, current.Sources) {
+			return errors.New("egress route topology cannot be hot reloaded")
+		}
+	}
+	p.cfg = next
+	return nil
 }
 
 // MarkSourceFailure keeps a provider-specific upstream response from cooling

@@ -91,6 +91,14 @@ func (s *Service) Gateway() http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"enabled": true, "routes": s.DownloadEgressStatus()})
 	})
+	mux.HandleFunc("POST /v1/egress/reload", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.ReloadDownloadEgress(os.Getenv("SATELLITE_DOWNLOAD_EGRESS_FILE")); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"reloaded": true, "routes": s.DownloadEgressStatus()})
+	})
 	mux.HandleFunc("GET /v1/access/status", func(w http.ResponseWriter, r *http.Request) {
 		sources := sourceaccess.IDs()
 		status := make(map[string]bool, len(sources))
