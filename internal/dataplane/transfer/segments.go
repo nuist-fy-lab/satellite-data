@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -22,6 +23,8 @@ import (
 )
 
 var errNoRanges = errors.New("object cannot be safely segmented")
+
+const earthCARERangeProbeTimeout = 10 * time.Second
 
 // Nest the identity so an older downloader never appends to a sparse file.
 type segmentPlan struct {
@@ -44,7 +47,7 @@ func (p segmentPlan) save(path string) error {
 
 func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, ready string, existing, segmentSize int64, a auth.Authorizer, watch *idleWatchdog, progress ...func(int64)) (DownloadResult, error) {
 	// Probe before changing a previous single-stream checkpoint.
-	probe, err := h.get(ctx, task.URL, "bytes=0-0", "", a)
+	probe, err := h.probeRange(ctx, task, a, earthCARERangeProbeTimeout)
 	if err != nil {
 		return DownloadResult{}, err
 	}
@@ -165,6 +168,23 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 		rememberReadback(ready, task.ID, version(&after), digest)
 	}
 	return result, err
+}
+
+func (h *HTTP) probeRange(ctx context.Context, task model.Task, a auth.Authorizer, timeout time.Duration) (*http.Response, error) {
+	probeCtx := ctx
+	cancel := func() {}
+	if task.SourceID == "earthcare" && timeout > 0 {
+		probeCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	defer cancel()
+	probe, err := h.get(probeCtx, task.URL, "bytes=0-0", "", a)
+	if err != nil && task.SourceID == "earthcare" && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		// MAAP occasionally leaves a zero-byte range probe pending while a full
+		// GET on the same asset is healthy. Let Download fall back to its
+		// checkpointed single stream instead of cooling the whole source.
+		return nil, errNoRanges
+	}
+	return probe, err
 }
 
 // Grow from four to eight only after clean completions. Each worker streams

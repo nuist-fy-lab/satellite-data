@@ -230,6 +230,25 @@ func TestEarthCAREAdaptiveSegmentSize(t *testing.T) {
 	}
 }
 
+func TestEarthCARERangeProbeTimeoutFallsBack(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := NewHTTP(server.Client())
+	task := model.Task{TaskSpec: model.TaskSpec{SourceID: "earthcare", URL: server.URL}}
+	ctx := t.Context()
+	_, err := client.probeRange(ctx, task, nil, 10*time.Millisecond)
+	if !errors.Is(err, errNoRanges) {
+		t.Fatalf("probe error = %v, want errNoRanges", err)
+	}
+}
+
 func TestCDSSegmentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
