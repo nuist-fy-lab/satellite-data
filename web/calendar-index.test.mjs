@@ -475,6 +475,18 @@ test('EarthCARE calendar keeps the highest collection version and renders proces
   assert.deepEqual(Array.from(h.run('calendarVisibleCollections().map(item => item.id)')), ['earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B']);
 });
 
+test('EarthCARE calendar exposes JAXA and MAAP as an upper distributor filter', () => {
+  const h = harness();
+  h.run(`state.collections = [
+    {id:'earthcare:GPortal:CPR_FMR_2A', source_id:'earthcare', satellite:'EarthCARE', instrument:'CPR', level:'L2A', product:'CPR_FMR_2A', metadata:{distributor:'JAXA G-Portal'}},
+    {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', product:'ACM_CAP_2B', metadata:{distributor:'ESA MAAP'}}
+  ]; sourceEl.value='earthcare'; rebuildFilters('source', false);`);
+  assert.deepEqual(h.element('#distributor').options.map(option => option.value), ['', 'JAXA', 'MAAP']);
+  h.element('#distributor').value = 'JAXA';
+  h.context.rebuildFilters('distributor', false);
+  assert.deepEqual(Array.from(h.run('filteredCollections().map(item => item.id)')), ['earthcare:GPortal:CPR_FMR_2A']);
+});
+
 test('EarthCARE baseline control is local to the product calendar and changes the selected baseline', () => {
   const h = harness();
   const product = {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', processing_baselines:['BC', 'BD']};

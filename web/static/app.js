@@ -6,6 +6,7 @@ const levelEl = $('#level');
 const areaEl = $('#area');
 const resolutionEl = $('#resolution');
 const versionEl = $('#version');
+const distributorEl = $('#distributor');
 const productEl = $('#product');
 const yearEl = $('#year');
 const monthEl = $('#month');
@@ -373,6 +374,13 @@ function productOptionLabel(product) {
   return [...new Set(parts.filter(Boolean))].join(' · ');
 }
 
+function calendarDistributor(product) {
+  const value = earthcareDistributor(product);
+  if (value === 'JAXA G-Portal') return 'JAXA';
+  if (value === 'ESA MAAP') return 'MAAP';
+  return value;
+}
+
 const areaLabels = {DISK:'全圆盘', CONUS:'CONUS', MESO:'中尺度', SWATH:'条带', GLOBAL:'全球', GRID:'格点', SUBSET:'子集', JAPAN:'日本', TARGET:'目标区', SOLAR_DISK:'太阳圆盘', ORBIT:'轨道产品', AUX:'辅助资料'};
 function resolutionValues(value) {
   const parts = String(value || '').split(/\s*[/,;]\s*/).filter(Boolean);
@@ -628,7 +636,7 @@ function fillSelect(node, values, allLabel = '') {
   if ([...node.options].some(option => option.value === previous)) node.value = previous;
 }
 
-function filteredCollections(stage = 6) {
+function filteredCollections(stage = 7) {
   return state.collections.filter(item => {
     if (stage > 0 && satelliteEl.value && !collectionSatellites(item).includes(satelliteEl.value)) return false;
     if (stage > 1 && instrumentEl.value && item.instrument !== instrumentEl.value) return false;
@@ -636,6 +644,7 @@ function filteredCollections(stage = 6) {
     if (stage > 3 && areaEl.value && !metadataFilterValues(item, 'area_type').includes(areaEl.value)) return false;
     if (stage > 4 && resolutionEl.value && !metadataFilterValues(item, 'resolution').includes(resolutionEl.value)) return false;
     if (stage > 5 && versionEl.value && productVersion(item) !== versionEl.value) return false;
+    if (stage > 6 && distributorEl.value && calendarDistributor(item) !== distributorEl.value) return false;
     return true;
   });
 }
@@ -701,6 +710,15 @@ function rebuildFilters(changed = 'source', update = true, saved = {}) {
     fillMetadataSelect(versionEl, filteredCollections(5), 'version');
     restoreSelect(versionEl, saved.version);
   }
+  const distributorField = $('#distributor-filter');
+  const earthcare = sourceEl.value === 'earthcare';
+  const distributors = earthcare ? uniqueSorted(filteredCollections(6).map(calendarDistributor)) : [];
+  const previousDistributor = distributorEl.value;
+  distributorEl.replaceChildren(new Option('全部', ''));
+  for (const value of distributors) distributorEl.add(new Option(value, value));
+  distributorEl.disabled = !earthcare || distributors.length === 0;
+  distributorField.hidden = !earthcare;
+  restoreSelect(distributorEl, earthcare ? (saved.distributor ?? previousDistributor) : '');
   const products = filteredCollections().sort((a, b) => {
     if (sourceEl.value !== 'mtg' && sourceEl.value !== 'iasi' && sourceEl.value !== 'iasi-ng') return 0;
     return Number(!/^L1/i.test(a.level)) - Number(!/^L1/i.test(b.level));
@@ -3526,7 +3544,7 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
     }));
   }
   state.collections = familyCatalogCache.get(family);
-  if (changed) for (const select of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, versionEl, productEl]) select.value = '';
+  if (changed) for (const select of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, versionEl, distributorEl, productEl]) select.value = '';
   const restored = savedFamily(saved) === family ? {...saved, level: catalogLevel(family, saved.level)} : {};
   if (!Object.hasOwn(restored, 'satellite') && restored.source) {
     restored.satellite = state.sources.find(item => item.id === restored.source)?.name || '';
@@ -3641,7 +3659,7 @@ function showCatalogError(error, retry) {
 
 function setCatalogLoading(loading) {
   $('.controls').setAttribute('aria-busy', String(loading));
-  for (const node of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, versionEl, productEl, yearEl, monthEl, timezoneEl]) node.disabled = loading;
+  for (const node of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, versionEl, distributorEl, productEl, yearEl, monthEl, timezoneEl]) node.disabled = loading || (node === distributorEl && sourceEl.value !== 'earthcare');
   $('#query-month').disabled = loading;
   $('#clear-calendar').disabled = loading;
 }
@@ -3728,6 +3746,7 @@ function persistFilters() {
     area: areaEl.value,
     resolution: resolutionEl.value,
     version: versionEl.value,
+    distributor: distributorEl.value,
     product: productEl.value,
     year: yearEl.value,
     month: monthEl.value,
@@ -3750,6 +3769,7 @@ function resetFilters() {
   yearEl.value = String(defaultYear());
   monthEl.value = String(new Date().getUTCMonth());
   versionEl.value = '';
+  distributorEl.value = '';
   loadCatalog();
 }
 
@@ -6616,6 +6636,7 @@ function bind() {
   areaEl.addEventListener('change', () => { rebuildFilters('area'); persistFilters(); });
   resolutionEl.addEventListener('change', () => { rebuildFilters('resolution'); persistFilters(); });
   versionEl.addEventListener('change', () => rebuildFilters('version'));
+  distributorEl.addEventListener('change', () => { rebuildFilters('distributor'); persistFilters(); });
   productEl.addEventListener('change', updateSelectedProduct);
   yearEl.addEventListener('change', () => changeCalendarYear());
   timezoneEl.addEventListener('change', () => {
