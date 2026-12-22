@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
@@ -74,6 +75,18 @@ func (r *Registry) Provider(id string) (Provider, error) {
 		return nil, fmt.Errorf("provider %q: %w", id, ErrUnsupportedCollection)
 	}
 	return p, nil
+}
+
+// ReloadSearchConfig applies live-safe catalogue query limits to every source.
+// Existing requests keep their context. New requests use the updated values.
+func (r *Registry) ReloadSearchConfig(maxQueries int, gap time.Duration) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, p := range r.providers {
+		if adaptive, ok := p.(*adaptiveProvider); ok {
+			adaptive.flow.reload(maxQueries, gap)
+		}
+	}
 }
 
 // Underlying returns the concrete provider for APIs outside the common catalog/search interface.

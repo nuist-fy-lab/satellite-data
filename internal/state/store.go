@@ -224,6 +224,8 @@ CREATE TABLE IF NOT EXISTS earthcare_local_archive_files (
   official_item TEXT NOT NULL,
   official_asset TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS earthcare_local_archive_collection_idx
+ON earthcare_local_archive_files(official_collection);
 
 CREATE TABLE IF NOT EXISTS archive_scan_status (
   id INTEGER PRIMARY KEY CHECK(id=1),
@@ -604,8 +606,8 @@ func openPostgres(dsn, tempTablespace string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(12)
-	db.SetMaxIdleConns(6)
+	db.SetMaxOpenConns(32)
+	db.SetMaxIdleConns(16)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -1107,9 +1109,18 @@ func (s *Store) ClaimBatch(ctx context.Context, maxDays int) (WorkBatch, error) 
 	defer tx.Rollback()
 	var product, firstDay string
 	claimQuery := `
-		SELECT product_key,day FROM official_work
-		WHERE state='pending' AND next_attempt_ns<=?
-		ORDER BY priority DESC,requested_at DESC,day DESC LIMIT 1`
+		SELECT w.product_key,w.day FROM official_work w
+		WHERE w.state='pending' AND w.next_attempt_ns<=?
+		ORDER BY CASE WHEN EXISTS(
+			SELECT 1 FROM products p
+			JOIN verified_archive_files v ON v.source_id=p.source_id
+				AND v.official_collection=w.product_key
+			WHERE p.product_key=w.product_key
+		) OR EXISTS(
+			SELECT 1 FROM earthcare_local_archive_files l
+			WHERE l.official_collection=w.product_key
+		) THEN 1 ELSE 0 END DESC,
+		w.priority DESC,w.requested_at DESC,w.day DESC LIMIT 1`
 	if s.postgres {
 		claimQuery += ` FOR UPDATE SKIP LOCKED`
 	}

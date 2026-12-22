@@ -28,12 +28,13 @@ import (
 )
 
 type Indexer struct {
-	registry     *provider.Registry
-	store        *state.Store
-	archiveRoot  string
-	sharedRoots  [3]string
-	catalogWrite sync.Mutex
-	localWake    chan struct{}
+	registry        *provider.Registry
+	store           *state.Store
+	archiveRoot     string
+	sharedRoots     [3]string
+	catalogWrite    sync.Mutex
+	localWake       chan struct{}
+	officialRuntime officialConfigRuntime
 }
 
 var earthCAREDate = regexp.MustCompile(`_(\d{8})T(?:\d{6}Z|\d{4}_)`)
@@ -238,8 +239,14 @@ func (i *Indexer) Run(ctx context.Context) {
 	go i.capacityLoop(ctx)
 	go i.earthcareBaselineLoop(ctx)
 	go i.archiveCapacityLoop(ctx)
-	go i.officialLoop(ctx, 0)
-	go i.officialLoop(ctx, 1)
+	i.officialRuntime.ctx = ctx
+	i.officialRuntime.path = officialIndexConfigPath()
+	cfg := i.initialOfficialConfig()
+	if loaded, err := readOfficialIndexConfig(i.officialRuntime.path); err == nil {
+		cfg = loaded
+	}
+	i.applyOfficialConfig(cfg)
+	go i.officialConfigLoop(ctx)
 	if strings.TrimSpace(i.archiveRoot) != "" {
 		go i.localLoop(ctx)
 	}

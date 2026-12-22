@@ -10,24 +10,25 @@ import (
 )
 
 const (
-	minQueryGap = 200 * time.Millisecond
+	minQueryGap = 50 * time.Millisecond
 	maxQueryGap = 5 * time.Second
-	maxQueries  = 2
+	maxQueries  = 20
 )
 
 type queryFlow struct {
-	mu     sync.Mutex
-	wake   chan struct{}
-	limit  int
-	active int
-	gap    time.Duration
-	next   time.Time
-	rate   float64
-	streak int
+	mu       sync.Mutex
+	wake     chan struct{}
+	limit    int
+	active   int
+	gap      time.Duration
+	next     time.Time
+	rate     float64
+	streak   int
+	maxLimit int
 }
 
 func newQueryFlow() *queryFlow {
-	return &queryFlow{wake: make(chan struct{}), limit: maxQueries, gap: 500 * time.Millisecond}
+	return &queryFlow{wake: make(chan struct{}), limit: maxQueries, maxLimit: maxQueries, gap: minQueryGap}
 }
 
 func (f *queryFlow) acquire(ctx context.Context) error {
@@ -75,7 +76,7 @@ func (f *queryFlow) finish(success, count bool) {
 			f.rate += 0.2
 			f.streak = 0
 			if f.rate >= 0.2 {
-				f.limit = max(1, f.limit-1)
+				f.limit = max(1, f.limit/2)
 				f.gap = min(maxQueryGap, f.gap*2)
 				if next := time.Now().Add(f.gap); next.After(f.next) {
 					f.next = next
@@ -84,14 +85,26 @@ func (f *queryFlow) finish(success, count bool) {
 		} else {
 			f.streak++
 			if f.streak >= 8 && f.rate < 0.1 {
-				f.limit = min(maxQueries, f.limit+1)
-				f.gap = max(minQueryGap, f.gap*4/5)
+				f.limit = min(f.maxLimit, f.limit+1)
+				f.gap = max(minQueryGap, f.gap/2)
 				f.streak = 0
 			}
 		}
 	}
 	close(f.wake)
 	f.wake = make(chan struct{})
+}
+
+func (f *queryFlow) reload(maxLimit int, gap time.Duration) {
+	maxLimit = max(1, maxLimit)
+	gap = max(0, gap)
+	f.mu.Lock()
+	f.maxLimit = maxLimit
+	f.limit = maxLimit
+	f.gap = gap
+	close(f.wake)
+	f.wake = make(chan struct{})
+	f.mu.Unlock()
 }
 
 type adaptiveProvider struct {

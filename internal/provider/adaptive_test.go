@@ -62,17 +62,17 @@ func TestQueryFlowHonorsConcurrencyGapAndCancellation(t *testing.T) {
 	f.finish(true, false)
 	f.gap = 0
 	f.next = time.Time{}
-	if err := f.acquire(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.acquire(context.Background()); err != nil {
-		t.Fatal(err)
+	for range maxQueries {
+		if err := f.acquire(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if err := f.acquire(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("third request exceeded query concurrency: %v", err)
+		t.Fatalf("request exceeded query concurrency: %v", err)
 	}
-	f.finish(true, false)
-	f.finish(true, false)
+	for range maxQueries {
+		f.finish(true, false)
+	}
 }
