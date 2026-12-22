@@ -475,6 +475,21 @@ test('EarthCARE calendar keeps the highest collection version and renders proces
   assert.deepEqual(Array.from(h.run('calendarVisibleCollections().map(item => item.id)')), ['earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B']);
 });
 
+test('EarthCARE baseline control is local to the product calendar and changes the selected baseline', () => {
+  const h = harness();
+  const product = {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', processing_baselines:['BC', 'BD']};
+  const control = h.context.calendarBaselineControl(product, h.context.updateCalendarBaseline);
+  assert.equal(control.className, 'year-product-baseline');
+  assert.equal(control.children[0].textContent, '基线');
+  assert.deepEqual(control.children[1].options.map(option => option.value), ['BC', 'BD']);
+  assert.equal(control.children[1].value, 'BD');
+  h.run(`state.collections = [${JSON.stringify(product)}]; state.selected = ${JSON.stringify(product)}; productEl.value = 'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B';`);
+  control.children[1].value = 'BC';
+  control.children[1].listeners.change();
+  assert.equal(h.run('selectedCalendarBaseline(state.selected)'), 'BC');
+  assert.equal(h.run('calendarProductLabel(state.selected)').includes('基线 BC'), true);
+});
+
 test('all satellite calendars stream once and patch only the matching calendar', async () => {
   const h = harness(); family(h);
   await h.context.loadYear(true);

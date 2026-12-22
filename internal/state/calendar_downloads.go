@@ -113,11 +113,15 @@ func (i *calendarDownloadIntent) revision() string {
 // Keep this as a read-only overlay so an order cannot turn unselected slots
 // yellow, and a completed/failed/cancelled order cannot remain processing.
 func (s *Store) activeCalendarDownloads(ctx context.Context, product string, start, end time.Time) (map[string]*calendarDownloadIntent, error) {
-	products, err := s.calendarDownloadIntents(ctx, `collection_id=?`, []any{product}, start, end)
+	return s.activeCalendarDownloadsForBaseline(ctx, product, "", start, end)
+}
+
+func (s *Store) activeCalendarDownloadsForBaseline(ctx context.Context, product, baseline string, start, end time.Time) (map[string]*calendarDownloadIntent, error) {
+	products, err := s.calendarDownloadIntents(ctx, `collection_id=?`, []any{product}, baseline, start, end)
 	return products[product], err
 }
 
-func (s *Store) calendarDownloadIntents(ctx context.Context, scope string, args []any, start, end time.Time) (map[string]map[string]*calendarDownloadIntent, error) {
+func (s *Store) calendarDownloadIntents(ctx context.Context, scope string, args []any, baseline string, start, end time.Time) (map[string]map[string]*calendarDownloadIntent, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT collection_id,start_ts,end_ts,selection_json,state FROM download_requests
 		WHERE `+scope+` AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
 		AND start_ts<? AND end_ts>?`, append(args, formatTime(end), formatTime(start))...)
@@ -142,6 +146,9 @@ func (s *Store) calendarDownloadIntents(ctx context.Context, scope string, args 
 		var selection downloadfilter.Selection
 		if err := json.Unmarshal([]byte(encoded), &selection); err != nil {
 			return nil, err
+		}
+		if baseline != "" && strings.ToUpper(selection.ProcessingBaseline) != baseline {
+			continue
 		}
 		// Granule IDs have no reliable time mapping in the request record.
 		// Actual file states are overlaid separately by the calendar.
@@ -206,10 +213,14 @@ func mergeCalendarDownloadDays(result map[string]*calendarDownloadIntent, select
 }
 
 func (s *Store) calendarIntentForDay(ctx context.Context, product, day string) (*calendarDownloadIntent, error) {
+	return s.calendarIntentForDayWithBaseline(ctx, product, day, "")
+}
+
+func (s *Store) calendarIntentForDayWithBaseline(ctx context.Context, product, day, baseline string) (*calendarDownloadIntent, error) {
 	at, err := time.Parse(time.DateOnly, day)
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.activeCalendarDownloads(ctx, product, at, at.AddDate(0, 0, 1))
+	items, err := s.activeCalendarDownloadsForBaseline(ctx, product, baseline, at, at.AddDate(0, 0, 1))
 	return items[day], err
 }

@@ -31,12 +31,13 @@ type indexStreamUpdate struct {
 func (s *Server) indexStream(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	productKey := strings.TrimSpace(query.Get("product"))
+	baseline := strings.ToUpper(strings.TrimSpace(query.Get("baseline")))
 	year, err := strconv.Atoi(query.Get("year"))
 	if err != nil || year < 1970 || year > 2100 {
 		writeError(w, http.StatusBadRequest, errors.New("invalid year"))
 		return
 	}
-	_, product, err := s.store.ProductSource(r.Context(), productKey)
+	source, product, err := s.store.ProductSource(r.Context(), productKey)
 	if err != nil {
 		writeError(w, http.StatusNotFound, errors.New("unknown product"))
 		return
@@ -141,7 +142,12 @@ func (s *Server) indexStream(w http.ResponseWriter, r *http.Request) {
 			}
 			payload.Days = rows
 		} else {
-			yearData, err := s.store.Year(r.Context(), productKey, year)
+			var yearData state.YearResponse
+			if baseline != "" && source == "earthcare" {
+				yearData, err = s.store.YearForBaseline(r.Context(), productKey, baseline, year)
+			} else {
+				yearData, err = s.store.Year(r.Context(), productKey, year)
+			}
 			if err != nil {
 				return false, err
 			}

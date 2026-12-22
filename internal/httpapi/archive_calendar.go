@@ -93,14 +93,18 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 }
 
 func (s *Server) archiveCalendar(w http.ResponseWriter, r *http.Request) {
-	s.serveCalendarProducts(w, r, s.store.VisitArchiveCalendar)
+	s.serveCalendarProducts(w, r, func(ctx context.Context, sources []string, year int, baseline string, visit func(state.CalendarProductSpans) error) error {
+		return s.store.VisitArchiveCalendarForBaseline(ctx, sources, year, baseline, visit)
+	})
 }
 
 func (s *Server) calendarOverview(w http.ResponseWriter, r *http.Request) {
-	s.serveCalendarProducts(w, r, s.store.VisitCalendarOverview)
+	s.serveCalendarProducts(w, r, func(ctx context.Context, sources []string, year int, baseline string, visit func(state.CalendarProductSpans) error) error {
+		return s.store.VisitCalendarOverviewForBaseline(ctx, sources, year, baseline, visit)
+	})
 }
 
-func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, read func(context.Context, []string, int, func(state.CalendarProductSpans) error) error) {
+func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, read func(context.Context, []string, int, string, func(state.CalendarProductSpans) error) error) {
 	started := time.Now()
 	query := r.URL.Query()
 	year, err := strconv.Atoi(query.Get("year"))
@@ -113,9 +117,10 @@ func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, r
 		writeError(w, http.StatusBadRequest, errors.New("expected 1 to 32 sources"))
 		return
 	}
+	baseline := strings.ToUpper(strings.TrimSpace(query.Get("baseline")))
 	if query.Get("stream") != "1" {
 		result := []state.CalendarProductSpans{}
-		err := read(r.Context(), sources, year, func(row state.CalendarProductSpans) error {
+		err := read(r.Context(), sources, year, baseline, func(row state.CalendarProductSpans) error {
 			result = append(result, row)
 			return nil
 		})
@@ -141,7 +146,7 @@ func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, r
 		}
 		return nil
 	}
-	if err := read(r.Context(), sources, year, visit); err != nil {
+	if err := read(r.Context(), sources, year, baseline, visit); err != nil {
 		if !stream.started {
 			writeError(w, http.StatusInternalServerError, err)
 		} else if r.Context().Err() == nil {

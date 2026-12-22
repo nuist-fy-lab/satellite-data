@@ -852,16 +852,23 @@ func (s *Server) products(w http.ResponseWriter, r *http.Request) {
 func (s *Server) year(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	product := strings.TrimSpace(r.URL.Query().Get("product"))
+	baseline := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("baseline")))
 	year, err := strconv.Atoi(r.URL.Query().Get("year"))
 	if err != nil || year < 1970 || year > 2100 {
 		writeError(w, http.StatusBadRequest, errors.New("invalid year"))
 		return
 	}
-	if _, _, err := s.store.ProductSource(r.Context(), product); err != nil {
+	source, _, err := s.store.ProductSource(r.Context(), product)
+	if err != nil {
 		writeError(w, http.StatusNotFound, errors.New("unknown product"))
 		return
 	}
-	payload, err := s.store.Year(r.Context(), product, year)
+	var payload state.YearResponse
+	if baseline != "" && source == "earthcare" {
+		payload, err = s.store.YearForBaseline(r.Context(), product, baseline, year)
+	} else {
+		payload, err = s.store.Year(r.Context(), product, year)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -887,20 +894,28 @@ func (s *Server) queueCalendarYear(product string, year, represented int) {
 func (s *Server) day(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	product := strings.TrimSpace(r.URL.Query().Get("product"))
+	baseline := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("baseline")))
 	day := strings.TrimSpace(r.URL.Query().Get("day"))
 	_, err := time.Parse(time.DateOnly, day)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, errors.New("invalid day"))
 		return
 	}
-	if _, selected, err := s.store.ProductSource(r.Context(), product); err != nil {
+	_, selected, err := s.store.ProductSource(r.Context(), product)
+	if err != nil {
 		writeError(w, http.StatusNotFound, errors.New("unknown product"))
 		return
-	} else if selected.Metadata["availability_mode"] == "on-demand" {
+	}
+	if selected.Metadata["availability_mode"] == "on-demand" {
 		writeError(w, http.StatusConflict, provider.ErrOnDemand)
 		return
 	}
-	payload, err := s.store.Day(r.Context(), product, day)
+	var payload state.DayResponse
+	if baseline != "" && selected.SourceID == "earthcare" {
+		payload, err = s.store.DayForBaseline(r.Context(), product, day, baseline)
+	} else {
+		payload, err = s.store.Day(r.Context(), product, day)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return

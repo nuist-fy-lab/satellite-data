@@ -1,0 +1,331 @@
+package state
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
+)
+
+// YearForBaseline calculates the calendar directly from official assets and
+// exact archive identities. day_summary is intentionally not reused because
+// it represents all processing baselines together.
+func (s *Store) YearForBaseline(ctx context.Context, product, baseline string, year int) (YearResponse, error) {
+	if year < 1970 || year > 2100 || strings.TrimSpace(baseline) == "" {
+		return YearResponse{}, errors.New("invalid EarthCARE baseline calendar")
+	}
+	baseline = strings.ToUpper(strings.TrimSpace(baseline))
+	if !earthcareBaselineCode.MatchString(baseline) {
+		return YearResponse{}, errors.New("invalid EarthCARE processing baseline")
+	}
+	if source, _, err := s.ProductSource(ctx, product); err != nil {
+		return YearResponse{}, err
+	} else if source != "earthcare" {
+		return YearResponse{}, errors.New("processing baselines are supported for EarthCARE")
+	}
+	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
+	end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
+	predicate := earthCAREBaselinePredicate("a")
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT substr(a.slot_ts,1,10), count(DISTINCT a.granule_id), count(*),
+		       sum(CASE WHEN EXISTS (
+				SELECT 1 FROM local_slots l
+				WHERE l.product_key=a.product_key AND l.slot_ts=a.slot_ts AND l.filename=a.filename AND l.state='ok'
+				  AND (EXISTS (SELECT 1 FROM verified_archive_files v
+					WHERE v.path=l.path AND v.source_id='earthcare'
+					  AND v.official_collection=a.product_key AND v.official_item=a.granule_id
+					)
+					OR EXISTS (SELECT 1 FROM earthcare_local_archive_files e
+					WHERE e.path=l.path AND e.official_collection=a.product_key
+					  AND e.official_item=a.granule_id))
+			) THEN 1 ELSE 0 END),
+		       sum(CASE WHEN EXISTS (
+				SELECT 1 FROM local_slots l
+				WHERE l.product_key=a.product_key AND l.slot_ts=a.slot_ts AND l.filename=a.filename AND l.state='error'
+			) THEN 1 ELSE 0 END),
+		       sum(CASE WHEN EXISTS (
+				SELECT 1 FROM local_slots l
+				WHERE l.product_key=a.product_key AND l.slot_ts=a.slot_ts AND l.filename=a.filename AND l.state='processing'
+			) THEN 1 ELSE 0 END)
+		FROM official_assets a
+		WHERE a.product_key=? AND a.slot_ts>=? AND a.slot_ts<? AND `+predicate+`
+		GROUP BY substr(a.slot_ts,1,10) ORDER BY substr(a.slot_ts,1,10)`,
+		product, start, end, baseline, baseline)
+	if err != nil {
+		return YearResponse{}, err
+	}
+	defer rows.Close()
+	var days []YearDay
+	for rows.Next() {
+		var item YearDay
+		var official, files, local, failed, processing int
+		if err := rows.Scan(&item.Day, &official, &files, &local, &failed, &processing); err != nil {
+			return YearResponse{}, err
+		}
+		item.OfficialCount = official
+		item.OfficialFileCount = &files
+		item.LocalOKCount = local
+		item.MissingCount = max(files-local, 0)
+		item.ErrorCount = failed
+		item.ProcessingCount = processing
+		switch {
+		case failed > 0:
+			item.Status = "error"
+		case files > 0 && local >= files:
+			item.Status = "complete"
+		case processing > 0:
+			item.Status = "processing"
+		case local > 0:
+			item.Status = "partial"
+		default:
+			item.Status = "missing"
+		}
+		days = append(days, item)
+	}
+	if err := rows.Err(); err != nil {
+		return YearResponse{}, err
+	}
+	from := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
+	intents, err := s.activeCalendarDownloadsForBaseline(ctx, product, baseline, from, from.AddDate(1, 0, 0))
+	if err != nil {
+		return YearResponse{}, err
+	}
+	for i := range days {
+		item := &days[i]
+		intent := intents[item.Day]
+		if intent == nil || item.ErrorCount > 0 || item.MissingCount <= 0 || item.OfficialCount <= 0 {
+			continue
+		}
+		item.DownloadCount = min(item.MissingCount, intent.count())
+		if len(intent.allBands) > 0 {
+			item.DownloadCount = item.MissingCount
+		}
+		if item.DownloadCount > 0 {
+			item.Status = "processing"
+			item.DownloadRevision = intent.revision()
+		}
+	}
+	return YearResponse{Product: product, Year: year, Days: days}, nil
+}
+
+func baselineStatusSpans(days []YearDay) [][3]int {
+	var row CalendarProductSpans
+	for _, day := range days {
+		at, err := time.Parse(time.DateOnly, day.Day)
+		if err != nil {
+			continue
+		}
+		row.addDay(at.YearDay()-1, archiveCalendarStatus(day.Status))
+	}
+	return row.Spans
+}
+
+func (s *Store) VisitCalendarOverviewForBaseline(ctx context.Context, sources []string, year int, baseline string, visit func(CalendarProductSpans) error) error {
+	if baseline == "" {
+		return s.VisitCalendarOverview(ctx, sources, year, visit)
+	}
+	products, err := s.ProductsBySources(ctx, sources)
+	if err != nil {
+		return err
+	}
+	for _, product := range products {
+		if product.SourceID != "earthcare" {
+			continue
+		}
+		data, err := s.YearForBaseline(ctx, product.ProductKey, baseline, year)
+		if err != nil {
+			return err
+		}
+		if spans := baselineStatusSpans(data.Days); len(spans) > 0 {
+			if err := visit(CalendarProductSpans{Product: product.ProductKey, Spans: spans}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) VisitArchiveCalendarForBaseline(ctx context.Context, sources []string, year int, baseline string, visit func(CalendarProductSpans) error) error {
+	if baseline == "" {
+		return s.VisitArchiveCalendar(ctx, sources, year, visit)
+	}
+	products, err := s.ProductsBySources(ctx, sources)
+	if err != nil {
+		return err
+	}
+	for _, product := range products {
+		if product.SourceID != "earthcare" {
+			continue
+		}
+		data, err := s.YearForBaseline(ctx, product.ProductKey, baseline, year)
+		if err != nil {
+			return err
+		}
+		var row CalendarProductSpans
+		for _, day := range data.Days {
+			if day.LocalOKCount <= 0 {
+				continue
+			}
+			at, parseErr := time.Parse(time.DateOnly, day.Day)
+			if parseErr == nil {
+				row.addDay(at.YearDay()-1, archiveCalendarStatus(day.Status))
+			}
+		}
+		if len(row.Spans) > 0 {
+			if err := visit(row); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// DayForBaseline filters official assets and local slots by exact official
+// identity while keeping the existing detailed day response shape.
+func (s *Store) DayForBaseline(ctx context.Context, product, day, baseline string) (DayResponse, error) {
+	if baseline == "" {
+		return s.Day(ctx, product, day)
+	}
+	if _, err := time.Parse(time.DateOnly, day); err != nil {
+		return DayResponse{}, errors.New("invalid day")
+	}
+	baseline = strings.ToUpper(strings.TrimSpace(baseline))
+	if !earthcareBaselineCode.MatchString(baseline) {
+		return DayResponse{}, errors.New("invalid EarthCARE processing baseline")
+	}
+	source, productInfo, err := s.ProductSource(ctx, product)
+	if err != nil {
+		return DayResponse{}, err
+	}
+	if source != "earthcare" {
+		return DayResponse{}, errors.New("processing baselines are supported for EarthCARE")
+	}
+	profile := ProfileFor(productInfo)
+	predicate := earthCAREBaselinePredicate("a")
+	var od OfficialDay
+	var granules, assets int
+	err = s.db.QueryRowContext(ctx, `SELECT count(DISTINCT a.granule_id),count(*) FROM official_assets a
+		WHERE a.product_key=? AND substr(a.slot_ts,1,10)=? AND `+predicate, product, day, baseline, baseline).Scan(&granules, &assets)
+	if err != nil {
+		return DayResponse{}, err
+	}
+	if granules == 0 && assets == 0 {
+		return DayResponse{Product: product, Day: day, AreaType: productInfo.AreaType, SummaryBasis: profile.SummaryBasis}, nil
+	}
+	od.State, od.GranuleCount, od.AssetCount = "indexed", granules, assets
+	_ = s.db.QueryRowContext(ctx, `SELECT refreshed_at FROM official_days WHERE product_key=? AND day=?`, product, day).Scan(&od.RefreshedAt)
+	officialRows, err := s.db.QueryContext(ctx, `SELECT a.slot_ts,a.granule_id,count(*),0,min(a.filename)
+		FROM official_assets a WHERE a.product_key=? AND substr(a.slot_ts,1,10)=? AND `+predicate+`
+		GROUP BY a.slot_ts,a.granule_id ORDER BY a.slot_ts,a.granule_id`, product, day, baseline, baseline)
+	if err != nil {
+		return DayResponse{}, err
+	}
+	officialBy := map[string][]OfficialSlot{}
+	for officialRows.Next() {
+		var item OfficialSlot
+		if err := officialRows.Scan(&item.SlotTS, &item.GranuleID, &item.AssetCount, &item.TotalSize, &item.RepresentativeFilename); err != nil {
+			officialRows.Close()
+			return DayResponse{}, err
+		}
+		officialBy[item.SlotTS] = append(officialBy[item.SlotTS], item)
+	}
+	officialRows.Close()
+	localRows, err := s.db.QueryContext(ctx, `SELECT l.slot_ts,l.filename,l.size,l.state,l.detail,l.path FROM local_slots l
+		WHERE l.product_key=? AND substr(l.slot_ts,1,10)=? AND EXISTS (
+			SELECT 1 FROM official_assets a WHERE a.product_key=l.product_key AND a.slot_ts=l.slot_ts AND a.filename=l.filename AND `+earthCAREBaselinePredicate("a")+`
+		) ORDER BY l.slot_ts,l.filename`, product, day, baseline, baseline)
+	if err != nil {
+		return DayResponse{}, err
+	}
+	localBy := map[string][]LocalSlot{}
+	for localRows.Next() {
+		var item LocalSlot
+		if err := localRows.Scan(&item.SlotTS, &item.Filename, &item.Size, &item.State, &item.Detail, &item.Path); err != nil {
+			localRows.Close()
+			return DayResponse{}, err
+		}
+		localBy[item.SlotTS] = append(localBy[item.SlotTS], item)
+	}
+	localRows.Close()
+	keys := map[string]struct{}{}
+	for key := range officialBy {
+		keys[key] = struct{}{}
+	}
+	for key := range localBy {
+		keys[key] = struct{}{}
+	}
+	ordered := make([]string, 0, len(keys))
+	for key := range keys {
+		ordered = append(ordered, key)
+	}
+	slices.Sort(ordered)
+	axis := slotaxis.Resolve(productInfo.SourceID, productInfo.ProductKey, productInfo.Cadence)
+	observed := make([]time.Time, 0, len(officialBy))
+	for key := range officialBy {
+		if at, parseErr := time.Parse(time.RFC3339Nano, key); parseErr == nil {
+			observed = append(observed, at)
+		}
+	}
+	tolerance := axis.Tolerance(observed)
+	mode := axis.ClassifyWithin(observed, tolerance)
+	if mode == "grid" {
+		for _, at := range observed {
+			nominal, _ := axis.NominalWithin(at, tolerance)
+			if nominal.Format(time.DateOnly) != day {
+				mode = "events"
+				break
+			}
+		}
+	}
+	intent, err := s.calendarIntentForDayWithBaseline(ctx, product, day, baseline)
+	if err != nil {
+		return DayResponse{}, err
+	}
+	slots := make([]DaySlot, 0, len(ordered))
+	for _, key := range ordered {
+		official, local := officialBy[key], localBy[key]
+		expected := 0
+		for _, item := range official {
+			expected += item.AssetCount
+		}
+		ok, hasError, hasProcessing := 0, false, false
+		for _, item := range local {
+			if item.State == "ok" {
+				ok++
+			}
+			hasError = hasError || item.State == "error"
+			hasProcessing = hasProcessing || item.State == "processing"
+		}
+		status := "missing"
+		switch {
+		case hasError:
+			status = "error"
+		case expected > 0 && ok >= expected:
+			status = "complete"
+		case hasProcessing:
+			status = "processing"
+		case ok > 0:
+			status = "partial"
+		}
+		if (status == "missing" || status == "partial") && intent != nil {
+			if at, parseErr := time.Parse(time.RFC3339Nano, key); parseErr == nil && intent.matchesAny(at) {
+				status = "processing"
+			}
+		}
+		slot := DaySlot{Slot: key, Status: status, Official: official, Local: local}
+		if mode == "grid" {
+			if at, parseErr := time.Parse(time.RFC3339Nano, key); parseErr == nil {
+				if nominal, ok := axis.NominalWithin(at, tolerance); ok {
+					slot.NominalSlot = nominal.Format(time.RFC3339)
+				}
+			}
+		}
+		slots = append(slots, slot)
+	}
+	return DayResponse{Product: product, Day: day, AreaType: productInfo.AreaType,
+		MatchToleranceSeconds: int(tolerance / time.Second), CadenceMinutes: profile.CadenceMinutes,
+		TimelineMode: mode, OfficialDay: &od, SummaryBasis: profile.SummaryBasis, Slots: slots}, nil
+}

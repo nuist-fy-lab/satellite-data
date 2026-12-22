@@ -14,6 +14,7 @@ const gridEl = $('#year-grid');
 const yearFrameEl = $('#year-calendar');
 const yearMonthsEl = $('#calendar-months');
 const yearMetricsEl = $('#year-product-metrics');
+const yearBaselineEl = $('#year-product-baseline');
 const tipEl = $('#tip');
 const detailEl = $('#day-detail');
 const state = {
@@ -24,6 +25,7 @@ const state = {
   selected: null,
   mainYear: null,
   calendarYearKey: '',
+  calendarBaselines: new Map(),
   yearSnapshots: new Map(),
   calendarOverview: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), shown: new Set()},
   dayState: new Map(),
@@ -414,11 +416,57 @@ function calendarProductLabel(product) {
   const satellite = satellites.length > 1 ? `${satellites.join(' + ')}（联合产品）` : product.satellite;
   const type = product.metadata?.product_type || product.product;
   const version = productVersion(product);
-  const baselines = product.source_id === 'earthcare' ? product.processing_baselines || [] : [];
+  const baseline = selectedCalendarBaseline(product);
   const includesVersion = type === version || type?.endsWith('-' + version) || type?.endsWith('_' + version);
   return [satellite, product.instrument, product.level, type,
     version && !includesVersion ? '版本 ' + version : '',
-    baselines.length ? '基线 ' + baselines.join('/') : ''].filter(Boolean).join(' · ');
+    baseline ? '基线 ' + baseline : ''].filter(Boolean).join(' · ');
+}
+
+function calendarBaselineOptions(product) {
+  if (product?.source_id !== 'earthcare') return [];
+  return [...new Set((product.processing_baselines || []).map(value => String(value).trim().toUpperCase()).filter(Boolean))].sort();
+}
+
+function selectedCalendarBaseline(product) {
+  const options = calendarBaselineOptions(product);
+  if (!options.length) return '';
+  const saved = state.calendarBaselines.get(product.id);
+  return options.includes(saved) ? saved : options.at(-1);
+}
+
+function calendarBaselineControl(product, onChange) {
+  const options = calendarBaselineOptions(product);
+  const wrap = document.createElement('label');
+  wrap.className = 'year-product-baseline';
+  wrap.title = '只显示该产品和所选处理基线的官方记录与本地归档';
+  const label = document.createElement('span');
+  label.textContent = '基线';
+  wrap.append(label);
+  if (options.length > 1) {
+    const select = document.createElement('select');
+    select.className = 'calendar-baseline-select';
+    select.setAttribute('aria-label', `${product.data_type || product.product} 处理基线`);
+    for (const option of options) select.add(new Option(option, option));
+    select.value = selectedCalendarBaseline(product);
+    select.addEventListener('change', () => onChange(product, select.value));
+    wrap.append(select);
+  } else {
+    const value = document.createElement('b');
+    value.textContent = options[0] || '待识别';
+    wrap.append(value);
+  }
+  return wrap;
+}
+
+function updateCalendarBaseline(product, baseline) {
+  if (!calendarBaselineOptions(product).includes(baseline)) return;
+  state.calendarBaselines.set(product.id, baseline);
+  if (allCalendarProducts()) {
+    selectCalendarProduct(product);
+    return;
+  }
+  loadYear(true, true);
 }
 
 function calendarProductType(product, version = productVersion(product)) {
@@ -427,8 +475,8 @@ function calendarProductType(product, version = productVersion(product)) {
   if (product.source_id === 'viirs') type = type.replace(/^(VNP|VJ1|VJ2)/, 'VIIRS');
   if (product.source_id === 'modis') type = type.replace(/_MODIS_(Terra|Aqua)$/, '_MODIS');
   if (product.source_id === 'viirs') type = type.replace(/_VIIRS_(NOAA20|NOAA21|SNPP)$/, '_VIIRS');
-  const baselines = product.source_id === 'earthcare' ? (product.processing_baselines || []).slice().sort().join('|') : '';
-  return JSON.stringify([type, product.instrument, catalogLevel(product.source_id, product.level), version, baselines, product.metadata?.area_type || '', resolutionValues(product.metadata?.spatial_resolution).join('|')]);
+  const baseline = selectedCalendarBaseline(product);
+  return JSON.stringify([type, product.instrument, catalogLevel(product.source_id, product.level), version, baseline, product.metadata?.area_type || '', resolutionValues(product.metadata?.spatial_resolution).join('|')]);
 }
 
 function selectedCalendarProducts() {
@@ -1800,6 +1848,7 @@ function renderCalendar(waiting = false) {
   const year = Number(yearEl.value || defaultYear());
   const heading = $('#year-product-heading');
   heading.textContent = multiple ? calendarProductLabel(state.selected) : '';
+  yearBaselineEl?.replaceChildren(...(state.selected ? [calendarBaselineControl(state.selected, updateCalendarBaseline)] : []));
   if (state.selected) prepareYearMetrics(yearMetricsEl, state.selected, year);
   const calendars = $('#satellite-year-calendars');
   calendars.replaceChildren();
@@ -1843,7 +1892,7 @@ function createCalendarPanel(product, year, interactive = false) {
   const metrics = document.createElement('div');
   metrics.className = 'year-product-metrics';
   prepareYearMetrics(metrics, product, year);
-  header.append(title, metrics);
+  header.append(title, metrics, calendarBaselineControl(product, updateCalendarBaseline));
   const frame = document.createElement('div');
   frame.className = 'year-calendar';
   const banded = bandCoverageSupported(product);
@@ -1917,9 +1966,16 @@ function loadCalendarOverview(refresh = false) {
   const overview = state.calendarOverview;
   const family = sourceEl.value;
   const year = Number(yearEl.value);
-  const key = family + '|' + year;
   const candidates = calendarVisibleCollections();
-  const filter = candidates.map(item => item.id).join('|');
+  const earthcareProduct = candidates.find(item => item.source_id === 'earthcare');
+  const overviewBaseline = earthcareProduct ? selectedCalendarBaseline(earthcareProduct) : '';
+  if (overviewBaseline) {
+    for (const product of candidates) {
+      if (calendarBaselineOptions(product).includes(overviewBaseline)) state.calendarBaselines.set(product.id, overviewBaseline);
+    }
+  }
+  const key = family + '|' + year;
+  const filter = candidates.map(item => item.id + '@' + selectedCalendarBaseline(item)).join('|') + '|' + overviewBaseline;
   const cached = overview.cache.get(key);
   if (cached && Date.now() - cached.loadedAt >= 30_000) refresh = true;
   if (key !== overview.key || refresh) {
@@ -1944,6 +2000,7 @@ function loadCalendarOverview(refresh = false) {
   const sources = familySources(family).map(item => item.id);
   if (!sources.length) { finishCalendarOverview(); return; }
   const param = new URLSearchParams({sources: sources.join(','), year, stream: '1'});
+  if (overviewBaseline) param.set('baseline', overviewBaseline);
   const request = {controller: new AbortController()};
   overview.request = request;
   if (overview.rows.length) {
@@ -1996,6 +2053,7 @@ function resetOverviewFrames(key, year) {
   gridEl.dataset.overviewKey = key;
   const heading = $('#year-product-heading');
   heading.title = heading.textContent = '';
+  yearBaselineEl?.replaceChildren();
   clearYearMetrics(yearMetricsEl);
   $('#satellite-year-calendars').replaceChildren();
   if (typeof IntersectionObserver === 'undefined') return;
@@ -2026,6 +2084,7 @@ function renderOverviewBatch(rows, year) {
       configureYearFrame(yearFrameEl, yearMonthsEl, year, bandCoverageSupported(product));
       const heading = $('#year-product-heading');
       heading.title = heading.textContent = calendarProductLabel(product);
+      yearBaselineEl?.replaceChildren(calendarBaselineControl(product, updateCalendarBaseline));
       prepareYearMetrics(yearMetricsEl, product, year);
       renderYearCoverage(yearMetricsEl, row.spans);
       renderOverviewGrid(gridEl, year, row.spans, product);
@@ -2407,6 +2466,8 @@ function ensureIndexStream(product, year, refresh = false) {
 
 function connectCalendarYear(entry, product, year, main) {
   const param = new URLSearchParams({product, year, progressive: '1'});
+  const baseline = selectedCalendarBaseline(entry.product);
+  if (baseline) param.set('baseline', baseline);
   if (!main) param.set('archive', '0');
   if (!main || !state.coverage.supported) param.set('summary', '1');
   if (entry.revision) param.set('revision', entry.revision);
@@ -2631,10 +2692,14 @@ function dayTip(day, days = state.dayState) {
 // Single-flight avoids duplicate work and duplicate 502 errors.
 const yearFlights = new Map();
 function requestYear(product, year) {
-  const key = product + '|' + year;
+  const selected = state.collections.find(item => item.id === product);
+  const key = product + '|' + year + '|' + selectedCalendarBaseline(selected);
   let flight = yearFlights.get(key);
   if (!flight) {
-    flight = json('/api/year?product=' + encodeURIComponent(product) + '&year=' + year)
+    const params = new URLSearchParams({product, year});
+    const baseline = selectedCalendarBaseline(selected);
+    if (baseline) params.set('baseline', baseline);
+    flight = json('/api/year?' + params)
       .finally(() => yearFlights.delete(key));
     yearFlights.set(key, flight);
   }
@@ -2647,7 +2712,7 @@ function loadYear(watch = true, refresh = false) {
 
   const products = selectedCalendarProducts();
   const year = Number(yearEl.value || defaultYear());
-  const key = [year, ...products.map(item => item.id)].join('|');
+  const key = [year, ...products.map(item => item.id + '@' + selectedCalendarBaseline(item))].join('|');
   if (state.calendarYearKey !== key) {
     const sameProduct = state.mainYear?.product === state.selected;
     const view = state.coverage.view;
@@ -2705,7 +2770,7 @@ function loadYear(watch = true, refresh = false) {
 }
 
 function calendarYearEntry(product, year, coverage) {
-  const cacheKey = [product.id, year, coverage ? 'bands' : 'summary'].join('|');
+  const cacheKey = [product.id, year, selectedCalendarBaseline(product), coverage ? 'bands' : 'summary'].join('|');
   const cached = state.yearSnapshots.get(cacheKey);
   return {product, cacheKey, days: cached?.days || new Map(), revision: cached?.revision || '', ready:Boolean(cached)};
 }
@@ -3231,7 +3296,10 @@ async function openDay(day, schedulePoll = false) {
   const current = () => seq === state.detailSeq && state.selected?.id === product && day.startsWith(yearEl.value + '-');
   let item;
   try {
-    item = await json(`/api/day?product=${encodeURIComponent(product)}&day=${day}`);
+    const params = new URLSearchParams({product, day});
+    const baseline = selectedCalendarBaseline(state.selected);
+    if (baseline) params.set('baseline', baseline);
+    item = await json('/api/day?' + params);
   } catch (error) {
     if (!current()) return;
     detailEl.classList.remove('hidden');

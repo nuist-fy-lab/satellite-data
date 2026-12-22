@@ -10,6 +10,18 @@ type earthcareBaselineSummary map[string][]string
 
 var earthcareBaselineCode = regexp.MustCompile(`^[A-Z]{2}$`)
 
+// earthCAREBaselinePredicate matches both MAAP processing-baseline IDs and
+// the G-Portal suffix form. Calendar reads share this expression so a
+// selected baseline never falls back to a filename-only match.
+func earthCAREBaselinePredicate(alias string) string {
+	return `((substr(` + alias + `.granule_id,1,15) IN ('earthcare:ECA_E','earthcare:ECA_J')
+		AND substr(` + alias + `.granule_id,19,1)='_'
+		AND substr(` + alias + `.granule_id,17,2)=?)
+		OR (substr(` + alias + `.granule_id,1,18)='earthcare:gportal:'
+		AND substr(` + alias + `.granule_id,length(` + alias + `.granule_id)-3,2)='_v'
+		AND upper(substr(` + alias + `.granule_id,length(` + alias + `.granule_id)-1,2))=?))`
+}
+
 // RefreshEarthCAREBaselines reads indexed granule IDs in the background. The
 // download catalogue serves the published snapshot without scanning granules.
 func (s *Store) RefreshEarthCAREBaselines(ctx context.Context) error {
