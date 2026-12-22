@@ -644,7 +644,7 @@ function filteredCollections(stage = 7) {
     if (stage > 3 && areaEl.value && !metadataFilterValues(item, 'area_type').includes(areaEl.value)) return false;
     if (stage > 4 && resolutionEl.value && !metadataFilterValues(item, 'resolution').includes(resolutionEl.value)) return false;
     if (stage > 5 && versionEl.value && productVersion(item) !== versionEl.value) return false;
-    if (stage > 6 && distributorEl.value && calendarDistributor(item) !== distributorEl.value) return false;
+    if (stage > 6 && sourceEl.value === 'earthcare' && distributorEl.value && calendarDistributor(item) !== distributorEl.value) return false;
     return true;
   });
 }
