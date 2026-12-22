@@ -490,6 +490,32 @@ test('EarthCARE baseline control is local to the product calendar and changes th
   assert.equal(h.run('calendarProductLabel(state.selected)').includes('基线 BC'), true);
 });
 
+test('all-products EarthCARE calendars keep baseline controls independent per product', async () => {
+  const h = harness();
+  const products = [
+    {id:'earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', version:'2.0', processing_baselines:['BA', 'BB']},
+    {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', version:'4.0', processing_baselines:['BC', 'BD']},
+  ];
+  h.run(`state.calendarOverview.products = new Map(${JSON.stringify(products)}.map(product => [product.id, product]));
+    state.calendarOverview.panels.clear(); state.calendarOverview.shown.clear();`);
+  h.context.payload = {days:[]};
+  h.context.renderOverviewBatch(products.map(product => ({product: product.id, spans:[[0, 1, 1]]})), 2025);
+  await new Promise(setImmediate);
+  const panels = h.element('#satellite-year-calendars').children;
+  const firstControl = h.element('#year-product-baseline').children[0].children[1];
+  const secondControl = panels[0].children[0].children[2].children[1];
+  assert.deepEqual(firstControl.options.map(option => option.value), ['BA', 'BB']);
+  assert.deepEqual(secondControl.options.map(option => option.value), ['BC', 'BD']);
+  h.requests.length = 0;
+  firstControl.value = 'BA';
+  firstControl.listeners.change();
+  await new Promise(setImmediate);
+  const request = h.requests.at(-1);
+  assert.equal(new URL(request.url, 'https://fixture.invalid').searchParams.get('product'), products[0].id);
+  assert.equal(new URL(request.url, 'https://fixture.invalid').searchParams.get('baseline'), 'BA');
+  assert.equal(h.run(`selectedCalendarBaseline(state.calendarOverview.products.get(${JSON.stringify(products[1].id)}))`), 'BD');
+});
+
 test('all satellite calendars stream once and patch only the matching calendar', async () => {
   const h = harness(); family(h);
   await h.context.loadYear(true);

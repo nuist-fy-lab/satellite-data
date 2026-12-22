@@ -27,7 +27,7 @@ const state = {
   calendarYearKey: '',
   calendarBaselines: new Map(),
   yearSnapshots: new Map(),
-  calendarOverview: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), shown: new Set()},
+  calendarOverview: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), panels: new Map(), shown: new Set()},
   dayState: new Map(),
   coverage: {
     supported: false, bands: [], yearDays: new Map(), month: null, dayData: null,
@@ -459,6 +459,10 @@ function calendarBaselineControl(product, onChange) {
   return wrap;
 }
 
+function hasCalendarBaseline(product) {
+  return calendarBaselineOptions(product).length > 0;
+}
+
 function updateCalendarBaseline(product, baseline) {
   if (!calendarBaselineOptions(product).includes(baseline)) return;
   state.calendarBaselines.set(product.id, baseline);
@@ -467,6 +471,13 @@ function updateCalendarBaseline(product, baseline) {
     return;
   }
   loadYear(true, true);
+}
+
+function updateOverviewProductBaseline(product, baseline) {
+  if (!hasCalendarBaseline(product) || !calendarBaselineOptions(product).includes(baseline)) return;
+  state.calendarBaselines.set(product.id, baseline);
+  const panel = state.calendarOverview.panels.get(product.id);
+  if (panel) loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
 }
 
 function calendarProductType(product, version = productVersion(product)) {
@@ -1848,7 +1859,8 @@ function renderCalendar(waiting = false) {
   const year = Number(yearEl.value || defaultYear());
   const heading = $('#year-product-heading');
   heading.textContent = multiple ? calendarProductLabel(state.selected) : '';
-  yearBaselineEl?.replaceChildren(...(state.selected ? [calendarBaselineControl(state.selected, updateCalendarBaseline)] : []));
+  yearBaselineEl?.replaceChildren(...(state.selected && hasCalendarBaseline(state.selected)
+    ? [calendarBaselineControl(state.selected, updateCalendarBaseline)] : []));
   if (state.selected) prepareYearMetrics(yearMetricsEl, state.selected, year);
   const calendars = $('#satellite-year-calendars');
   calendars.replaceChildren();
@@ -1876,7 +1888,7 @@ function renderCalendar(waiting = false) {
   if (!waiting) renderProductCoverageViz();
 }
 
-function createCalendarPanel(product, year, interactive = false) {
+function createCalendarPanel(product, year, interactive = false, baselineHandler = updateCalendarBaseline) {
   const section = document.createElement('section');
   section.className = 'satellite-year-calendar';
   section.dataset.product = product.id;
@@ -1892,7 +1904,8 @@ function createCalendarPanel(product, year, interactive = false) {
   const metrics = document.createElement('div');
   metrics.className = 'year-product-metrics';
   prepareYearMetrics(metrics, product, year);
-  header.append(title, metrics, calendarBaselineControl(product, updateCalendarBaseline));
+  header.append(title, metrics);
+  if (hasCalendarBaseline(product)) header.append(calendarBaselineControl(product, baselineHandler));
   const frame = document.createElement('div');
   frame.className = 'year-calendar';
   const banded = bandCoverageSupported(product);
@@ -1967,15 +1980,8 @@ function loadCalendarOverview(refresh = false) {
   const family = sourceEl.value;
   const year = Number(yearEl.value);
   const candidates = calendarVisibleCollections();
-  const earthcareProduct = candidates.find(item => item.source_id === 'earthcare');
-  const overviewBaseline = earthcareProduct ? selectedCalendarBaseline(earthcareProduct) : '';
-  if (overviewBaseline) {
-    for (const product of candidates) {
-      if (calendarBaselineOptions(product).includes(overviewBaseline)) state.calendarBaselines.set(product.id, overviewBaseline);
-    }
-  }
   const key = family + '|' + year;
-  const filter = candidates.map(item => item.id + '@' + selectedCalendarBaseline(item)).join('|') + '|' + overviewBaseline;
+  const filter = candidates.map(item => item.id).join('|');
   const cached = overview.cache.get(key);
   if (cached && Date.now() - cached.loadedAt >= 30_000) refresh = true;
   if (key !== overview.key || refresh) {
@@ -2000,7 +2006,6 @@ function loadCalendarOverview(refresh = false) {
   const sources = familySources(family).map(item => item.id);
   if (!sources.length) { finishCalendarOverview(); return; }
   const param = new URLSearchParams({sources: sources.join(','), year, stream: '1'});
-  if (overviewBaseline) param.set('baseline', overviewBaseline);
   const request = {controller: new AbortController()};
   overview.request = request;
   if (overview.rows.length) {
@@ -2044,6 +2049,8 @@ function resetOverviewFrames(key, year) {
   overview.observer?.disconnect();
   overview.observer = null;
   overview.defer = null;
+  for (const panel of overview.panels.values()) panel.request?.abort();
+  overview.panels.clear();
   const products = [...overview.products.values()];
   const banded = bandCoverageSupported(products[0]);
   configureYearFrame(yearFrameEl, yearMonthsEl, year, banded);
@@ -2072,6 +2079,31 @@ function resetOverviewFrames(key, year) {
   overview.defer = (section, paint) => { panels.set(section, paint); observer.observe(section); };
 }
 
+function loadOverviewProductCalendar(panel, product, year) {
+  panel.request?.abort();
+  const controller = new AbortController();
+  panel.request = controller;
+  panel.title.title = panel.title.textContent = calendarProductLabel(product);
+  clearYearMetrics(panel.metrics);
+  prepareYearMetrics(panel.metrics, product, year);
+  showYearSkeleton(panel.grid);
+  const params = new URLSearchParams({product: product.id, year});
+  const baseline = selectedCalendarBaseline(product);
+  if (baseline) params.set('baseline', baseline);
+  json('/api/year?' + params, {signal: controller.signal}).then(payload => {
+    if (panel.request !== controller) return;
+    const days = new Map((payload.days || []).map(day => [day.day, day]));
+    renderYearGrid(panel.grid, days, year, day => queryCalendarDay(product, day));
+    renderYearCoverage(panel.metrics, days);
+  }).catch(error => {
+    if (panel.request !== controller || error.name === 'AbortError') return;
+    finishYearFrame(panel.grid);
+    panel.title.textContent = calendarProductLabel(product) + ' · 年历读取失败';
+  }).finally(() => {
+    if (panel.request === controller) panel.request = null;
+  });
+}
+
 function renderOverviewBatch(rows, year) {
   const overview = state.calendarOverview;
   const fragment = document.createDocumentFragment();
@@ -2080,11 +2112,33 @@ function renderOverviewBatch(rows, year) {
     if (!product || overview.shown.has(product.id)) continue;
     const first = overview.shown.size === 0;
     overview.shown.add(product.id);
+    if (product.source_id === 'earthcare') {
+      const panel = first ? {
+        grid: gridEl, metrics: yearMetricsEl, title: $('#year-product-heading'), section: null,
+      } : (() => {
+        const created = createCalendarPanel(product, year, true, updateOverviewProductBaseline);
+        fragment.append(created.section);
+        return {...created, section: created.section};
+      })();
+      overview.panels.set(product.id, panel);
+      if (first) {
+        configureYearFrame(yearFrameEl, yearMonthsEl, year, bandCoverageSupported(product));
+        yearBaselineEl?.replaceChildren();
+        if (hasCalendarBaseline(product)) yearBaselineEl.append(calendarBaselineControl(product, updateOverviewProductBaseline));
+        clearYearMetrics(yearMetricsEl);
+        prepareYearMetrics(yearMetricsEl, product, year);
+        showYearSkeleton(gridEl);
+      } else {
+        showYearSkeleton(panel.grid);
+      }
+      loadOverviewProductCalendar(panel, product, year);
+      continue;
+    }
     if (first) {
       configureYearFrame(yearFrameEl, yearMonthsEl, year, bandCoverageSupported(product));
       const heading = $('#year-product-heading');
       heading.title = heading.textContent = calendarProductLabel(product);
-      yearBaselineEl?.replaceChildren(calendarBaselineControl(product, updateCalendarBaseline));
+      yearBaselineEl?.replaceChildren();
       prepareYearMetrics(yearMetricsEl, product, year);
       renderYearCoverage(yearMetricsEl, row.spans);
       renderOverviewGrid(gridEl, year, row.spans, product);
