@@ -224,7 +224,7 @@ window.earthcareFilterLayoutFixture = function() {
   state.downloads.filters = {source:new Set(['earthcare'])};
   try {
     refreshDownloadFilters();
-    const input = $('#dl-earthcare-baseline');
+    const input = $('#dl-earthcare-processing_baseline');
     const holder = $('#dl-filters');
     const box = input.getBoundingClientRect();
     const choose = holder.querySelector('[data-download-filter="distributor"][value="JAXA G-Portal"]');
@@ -232,11 +232,11 @@ window.earthcareFilterLayoutFixture = function() {
     choose.focus();
     choose.click();
     const focus = document.activeElement?.value;
-    const version = $('#dl-earthcare-baseline');
+    const version = $('#dl-earthcare-processing_baseline');
     version.value = 'BC';
     version.dispatchEvent(new Event('change', {bubbles:true}));
     return {width:box.width,right:box.right,viewport:innerWidth,
-      focused:focus, version:$('#dl-earthcare-baseline').value,
+      focused:focus, version:$('#dl-earthcare-processing_baseline').value,
       labels:[...holder.querySelectorAll('.download-filter-field')].map(field=>field.firstElementChild.textContent),
       products:filteredDownloadProducts().map(value=>value.product_key)};
   } finally {
