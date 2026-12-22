@@ -667,7 +667,7 @@ try {
       const row=document.querySelector('#year-product-metrics'),bar=row.querySelector('.viz-bar');
       return {text:row.textContent,barWidth:bar.getBoundingClientRect().width,right:row.getBoundingClientRect().right,width:innerWidth};
     `);
-    assert.match(metrics.text,/覆盖 0%.*已归档 3.2 TB · 在途（当前产品任务） 约 425 GB · 425 个文件/);
+    assert.match(metrics.text,/覆盖 0%.*已归档 3.2 TB · 在途 约 425 GB/);
     assert.ok(metrics.barWidth>0 && metrics.right<=metrics.width+1,'calendar metrics overflow');
     const calendarCardSizing = await driver.executeScript(`
       const view=document.querySelector("#calendar-view");

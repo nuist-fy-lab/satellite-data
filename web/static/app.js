@@ -2151,7 +2151,7 @@ function prepareYearMetrics(node, product, year) {
   const capacity = document.createElement('span');
   capacity.className = 'year-capacity';
   capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为当前产品和观测年份的下载任务容量。';
-  capacity.textContent = '已归档 — · 在途（当前产品任务）—';
+  capacity.textContent = '已归档 — · 在途 —';
   node.append(progress, capacity);
   node.hidden = false;
   if (typeof IntersectionObserver !== 'undefined') {
@@ -2198,9 +2198,10 @@ function loadVisibleYearCapacity() {
           inFlight = Number.isFinite(data.in_flight_bytes) ? '至少 ' + formatCapacity(data.in_flight_bytes) : '待估算';
           inFlight += '（' + data.unestimated_files + ' 个文件待估）';
         }
-        const inFlightLabel = data.in_flight_scope === 'product_year_tasks' ? '在途（当前产品任务）' : '在途';
-        const fileCount = Number.isFinite(data.in_flight_files) ? ' · ' + data.in_flight_files + ' 个文件' : '';
-        capacity.textContent = '已归档 ' + archived + ' · ' + inFlightLabel + ' ' + inFlight + fileCount;
+        const scope = data.in_flight_scope === 'product_year_tasks' ? '当前产品和观测年下载任务' : '下载任务';
+        const fileCount = Number.isFinite(data.in_flight_files) ? '，' + data.in_flight_files + ' 个文件' : '';
+        capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为' + scope + fileCount + '。';
+        capacity.textContent = '已归档 ' + archived + ' · 在途 ' + inFlight;
       }).catch(() => {
         if (current() && yearCapacityLoads.get(node)?.controller === controller) capacity.textContent = '容量暂不可用';
       }).finally(() => {
