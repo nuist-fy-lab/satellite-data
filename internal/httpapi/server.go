@@ -873,7 +873,9 @@ func (s *Server) year(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.queueCalendarYear(product, year, len(payload.Days))
+	if r.URL.Query().Get("enqueue") != "0" {
+		s.queueCalendarYear(product, year, len(payload.Days))
+	}
 	w.Header().Set("Server-Timing", fmt.Sprintf("calendar;dur=%.1f", float64(time.Since(started))/float64(time.Millisecond)))
 	writeJSON(w, http.StatusOK, payload)
 }

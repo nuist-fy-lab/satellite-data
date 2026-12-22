@@ -513,6 +513,7 @@ test('all-products EarthCARE calendars keep baseline controls independent per pr
   const request = h.requests.at(-1);
   assert.equal(new URL(request.url, 'https://fixture.invalid').searchParams.get('product'), products[0].id);
   assert.equal(new URL(request.url, 'https://fixture.invalid').searchParams.get('baseline'), 'BA');
+  assert.equal(new URL(request.url, 'https://fixture.invalid').searchParams.get('enqueue'), '0');
   assert.equal(h.run(`selectedCalendarBaseline(state.calendarOverview.products.get(${JSON.stringify(products[1].id)}))`), 'BD');
 });
 

@@ -2087,7 +2087,7 @@ function loadOverviewProductCalendar(panel, product, year) {
   clearYearMetrics(panel.metrics);
   prepareYearMetrics(panel.metrics, product, year);
   showYearSkeleton(panel.grid);
-  const params = new URLSearchParams({product: product.id, year});
+  const params = new URLSearchParams({product: product.id, year, enqueue: '0'});
   const baseline = selectedCalendarBaseline(product);
   if (baseline) params.set('baseline', baseline);
   json('/api/year?' + params, {signal: controller.signal}).then(payload => {
