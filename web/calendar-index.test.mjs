@@ -460,6 +460,21 @@ test('calendar version options follow upstream filters and restore the selected 
   assert.deepEqual(products.options.map(option => option.value), [':all-archived:', 'unspecified']);
 });
 
+test('EarthCARE calendar keeps the highest collection version and renders processing baselines', () => {
+  const h = harness();
+  h.run(`sourceEl.value = 'earthcare';
+    const catalog = [
+      {product_key:'earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', data_type:'ACM_CAP_2B', version:'2.0', processing_baselines:['BA']},
+      {product_key:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', data_type:'ACM_CAP_2B', version:'4.0', processing_baselines:['BD']},
+    ];
+    applyCatalog(catalog, 'earthcare', {family:'earthcare', product:ALL_PRODUCTS});`);
+  assert.deepEqual(Array.from(h.run('calendarVisibleCollections().map(item => item.id)')), ['earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B']);
+  assert.match(h.context.calendarProductLabel(h.run('state.collections[1]')), /基线 BD/);
+  h.element('#version').value = '2.0';
+  h.context.rebuildFilters('version', false);
+  assert.deepEqual(Array.from(h.run('calendarVisibleCollections().map(item => item.id)')), ['earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B']);
+});
+
 test('all satellite calendars stream once and patch only the matching calendar', async () => {
   const h = harness(); family(h);
   await h.context.loadYear(true);

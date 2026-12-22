@@ -581,6 +581,39 @@ function filteredCollections(stage = 6) {
   });
 }
 
+function earthcareCalendarSeries(product) {
+  if (product.source_id !== 'earthcare') return '';
+  const parts = String(product.id || '').split(':');
+  return parts.length >= 3 ? parts[1].replace(/(?:Products|InstChecked|Validated)_MAAP$/, '') : '';
+}
+
+function compareProductVersions(left, right) {
+  const a = productVersion(left).split('.').map(Number);
+  const b = productVersion(right).split('.').map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const delta = (a[i] || 0) - (b[i] || 0);
+    if (delta) return delta;
+  }
+  return String(left.id).localeCompare(String(right.id));
+}
+
+function calendarVisibleCollections(products = filteredCollections()) {
+  const visible = [];
+  const preferred = new Map();
+  for (const product of products) {
+    const series = earthcareCalendarSeries(product);
+    if (!series) {
+      visible.push(product);
+      continue;
+    }
+    const key = [series, product.product, product.instrument, product.level].join('|');
+    const previous = preferred.get(key);
+    if (!previous || compareProductVersions(product, previous) > 0) preferred.set(key, product);
+  }
+  visible.push(...preferred.values());
+  return visible;
+}
+
 function rebuildFilters(changed = 'source', update = true, saved = {}) {
   const counterpart = state.selected && calendarProductType(state.selected);
   if (changed === 'source') {
@@ -1885,7 +1918,7 @@ function loadCalendarOverview(refresh = false) {
   const family = sourceEl.value;
   const year = Number(yearEl.value);
   const key = family + '|' + year;
-  const candidates = filteredCollections();
+  const candidates = calendarVisibleCollections();
   const filter = candidates.map(item => item.id).join('|');
   const cached = overview.cache.get(key);
   if (cached && Date.now() - cached.loadedAt >= 30_000) refresh = true;
@@ -3366,6 +3399,7 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
           first_day: product.first_day || '',
           last_day: product.last_day || '',
         },
+        processing_baselines: product.processing_baselines || [],
       };
     }));
   }
