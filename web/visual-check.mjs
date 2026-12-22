@@ -571,7 +571,7 @@ const server = createServer((req, res) => {
   }
   if (path === '/api/year/capacity') {
     res.setHeader('Content-Type','application/json');
-    res.end(JSON.stringify({archived_bytes:3_200_000_000_000,in_flight_bytes:425_000_000_000}));
+    res.end(JSON.stringify({archived_bytes:3_200_000_000_000,in_flight_bytes:425_000_000_000,in_flight_scope:'product_year_tasks',in_flight_files:425}));
     return;
   }
   if (path === '/api/v1/download-tasks/estimate') {
@@ -667,7 +667,7 @@ try {
       const row=document.querySelector('#year-product-metrics'),bar=row.querySelector('.viz-bar');
       return {text:row.textContent,barWidth:bar.getBoundingClientRect().width,right:row.getBoundingClientRect().right,width:innerWidth};
     `);
-    assert.match(metrics.text,/覆盖 0%.*已归档 3.2 TB · 在途 约 425 GB/);
+    assert.match(metrics.text,/覆盖 0%.*已归档 3.2 TB · 在途（当前产品任务） 约 425 GB · 425 个文件/);
     assert.ok(metrics.barWidth>0 && metrics.right<=metrics.width+1,'calendar metrics overflow');
     const calendarCardSizing = await driver.executeScript(`
       const view=document.querySelector("#calendar-view");

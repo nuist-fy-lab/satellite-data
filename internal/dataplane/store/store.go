@@ -892,7 +892,8 @@ func (s *Store) ReservedCapacity(ctx context.Context, collection string, year in
 	var out model.ReservedCapacity
 	err := s.statusDB.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(CASE WHEN observed_size>0 THEN observed_size WHEN expected_size>0 THEN expected_size ELSE 0 END),0),
-		       COUNT(*) - COUNT(CASE WHEN observed_size>0 OR expected_size>0 THEN 1 END)
+		       COUNT(*) - COUNT(CASE WHEN observed_size>0 OR expected_size>0 THEN 1 END),
+		       COUNT(*)
 		FROM tasks WHERE collection_id=?
 		  AND state IN ('queued','retry_wait','downloading','waiting_auth','verifying','verify_wait','promoting')
 		  AND CASE
@@ -901,7 +902,7 @@ func (s *Store) ReservedCapacity(ctx context.Context, collection string, year in
 		    WHEN source_id='earthcare' AND substr(relative_dir,-9,1)='/' THEN substr(relative_dir,-8,4)=?
 		    ELSE substr(relative_dir,-10,4)=? END`, collection,
 		"EarthCARE/MAAP/*/"+stamp+"/[0-9][0-9]/[0-9][0-9]",
-		"EarthCARE/MAAP/*/"+stamp+"/[0-9][0-9]/[0-9][0-9]/*", stamp, stamp).Scan(&out.KnownBytes, &out.UnsizedFiles)
+		"EarthCARE/MAAP/*/"+stamp+"/[0-9][0-9]/[0-9][0-9]/*", stamp, stamp).Scan(&out.KnownBytes, &out.UnsizedFiles, &out.Files)
 	return out, err
 }
 

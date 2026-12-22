@@ -14,6 +14,8 @@ type calendarCapacityResult struct {
 	ArchivedBytes  *int64 `json:"archived_bytes"`
 	ArchivePending bool   `json:"archive_pending,omitempty"`
 	InFlightBytes  *int64 `json:"in_flight_bytes"`
+	InFlightFiles  *int64 `json:"in_flight_files,omitempty"`
+	InFlightScope  string `json:"in_flight_scope,omitempty"`
 	Unestimated    int64  `json:"unestimated_files"`
 }
 
@@ -103,6 +105,8 @@ func (s *Server) calendarCapacity(w http.ResponseWriter, r *http.Request) {
 		reserved, err := s.downloader.ReservedCapacity(ctx, product, year)
 		if err == nil {
 			out.InFlightBytes, out.Unestimated = s.store.EstimateReservedCapacity(product, reserved.KnownBytes, reserved.UnsizedFiles)
+			out.InFlightFiles = &reserved.Files
+			out.InFlightScope = "product_year_tasks"
 		}
 		return out
 	})

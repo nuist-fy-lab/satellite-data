@@ -33,6 +33,11 @@ func TestCalendarActiveDownloadIntentUsesExactSelectedTimesForEverySource(t *tes
 			if err := store.SaveOfficialBatch(ctx, WorkBatch{Product: product.ProductKey, Days: []string{"2023-01-16"}}, assets); err != nil {
 				t.Fatal(err)
 			}
+			if source == "earthcare" {
+				if err := store.RecordVerifiedArchiveFile(ctx, "/archive/file0.hdf", 100, 1, "digest", source, product.ProductKey, "g0", "file0.hdf"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := store.ReplaceLocalFiles(ctx, []LocalFile{{Path: "/archive/file0.hdf", Filename: "file0.hdf", Size: 100, MtimeNS: 1}}, "complete-first"); err != nil {
 				t.Fatal(err)
 			}

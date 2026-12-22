@@ -40,6 +40,11 @@ func calendarFamily(source string) string {
 	return source
 }
 
+type calendarCatalogProduct struct {
+	model.Product
+	ProcessingBaselines []string `json:"processing_baselines,omitempty"`
+}
+
 func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family string) {
 	sources := s.registry.Sources()
 	byFamily := make(map[string][]string)
@@ -75,7 +80,12 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 		return
 	}
 	for i, item := range products {
-		if stream.encode(provider.NormalizeProduct(item)) != nil || ((i+1)%24 == 0 && stream.flush() != nil) {
+		normalized := provider.NormalizeProduct(item)
+		calendarItem := calendarCatalogProduct{Product: normalized}
+		if normalized.SourceID == "earthcare" {
+			calendarItem.ProcessingBaselines = s.store.EarthCAREBaselines(normalized.ProductKey)
+		}
+		if stream.encode(calendarItem) != nil || ((i+1)%24 == 0 && stream.flush() != nil) {
 			return
 		}
 	}

@@ -1606,6 +1606,13 @@ func (s *Store) publishLocalFiles(ctx context.Context, conn *sql.Conn, fingerpri
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	var priorFingerprint string
+	_ = tx.QueryRowContext(ctx, `SELECT fingerprint FROM local_scan_state WHERE id=1`).Scan(&priorFingerprint)
+	rebuildEarthCARE := !strings.HasPrefix(priorFingerprint, localSlotPolicyVersion+":")
+	rebuildFlag := 0
+	if rebuildEarthCARE {
+		rebuildFlag = 1
+	}
 	type pair struct{ product, day string }
 	rows, err := tx.QueryContext(ctx, `
 		WITH changed AS (
@@ -1619,7 +1626,11 @@ func (s *Store) publishLocalFiles(ctx context.Context, conn *sql.Conn, fingerpri
 		FROM changed JOIN official_assets a ON a.filename=changed.filename
 		UNION
 		SELECT DISTINCT product_key,substr(slot_ts,1,10)
-		FROM local_slots WHERE detail='local size differs from official asset'`)
+		FROM local_slots WHERE detail='local size differs from official asset'
+		UNION
+		SELECT DISTINCT product_key,substr(slot_ts,1,10)
+		FROM official_assets
+		WHERE product_key LIKE 'earthcare:%' AND ?=1`, rebuildFlag)
 	if err != nil {
 		return false, err
 	}
@@ -1836,7 +1847,30 @@ func (s *Store) reconcileLocalSlotsTx(ctx context.Context, tx *sql.Tx, product, 
 		SELECT a.product_key,a.slot_ts,f.path,f.filename,f.size,f.mtime_ns,
 		       f.state,f.detail,?
 		FROM official_assets a JOIN local_files f ON f.filename=a.filename
-		WHERE a.product_key=? AND substr(a.slot_ts,1,10)=?`, now, product, day)
+		WHERE a.product_key=? AND substr(a.slot_ts,1,10)=?
+		  AND (a.product_key NOT LIKE 'earthcare:%' OR EXISTS (
+			SELECT 1 FROM verified_archive_files v
+			WHERE v.path=f.path AND v.size=f.size AND v.mtime_ns=f.mtime_ns
+			  AND v.source_id='earthcare' AND v.official_item=a.granule_id
+			  AND (v.official_collection=a.product_key OR EXISTS (
+				SELECT 1 FROM official_assets alias
+				WHERE alias.product_key=v.official_collection
+				  AND alias.granule_id=v.official_item
+				  AND alias.filename=a.filename AND alias.url=a.url
+				  AND (alias.size=0 OR alias.size=f.size)
+			 )))
+		  OR (a.product_key LIKE 'earthcare:%' AND EXISTS (
+			SELECT 1 FROM earthcare_local_archive_files v
+			WHERE v.path=f.path AND v.size=f.size AND v.mtime_ns=f.mtime_ns
+			  AND v.official_item=a.granule_id
+			  AND (v.official_collection=a.product_key OR EXISTS (
+				SELECT 1 FROM official_assets alias
+				WHERE alias.product_key=v.official_collection
+				  AND alias.granule_id=v.official_item
+				  AND alias.filename=a.filename AND alias.url=a.url
+				  AND (alias.size=0 OR alias.size=f.size)
+			 )))
+		  ))`, now, product, day)
 	return err
 }
 

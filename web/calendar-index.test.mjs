@@ -105,15 +105,15 @@ test('year capacity keeps the reserved total visible while archive statistics lo
   h.context.setTimeout = (callback, delay) => {
     if (delay === 3000) scheduled.push(callback);
   };
-  h.context.payload = {archived_bytes: null, archive_pending: true, in_flight_bytes: 2000};
+  h.context.payload = {archived_bytes: null, archive_pending: true, in_flight_bytes: 2000, in_flight_scope:'product_year_tasks', in_flight_files:2};
   h.context.prepareYearMetrics(metrics, {id: 'modis:capacity'}, 2025);
   await new Promise(setImmediate);
-  assert.equal(metrics.children[1].textContent, '已归档 统计中… · 在途 约 2 kB');
+  assert.equal(metrics.children[1].textContent, '已归档 统计中… · 在途（当前产品任务） 约 2 kB · 2 个文件');
   assert.equal(scheduled.length, 1);
-  h.context.payload = {archived_bytes: 3000, in_flight_bytes: 2000};
+  h.context.payload = {archived_bytes: 3000, in_flight_bytes: 2000, in_flight_scope:'product_year_tasks', in_flight_files:2};
   scheduled[0]();
   await new Promise(setImmediate);
-  assert.equal(metrics.children[1].textContent, '已归档 3 kB · 在途 约 2 kB');
+  assert.equal(metrics.children[1].textContent, '已归档 3 kB · 在途（当前产品任务） 约 2 kB · 2 个文件');
   assert.equal(h.requests.length, 2);
 });
 

@@ -42,6 +42,34 @@ func TestDownloadClaimsAreProviderIsolated(t *testing.T) {
 	}
 }
 
+func TestEarthCAREOrdersAreIdempotentForSameOwnerAndScope(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	start := time.Date(2026, 7, 19, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 1)
+	first, err := store.EnqueueSelectedDownloadRequestOwned(t.Context(), "alice", "earthcare", "earthcare", "earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B", start, end, downloadfilter.Selection{ProcessingBaseline: "BC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.EnqueueSelectedDownloadRequestOwned(t.Context(), "alice", "earthcare", "earthcare", "earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B", start, end, downloadfilter.Selection{ProcessingBaseline: "BC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("duplicate EarthCARE order created id=%d, want %d", second.ID, first.ID)
+	}
+	var count int
+	if err := store.db.QueryRow("SELECT count(*) FROM download_requests WHERE source_id='earthcare'").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("EarthCARE order count=%d, want 1", count)
+	}
+}
+
 func TestDownloadRequestUpdatesRespectTimestampAndIDCursor(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "state.sqlite3"))
 	if err != nil {

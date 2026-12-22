@@ -51,6 +51,7 @@ type TaskStatus struct {
 type ReservedCapacity struct {
 	KnownBytes   int64 `json:"known_bytes"`
 	UnsizedFiles int64 `json:"unsized_files"`
+	Files        int64 `json:"files"`
 }
 
 type ArchiveProofQuery struct {

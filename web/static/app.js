@@ -414,8 +414,11 @@ function calendarProductLabel(product) {
   const satellite = satellites.length > 1 ? `${satellites.join(' + ')}（联合产品）` : product.satellite;
   const type = product.metadata?.product_type || product.product;
   const version = productVersion(product);
+  const baselines = product.source_id === 'earthcare' ? product.processing_baselines || [] : [];
   const includesVersion = type === version || type?.endsWith('-' + version) || type?.endsWith('_' + version);
-  return [satellite, product.instrument, product.level, type, version && !includesVersion ? '版本 ' + version : ''].filter(Boolean).join(' · ');
+  return [satellite, product.instrument, product.level, type,
+    version && !includesVersion ? '版本 ' + version : '',
+    baselines.length ? '基线 ' + baselines.join('/') : ''].filter(Boolean).join(' · ');
 }
 
 function calendarProductType(product, version = productVersion(product)) {
@@ -424,7 +427,8 @@ function calendarProductType(product, version = productVersion(product)) {
   if (product.source_id === 'viirs') type = type.replace(/^(VNP|VJ1|VJ2)/, 'VIIRS');
   if (product.source_id === 'modis') type = type.replace(/_MODIS_(Terra|Aqua)$/, '_MODIS');
   if (product.source_id === 'viirs') type = type.replace(/_VIIRS_(NOAA20|NOAA21|SNPP)$/, '_VIIRS');
-  return JSON.stringify([type, product.instrument, catalogLevel(product.source_id, product.level), version, product.metadata?.area_type || '', resolutionValues(product.metadata?.spatial_resolution).join('|')]);
+  const baselines = product.source_id === 'earthcare' ? (product.processing_baselines || []).slice().sort().join('|') : '';
+  return JSON.stringify([type, product.instrument, catalogLevel(product.source_id, product.level), version, baselines, product.metadata?.area_type || '', resolutionValues(product.metadata?.spatial_resolution).join('|')]);
 }
 
 function selectedCalendarProducts() {
@@ -2146,8 +2150,8 @@ function prepareYearMetrics(node, product, year) {
   progress.textContent = '覆盖 —';
   const capacity = document.createElement('span');
   capacity.className = 'year-capacity';
-  capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为已进入下载队列且未归档的文件总容量。';
-  capacity.textContent = '已归档 — · 在途 —';
+  capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为当前产品和观测年份的下载任务容量。';
+  capacity.textContent = '已归档 — · 在途（当前产品任务）—';
   node.append(progress, capacity);
   node.hidden = false;
   if (typeof IntersectionObserver !== 'undefined') {
@@ -2194,7 +2198,9 @@ function loadVisibleYearCapacity() {
           inFlight = Number.isFinite(data.in_flight_bytes) ? '至少 ' + formatCapacity(data.in_flight_bytes) : '待估算';
           inFlight += '（' + data.unestimated_files + ' 个文件待估）';
         }
-        capacity.textContent = '已归档 ' + archived + ' · 在途 ' + inFlight;
+        const inFlightLabel = data.in_flight_scope === 'product_year_tasks' ? '在途（当前产品任务）' : '在途';
+        const fileCount = Number.isFinite(data.in_flight_files) ? ' · ' + data.in_flight_files + ' 个文件' : '';
+        capacity.textContent = '已归档 ' + archived + ' · ' + inFlightLabel + ' ' + inFlight + fileCount;
       }).catch(() => {
         if (current() && yearCapacityLoads.get(node)?.controller === controller) capacity.textContent = '容量暂不可用';
       }).finally(() => {

@@ -169,6 +169,23 @@ func (s *Store) EnqueueSelectedDownloadRequestOwned(ctx context.Context, ownerUs
 	if err != nil {
 		return DownloadRequest{}, err
 	}
+	if sourceID == "earthcare" && ownerUserID != "" {
+		var existing int64
+		err := s.writer.QueryRowContext(ctx, `
+			SELECT id FROM download_requests
+			WHERE owner_user_id=? AND source_id=? AND provider_id=? AND collection_id=?
+			  AND start_ts=? AND end_ts=? AND selection_json=?
+			  AND state<>'failed'
+			ORDER BY id DESC LIMIT 1`,
+			ownerUserID, sourceID, providerID, collectionID,
+			formatTime(start), formatTime(end), string(encoded)).Scan(&existing)
+		if err == nil {
+			return s.DownloadRequest(ctx, existing)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return DownloadRequest{}, err
+		}
+	}
 	now := time.Now().UTC()
 	id, err := s.insertID(ctx, s.writer, `
 		INSERT INTO download_requests(

@@ -293,6 +293,11 @@ func TestCatalogSizeDoesNotAssertIntegrityForAnyProduct(t *testing.T) {
 			}}); err != nil {
 				t.Fatal(err)
 			}
+			if source == "earthcare" {
+				if err := store.RecordVerifiedArchiveFile(ctx, "/archive/"+filename, 112559493, 1, "digest", source, product.ProductKey, "granule", filename); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := store.ReplaceLocalFiles(ctx, []LocalFile{{
 				Path: "/archive/" + filename, Filename: filename, Size: 112559493, MtimeNS: 1, State: "ok",
 			}}, "rounded-size"); err != nil {
@@ -329,6 +334,9 @@ func TestUnchangedBackgroundScanHealsOldSizeOnlyErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := []LocalFile{{Path: "/archive/cloud.h5", Filename: "cloud.h5", Size: 123, MtimeNS: 7, State: "ok"}}
+	if err := store.RecordVerifiedArchiveFile(ctx, files[0].Path, files[0].Size, files[0].MtimeNS, "digest", "earthcare", product.ProductKey, "historical", "cloud.h5"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.ReplaceLocalFiles(ctx, files, "unchanged"); err != nil {
 		t.Fatal(err)
 	}

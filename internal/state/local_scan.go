@@ -17,6 +17,8 @@ type ScannedLocalFile struct {
 	CheckVerification bool
 }
 
+const localSlotPolicyVersion = "local-slot-identity-v2"
+
 // ReplaceLocalFileScan stages batches on a dedicated connection to the read
 // pool. Only the final transaction writes to the published inventory.
 func (s *Store) ReplaceLocalFileScan(ctx context.Context, roots []string,
@@ -92,6 +94,7 @@ func (s *Store) inspectLocalFileScan(ctx context.Context, conn *sql.Conn, roots,
 	}
 	defer rows.Close()
 	hash := sha256.New()
+	_, _ = hash.Write([]byte(localSlotPolicyVersion + "\x00"))
 	for _, root := range roots {
 		_, _ = hash.Write([]byte(root + "\x00"))
 	}
@@ -119,7 +122,7 @@ func (s *Store) inspectLocalFileScan(ctx context.Context, conn *sql.Conn, roots,
 	for _, path := range skipped {
 		_, _ = hash.Write([]byte(path + "\x00"))
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return localSlotPolicyVersion + ":" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func stageLocalFiles(ctx context.Context, conn *sql.Conn, files []LocalFile, postgres bool) error {

@@ -655,11 +655,11 @@ func TestReservedCapacityCountsOnlyUnarchivedFilesForProductYear(t *testing.T) {
 		}
 	}
 	got, err := s.ReservedCapacity(ctx, "goes18:rad", 2024)
-	if err != nil || got.KnownBytes != 180 || got.UnsizedFiles != 1 {
+	if err != nil || got.KnownBytes != 180 || got.UnsizedFiles != 1 || got.Files != 3 {
 		t.Fatalf("GOES capacity: %+v, %v", got, err)
 	}
 	earthcare, err := s.ReservedCapacity(ctx, "earthcare:ACM", 2024)
-	if err != nil || earthcare.KnownBytes != 340 || earthcare.UnsizedFiles != 0 {
+	if err != nil || earthcare.KnownBytes != 340 || earthcare.UnsizedFiles != 0 || earthcare.Files != 4 {
 		t.Fatalf("EarthCARE capacity: %+v, %v", earthcare, err)
 	}
 }
