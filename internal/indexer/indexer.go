@@ -430,7 +430,7 @@ func (i *Indexer) officialLoop(ctx context.Context, worker int) {
 			return
 		case <-idle.C:
 		}
-		batch, err := i.store.ClaimBatch(ctx, 7)
+		batch, err := i.store.ClaimBatch(ctx, i.officialBatchDays())
 		if err != nil {
 			slog.Warn("claim official slot work", "worker", worker, "error", err)
 			idle.Reset(2 * time.Second)

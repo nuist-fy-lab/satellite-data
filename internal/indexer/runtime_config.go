@@ -17,15 +17,19 @@ const (
 	defaultOfficialIndexWorkers = 20
 	defaultQueryConcurrency     = 20
 	defaultQueryGap             = 50 * time.Millisecond
+	defaultOfficialBatchDays    = 7
 	minOfficialIndexWorkers     = 1
 	maxOfficialIndexWorkers     = 64
 	minQueryConcurrency         = 1
 	maxQueryConcurrency         = 64
+	minOfficialBatchDays        = 1
+	maxOfficialBatchDays        = 31
 )
 
 type officialIndexConfig struct {
 	Workers          int           `json:"workers"`
 	QueryConcurrency int           `json:"query_concurrency"`
+	BatchDays        int           `json:"batch_days"`
 	QueryGap         time.Duration `json:"-"`
 	QueryGapMillis   int           `json:"query_gap_ms"`
 }
@@ -36,6 +40,7 @@ func defaultOfficialIndexConfig() officialIndexConfig {
 		QueryConcurrency: defaultQueryConcurrency,
 		QueryGap:         defaultQueryGap,
 		QueryGapMillis:   int(defaultQueryGap / time.Millisecond),
+		BatchDays:        defaultOfficialBatchDays,
 	}
 }
 
@@ -46,6 +51,9 @@ func normalizeOfficialIndexConfig(cfg officialIndexConfig) officialIndexConfig {
 	if cfg.QueryConcurrency == 0 {
 		cfg.QueryConcurrency = defaultQueryConcurrency
 	}
+	if cfg.BatchDays == 0 {
+		cfg.BatchDays = defaultOfficialBatchDays
+	}
 	if cfg.QueryGapMillis == 0 && cfg.QueryGap == 0 {
 		cfg.QueryGap = defaultQueryGap
 	} else if cfg.QueryGap == 0 {
@@ -53,6 +61,7 @@ func normalizeOfficialIndexConfig(cfg officialIndexConfig) officialIndexConfig {
 	}
 	cfg.Workers = max(minOfficialIndexWorkers, min(maxOfficialIndexWorkers, cfg.Workers))
 	cfg.QueryConcurrency = max(minQueryConcurrency, min(maxQueryConcurrency, cfg.QueryConcurrency))
+	cfg.BatchDays = max(minOfficialBatchDays, min(maxOfficialBatchDays, cfg.BatchDays))
 	cfg.QueryGap = max(0, min(5*time.Second, cfg.QueryGap))
 	cfg.QueryGapMillis = int(cfg.QueryGap / time.Millisecond)
 	return cfg
@@ -97,6 +106,15 @@ type officialConfigRuntime struct {
 	nextID  int
 	config  officialIndexConfig
 	path    string
+}
+
+func (i *Indexer) officialBatchDays() int {
+	i.officialRuntime.mu.Lock()
+	defer i.officialRuntime.mu.Unlock()
+	if i.officialRuntime.config.BatchDays > 0 {
+		return i.officialRuntime.config.BatchDays
+	}
+	return defaultOfficialBatchDays
 }
 
 func (i *Indexer) initialOfficialConfig() officialIndexConfig {
