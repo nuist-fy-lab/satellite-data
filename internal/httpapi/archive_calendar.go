@@ -43,6 +43,7 @@ func calendarFamily(source string) string {
 type calendarCatalogProduct struct {
 	model.Product
 	ProcessingBaselines []string `json:"processing_baselines,omitempty"`
+	ProcessingVersions  []string `json:"processing_versions,omitempty"`
 }
 
 func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family string) {
@@ -84,6 +85,7 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 		calendarItem := calendarCatalogProduct{Product: normalized}
 		if normalized.SourceID == "earthcare" {
 			calendarItem.ProcessingBaselines = s.store.EarthCAREBaselines(normalized.ProductKey)
+			calendarItem.ProcessingVersions = s.store.EarthCAREProcessingVersions(normalized.ProductKey)
 		}
 		if stream.encode(calendarItem) != nil || ((i+1)%24 == 0 && stream.flush() != nil) {
 			return
@@ -93,18 +95,18 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 }
 
 func (s *Server) archiveCalendar(w http.ResponseWriter, r *http.Request) {
-	s.serveCalendarProducts(w, r, func(ctx context.Context, sources []string, year int, baseline string, visit func(state.CalendarProductSpans) error) error {
-		return s.store.VisitArchiveCalendarForBaseline(ctx, sources, year, baseline, visit)
+	s.serveCalendarProducts(w, r, func(ctx context.Context, sources []string, year int, baseline, version string, visit func(state.CalendarProductSpans) error) error {
+		return s.store.VisitArchiveCalendarForRevision(ctx, sources, year, baseline, version, visit)
 	})
 }
 
 func (s *Server) calendarOverview(w http.ResponseWriter, r *http.Request) {
-	s.serveCalendarProducts(w, r, func(ctx context.Context, sources []string, year int, baseline string, visit func(state.CalendarProductSpans) error) error {
-		return s.store.VisitCalendarOverviewForBaseline(ctx, sources, year, baseline, visit)
+	s.serveCalendarProducts(w, r, func(ctx context.Context, sources []string, year int, baseline, version string, visit func(state.CalendarProductSpans) error) error {
+		return s.store.VisitCalendarOverviewForRevision(ctx, sources, year, baseline, version, visit)
 	})
 }
 
-func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, read func(context.Context, []string, int, string, func(state.CalendarProductSpans) error) error) {
+func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, read func(context.Context, []string, int, string, string, func(state.CalendarProductSpans) error) error) {
 	started := time.Now()
 	query := r.URL.Query()
 	year, err := strconv.Atoi(query.Get("year"))
@@ -118,9 +120,13 @@ func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	baseline := strings.ToUpper(strings.TrimSpace(query.Get("baseline")))
+	if baseline == "" {
+		baseline = strings.ToUpper(strings.TrimSpace(query.Get("processing_baseline")))
+	}
+	version := strings.TrimSpace(query.Get("processing_version"))
 	if query.Get("stream") != "1" {
 		result := []state.CalendarProductSpans{}
-		err := read(r.Context(), sources, year, baseline, func(row state.CalendarProductSpans) error {
+		err := read(r.Context(), sources, year, baseline, version, func(row state.CalendarProductSpans) error {
 			result = append(result, row)
 			return nil
 		})
@@ -146,7 +152,7 @@ func (s *Server) serveCalendarProducts(w http.ResponseWriter, r *http.Request, r
 		}
 		return nil
 	}
-	if err := read(r.Context(), sources, year, baseline, visit); err != nil {
+	if err := read(r.Context(), sources, year, baseline, version, visit); err != nil {
 		if !stream.started {
 			writeError(w, http.StatusInternalServerError, err)
 		} else if r.Context().Err() == nil {

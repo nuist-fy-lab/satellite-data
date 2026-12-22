@@ -274,6 +274,7 @@ type Store struct {
 	archiveScanTempSpace string
 	capacityProfiles     atomic.Pointer[capacityProfiles]
 	earthcareBaselines   atomic.Pointer[earthcareBaselineSummary]
+	earthcareVersions    atomic.Pointer[earthcareProcessingVersionSummary]
 	coverageMu           sync.Mutex
 	coverageCache        map[coverageKey]*list.Element
 	coverageLRU          list.List

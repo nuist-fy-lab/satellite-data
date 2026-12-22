@@ -65,8 +65,8 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	if err := s.RefreshEarthCAREBaselines(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if maap, jaxa := s.EarthCAREBaselines(earthCARECollection), s.EarthCAREBaselines(jaxaCollection); strings.Join(maap, ",") != "BD" || strings.Join(jaxa, ",") != "CA" {
-		t.Fatalf("PostgreSQL indexed EarthCARE versions, MAAP=%v JAXA=%v", maap, jaxa)
+	if maap, jaxa := s.EarthCAREBaselines(earthCARECollection), s.EarthCAREProcessingVersions(jaxaCollection); strings.Join(maap, ",") != "BD" || strings.Join(jaxa, ",") != "vCa" {
+		t.Fatalf("PostgreSQL indexed EarthCARE revisions, MAAP=%v JAXA=%v", maap, jaxa)
 	}
 	product := model.Product{ProductKey: "modis:Ctest", SourceID: "modis", DataType: "MYD021KM", Cadence: "5m"}
 	if err := s.UpsertProducts(ctx, "modis", []model.Product{product}); err != nil {

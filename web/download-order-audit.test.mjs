@@ -76,7 +76,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
     state.downloads.catalog=[
       {...maap, product_key:'${open}', version:'4.0', processing_baselines:['BD'], metadata:{distributor:'ESA MAAP', access_class:'open'}},
       {...maap, product_key:'${calval}', version:'2.0', processing_baselines:['CB'], metadata:{distributor:'ESA MAAP', access_class:'calval'}},
-      {...product, product_key:'${jaxa}', processing_baselines:['BC'], metadata:{distributor:'JAXA G-Portal', official_id:'16042001'}},
+      {...product, product_key:'${jaxa}', processing_versions:['vCb'], metadata:{distributor:'JAXA G-Portal', official_id:'16042001'}},
     ];
     state.downloads.filters.source=new Set(['earthcare']);`);
   h.context.refreshDownloadFilters();
@@ -84,7 +84,8 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.match(filters, /分发渠道.*ESA MAAP.*JAXA G-Portal/);
   assert.match(filters, /访问集合.*16042001.*Cal\/Val · EarthCAREL2InstChecked_MAAP/);
   assert.match(filters, /目录版本.*value="2\.0".*value="4\.0"/);
-  assert.match(filters, /处理版本<select[^>]*>.*value="BC".*value="BD".*value="CB"/);
+  assert.match(filters, /处理基线<select[^>]*>.*value="BD".*value="CB"/);
+  assert.match(filters, /处理版本<select[^>]*>.*value="vCb"/);
   h.context.selectDownloadProduct(open, true);
   h.run("state.downloads.filters.version=new Set(['2.0']);");
   h.context.refreshDownloadFilters();
@@ -93,7 +94,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
   h.run("state.downloads.filters.version.clear();");
   h.run(`state.downloads.filters.distributor=new Set(['ESA MAAP']);
     state.downloads.filters.collection=new Set(['EarthCAREL2InstChecked_MAAP']);
-    state.downloads.filters.baseline=new Set(['CB']);`);
+    state.downloads.filters.processing_baseline=new Set(['CB']);`);
   h.context.refreshDownloadFilters();
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [calval]);
   assert.match(h.element('#dl-product-results').innerHTML, /data-download-product="earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B".*Cal\/Val/);
@@ -112,9 +113,9 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.equal(options.processing_baseline, 'CB');
   assert.equal(options.related_collections, undefined);
   assert.match(h.element('#dl-confirm-summary').innerHTML, /ESA MAAP · Cal\/Val · EarthCAREL2InstChecked_MAAP/);
-  assert.match(h.element('#dl-confirm-summary').innerHTML, /处理版本 CB/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /处理基线 CB/);
   assert.match(h.context.downloadTaskDetails({downloads:[{source_id:'earthcare',collection_id:calval,
-    selection:options}]}), /ESA MAAP · Cal\/Val · 处理版本 CB/);
+    selection:options}]}), /ESA MAAP · Cal\/Val · 处理基线 CB/);
   h.run("state.downloads.filters.distributor=new Set(['JAXA G-Portal']);");
   h.context.refreshDownloadFilters();
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [jaxa]);

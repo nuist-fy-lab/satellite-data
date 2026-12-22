@@ -176,6 +176,7 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 		End:                searchEnd,
 		RelatedCollections: request.Selection.RelatedCollections,
 		ProcessingBaseline: request.Selection.ProcessingBaseline,
+		ProcessingVersion:  request.Selection.ProcessingVersion,
 	})
 	cancel()
 	if err != nil {

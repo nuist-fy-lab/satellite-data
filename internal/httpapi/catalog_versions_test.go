@@ -50,7 +50,7 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 	const earthcareCalVal = "earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B"
 	const earthcareCommissioning = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
 	const earthcareOpen = "earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B"
-	const earthcareJAXA = "earthcare:JAXAL2Products_MAAP:AC__TC__2B"
+	const earthcareJAXA = "earthcare:GPortal:AC__TC__2B"
 	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +114,7 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 			CollectionFamily    string              `json:"collection_family"`
 			SharedAssetFamily   string              `json:"shared_asset_family"`
 			ProcessingBaselines []string            `json:"processing_baselines"`
+			ProcessingVersions  []string            `json:"processing_versions"`
 		} `json:"products"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
@@ -129,8 +130,8 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 				t.Fatalf("ESA indexed processing versions: %+v", item.ProcessingBaselines)
 			}
 		case earthcareJAXA:
-			if !reflect.DeepEqual(item.ProcessingBaselines, []string{"CB"}) {
-				t.Fatalf("JAXA indexed processing versions: %+v", item.ProcessingBaselines)
+			if len(item.ProcessingBaselines) != 0 || !reflect.DeepEqual(item.ProcessingVersions, []string{"vCb"}) {
+				t.Fatalf("JAXA indexed processing versions: baselines=%v versions=%v", item.ProcessingBaselines, item.ProcessingVersions)
 			}
 		default:
 			if len(item.ProcessingBaselines) != 0 {

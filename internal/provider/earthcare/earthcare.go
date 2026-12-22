@@ -294,7 +294,8 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 			}
 			granule, ok := featureGranule(feature, key)
 			if !ok || !granule.End.After(q.Start) || !granule.Start.Before(q.End) ||
-				(q.ProcessingBaseline != "" && processingBaseline(granule) != q.ProcessingBaseline) {
+				(q.ProcessingBaseline != "" && processingBaseline(granule) != q.ProcessingBaseline) ||
+				(q.ProcessingVersion != "" && granule.Metadata["processing_version"] != q.ProcessingVersion) {
 				continue
 			}
 			if len(collections) > 1 {
@@ -370,11 +371,12 @@ func featureGranule(feature stacFeature, collectionID string) (model.Granule, bo
 		End:          end,
 		Assets:       assets,
 		Metadata: map[string]string{
-			"stac_collection":  feature.Collection,
-			"product_type":     propertyString(feature.Properties, "product:type"),
-			"processing_level": propertyString(feature.Properties, "processing:level"),
-			"version":          propertyString(feature.Properties, "version"),
-			"absolute_orbit":   propertyNumberString(feature.Properties, "sat:absolute_orbit"),
+			"stac_collection":     feature.Collection,
+			"product_type":        propertyString(feature.Properties, "product:type"),
+			"processing_level":    propertyString(feature.Properties, "processing:level"),
+			"version":             propertyString(feature.Properties, "version"),
+			"processing_baseline": propertyString(feature.Properties, "version"),
+			"absolute_orbit":      propertyNumberString(feature.Properties, "sat:absolute_orbit"),
 		},
 	}, true
 }

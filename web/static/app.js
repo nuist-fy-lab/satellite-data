@@ -27,6 +27,7 @@ const state = {
   mainYear: null,
   calendarYearKey: '',
   calendarBaselines: new Map(),
+	calendarProcessingVersions: new Map(),
   yearSnapshots: new Map(),
   calendarOverview: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), panels: new Map(), shown: new Set()},
   dayState: new Map(),
@@ -424,11 +425,11 @@ function calendarProductLabel(product) {
   const satellite = satellites.length > 1 ? `${satellites.join(' + ')}（联合产品）` : product.satellite;
   const type = product.metadata?.product_type || product.product;
   const version = productVersion(product);
-  const baseline = selectedCalendarBaseline(product);
+  const revision = selectedCalendarRevision(product);
   const includesVersion = type === version || type?.endsWith('-' + version) || type?.endsWith('_' + version);
   return [satellite, product.instrument, product.level, type,
     version && !includesVersion ? '版本 ' + version : '',
-    baseline ? '基线 ' + baseline : ''].filter(Boolean).join(' · ');
+    revision ? calendarRevisionLabel(product) + ' ' + revision : ''].filter(Boolean).join(' · ');
 }
 
 function calendarBaselineOptions(product) {
@@ -443,20 +444,52 @@ function selectedCalendarBaseline(product) {
   return options.includes(saved) ? saved : options.at(-1);
 }
 
-function calendarBaselineControl(product, onChange) {
-  const options = calendarBaselineOptions(product);
+function calendarProcessingVersionOptions(product) {
+  if (product?.source_id !== 'earthcare' || earthcareDistributor(product) !== 'JAXA G-Portal') return [];
+  return [...new Set((product.processing_versions || []).map(value => String(value).trim()).filter(value => /^v[A-Z][a-z]$/.test(value)))].sort();
+}
+
+function selectedCalendarProcessingVersion(product) {
+  const options = calendarProcessingVersionOptions(product);
+  if (!options.length) return '';
+  const saved = state.calendarProcessingVersions.get(product.id);
+  return options.includes(saved) ? saved : options.at(-1);
+}
+
+function calendarIsJAXA(product) {
+  return product?.source_id === 'earthcare' && earthcareDistributor(product) === 'JAXA G-Portal';
+}
+
+function calendarRevisionOptions(product) {
+  return calendarIsJAXA(product) ? calendarProcessingVersionOptions(product) : calendarBaselineOptions(product);
+}
+
+function selectedCalendarRevision(product) {
+	return calendarIsJAXA(product) ? selectedCalendarProcessingVersion(product) : selectedCalendarBaseline(product);
+}
+
+function calendarRevisionLabel(product) {
+  return calendarIsJAXA(product) ? '处理版本' : '处理基线';
+}
+
+function hasCalendarRevision(product) {
+  return calendarRevisionOptions(product).length > 0;
+}
+
+function calendarRevisionControl(product, onChange) {
+  const options = calendarRevisionOptions(product);
   const wrap = document.createElement('label');
   wrap.className = 'year-product-baseline';
-  wrap.title = '只显示该产品和所选处理基线的官方记录与本地归档';
+  wrap.title = `只显示该产品和所选${calendarRevisionLabel(product)}的官方记录与本地归档`;
   const label = document.createElement('span');
-  label.textContent = '基线';
+  label.textContent = calendarRevisionLabel(product);
   wrap.append(label);
   if (options.length > 1) {
     const select = document.createElement('select');
     select.className = 'calendar-baseline-select';
-    select.setAttribute('aria-label', `${product.data_type || product.product} 处理基线`);
+    select.setAttribute('aria-label', `${product.data_type || product.product} ${calendarRevisionLabel(product)}`);
     for (const option of options) select.add(new Option(option, option));
-    select.value = selectedCalendarBaseline(product);
+    select.value = selectedCalendarRevision(product);
     select.addEventListener('change', () => onChange(product, select.value));
     wrap.append(select);
   } else {
@@ -467,25 +500,48 @@ function calendarBaselineControl(product, onChange) {
   return wrap;
 }
 
+function updateCalendarRevision(product, revision) {
+  if (!calendarRevisionOptions(product).includes(revision)) return;
+  if (calendarIsJAXA(product)) state.calendarProcessingVersions.set(product.id, revision);
+  else state.calendarBaselines.set(product.id, revision);
+  if (allCalendarProducts()) selectCalendarProduct(product);
+  else loadYear(true, true);
+}
+
+function updateOverviewProductRevision(product, revision) {
+  if (!hasCalendarRevision(product) || !calendarRevisionOptions(product).includes(revision)) return;
+  if (calendarIsJAXA(product)) state.calendarProcessingVersions.set(product.id, revision);
+  else state.calendarBaselines.set(product.id, revision);
+  const panel = state.calendarOverview.panels.get(product.id);
+  if (panel) loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
+}
+
+function appendCalendarRevisionParams(params, product) {
+  const revision = selectedCalendarRevision(product);
+  if (!revision) return;
+  if (calendarIsJAXA(product)) params.set('processing_version', revision);
+  else {
+    params.set('processing_baseline', revision);
+    params.set('baseline', revision);
+  }
+}
+
+function calendarBaselineControl(product, onChange) {
+  const control = calendarRevisionControl(product, onChange);
+  control.children[0].textContent = '基线';
+  return control;
+}
+
 function hasCalendarBaseline(product) {
   return calendarBaselineOptions(product).length > 0;
 }
 
 function updateCalendarBaseline(product, baseline) {
-  if (!calendarBaselineOptions(product).includes(baseline)) return;
-  state.calendarBaselines.set(product.id, baseline);
-  if (allCalendarProducts()) {
-    selectCalendarProduct(product);
-    return;
-  }
-  loadYear(true, true);
+  updateCalendarRevision(product, baseline);
 }
 
 function updateOverviewProductBaseline(product, baseline) {
-  if (!hasCalendarBaseline(product) || !calendarBaselineOptions(product).includes(baseline)) return;
-  state.calendarBaselines.set(product.id, baseline);
-  const panel = state.calendarOverview.panels.get(product.id);
-  if (panel) loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
+  updateOverviewProductRevision(product, baseline);
 }
 
 function calendarProductType(product, version = productVersion(product)) {
@@ -494,8 +550,8 @@ function calendarProductType(product, version = productVersion(product)) {
   if (product.source_id === 'viirs') type = type.replace(/^(VNP|VJ1|VJ2)/, 'VIIRS');
   if (product.source_id === 'modis') type = type.replace(/_MODIS_(Terra|Aqua)$/, '_MODIS');
   if (product.source_id === 'viirs') type = type.replace(/_VIIRS_(NOAA20|NOAA21|SNPP)$/, '_VIIRS');
-  const baseline = selectedCalendarBaseline(product);
-  return JSON.stringify([type, product.instrument, catalogLevel(product.source_id, product.level), version, baseline, product.metadata?.area_type || '', resolutionValues(product.metadata?.spatial_resolution).join('|')]);
+  const revision = selectedCalendarRevision(product);
+  return JSON.stringify([type, product.instrument, catalogLevel(product.source_id, product.level), version, revision, product.metadata?.area_type || '', resolutionValues(product.metadata?.spatial_resolution).join('|')]);
 }
 
 function selectedCalendarProducts() {
@@ -1877,8 +1933,8 @@ function renderCalendar(waiting = false) {
   const year = Number(yearEl.value || defaultYear());
   const heading = $('#year-product-heading');
   heading.textContent = multiple ? calendarProductLabel(state.selected) : '';
-  yearBaselineEl?.replaceChildren(...(state.selected && hasCalendarBaseline(state.selected)
-    ? [calendarBaselineControl(state.selected, updateCalendarBaseline)] : []));
+  yearBaselineEl?.replaceChildren(...(state.selected && hasCalendarRevision(state.selected)
+    ? [calendarRevisionControl(state.selected, updateCalendarRevision)] : []));
   if (state.selected) prepareYearMetrics(yearMetricsEl, state.selected, year);
   const calendars = $('#satellite-year-calendars');
   calendars.replaceChildren();
@@ -1906,7 +1962,7 @@ function renderCalendar(waiting = false) {
   if (!waiting) renderProductCoverageViz();
 }
 
-function createCalendarPanel(product, year, interactive = false, baselineHandler = updateCalendarBaseline) {
+function createCalendarPanel(product, year, interactive = false, revisionHandler = updateCalendarRevision) {
   const section = document.createElement('section');
   section.className = 'satellite-year-calendar';
   section.dataset.product = product.id;
@@ -1923,7 +1979,7 @@ function createCalendarPanel(product, year, interactive = false, baselineHandler
   metrics.className = 'year-product-metrics';
   prepareYearMetrics(metrics, product, year);
   header.append(title, metrics);
-  if (hasCalendarBaseline(product)) header.append(calendarBaselineControl(product, baselineHandler));
+  if (hasCalendarRevision(product)) header.append(calendarRevisionControl(product, revisionHandler));
   const frame = document.createElement('div');
   frame.className = 'year-calendar';
   const banded = bandCoverageSupported(product);
@@ -2106,8 +2162,7 @@ function loadOverviewProductCalendar(panel, product, year) {
   prepareYearMetrics(panel.metrics, product, year);
   showYearSkeleton(panel.grid);
   const params = new URLSearchParams({product: product.id, year, enqueue: '0'});
-  const baseline = selectedCalendarBaseline(product);
-  if (baseline) params.set('baseline', baseline);
+  appendCalendarRevisionParams(params, product);
   json('/api/year?' + params, {signal: controller.signal}).then(payload => {
     if (panel.request !== controller) return;
     const days = new Map((payload.days || []).map(day => [day.day, day]));
@@ -2134,7 +2189,7 @@ function renderOverviewBatch(rows, year) {
       const panel = first ? {
         grid: gridEl, metrics: yearMetricsEl, title: $('#year-product-heading'), section: null,
       } : (() => {
-        const created = createCalendarPanel(product, year, true, updateOverviewProductBaseline);
+        const created = createCalendarPanel(product, year, true, updateOverviewProductRevision);
         fragment.append(created.section);
         return {...created, section: created.section};
       })();
@@ -2142,7 +2197,7 @@ function renderOverviewBatch(rows, year) {
       if (first) {
         configureYearFrame(yearFrameEl, yearMonthsEl, year, bandCoverageSupported(product));
         yearBaselineEl?.replaceChildren();
-        if (hasCalendarBaseline(product)) yearBaselineEl.append(calendarBaselineControl(product, updateOverviewProductBaseline));
+        if (hasCalendarRevision(product)) yearBaselineEl.append(calendarRevisionControl(product, updateOverviewProductRevision));
         clearYearMetrics(yearMetricsEl);
         prepareYearMetrics(yearMetricsEl, product, year);
         showYearSkeleton(gridEl);
@@ -2538,8 +2593,7 @@ function ensureIndexStream(product, year, refresh = false) {
 
 function connectCalendarYear(entry, product, year, main) {
   const param = new URLSearchParams({product, year, progressive: '1'});
-  const baseline = selectedCalendarBaseline(entry.product);
-  if (baseline) param.set('baseline', baseline);
+  appendCalendarRevisionParams(param, entry.product);
   if (!main) param.set('archive', '0');
   if (!main || !state.coverage.supported) param.set('summary', '1');
   if (entry.revision) param.set('revision', entry.revision);
@@ -2765,12 +2819,11 @@ function dayTip(day, days = state.dayState) {
 const yearFlights = new Map();
 function requestYear(product, year) {
   const selected = state.collections.find(item => item.id === product);
-  const key = product + '|' + year + '|' + selectedCalendarBaseline(selected);
+  const key = product + '|' + year + '|' + selectedCalendarRevision(selected);
   let flight = yearFlights.get(key);
   if (!flight) {
     const params = new URLSearchParams({product, year});
-    const baseline = selectedCalendarBaseline(selected);
-    if (baseline) params.set('baseline', baseline);
+    appendCalendarRevisionParams(params, selected);
     flight = json('/api/year?' + params)
       .finally(() => yearFlights.delete(key));
     yearFlights.set(key, flight);
@@ -2784,7 +2837,7 @@ function loadYear(watch = true, refresh = false) {
 
   const products = selectedCalendarProducts();
   const year = Number(yearEl.value || defaultYear());
-  const key = [year, ...products.map(item => item.id + '@' + selectedCalendarBaseline(item))].join('|');
+  const key = [year, ...products.map(item => item.id + '@' + selectedCalendarRevision(item))].join('|');
   if (state.calendarYearKey !== key) {
     const sameProduct = state.mainYear?.product === state.selected;
     const view = state.coverage.view;
@@ -2842,7 +2895,7 @@ function loadYear(watch = true, refresh = false) {
 }
 
 function calendarYearEntry(product, year, coverage) {
-  const cacheKey = [product.id, year, selectedCalendarBaseline(product), coverage ? 'bands' : 'summary'].join('|');
+  const cacheKey = [product.id, year, selectedCalendarRevision(product), coverage ? 'bands' : 'summary'].join('|');
   const cached = state.yearSnapshots.get(cacheKey);
   return {product, cacheKey, days: cached?.days || new Map(), revision: cached?.revision || '', ready:Boolean(cached)};
 }
@@ -3369,8 +3422,7 @@ async function openDay(day, schedulePoll = false) {
   let item;
   try {
     const params = new URLSearchParams({product, day});
-    const baseline = selectedCalendarBaseline(state.selected);
-    if (baseline) params.set('baseline', baseline);
+    appendCalendarRevisionParams(params, state.selected);
     item = await json('/api/day?' + params);
   } catch (error) {
     if (!current()) return;
@@ -3540,6 +3592,7 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
           last_day: product.last_day || '',
         },
         processing_baselines: product.processing_baselines || [],
+        processing_versions: product.processing_versions || [],
       };
     }));
   }
@@ -4060,7 +4113,8 @@ const dlStages = [
   ['resolution', '标称分辨率', p => p.resolution || ''],
   ['temporal', '时间组织形式', p => downloadSelectionLabel(p)],
   ['time_semantic', '产品类别', p => downloadProductCategoryLabel(p)],
-  ['baseline', '处理版本', downloadProcessingBaselines],
+  ['processing_baseline', '处理基线', downloadProcessingBaselines],
+  ['processing_version', '处理版本', downloadProcessingVersions],
 ];
 
 function downloadProductName(product) {
@@ -4073,7 +4127,7 @@ function selectedDownloadProducts() {
 }
 
 function downloadFilterValues(id, product, field) {
-  if (id === 'baseline') return field(product);
+  if (id === 'processing_baseline' || id === 'processing_version') return field(product);
   if (id === 'satellite') return collectionSatellites(product);
   if (id === 'resolution') return downloadResolutions(product);
   if ((id === 'level' && ['AUX', 'ORBIT'].includes(product.level)) ||
@@ -4118,19 +4172,38 @@ function productVersion(product) {
 }
 
 function downloadProcessingBaselines(product) {
-  return product.source_id === 'earthcare' ? product.processing_baselines || [] : [];
+  return product.source_id === 'earthcare' && earthcareDistributor(product) !== 'JAXA G-Portal' ? product.processing_baselines || [] : [];
+}
+
+function downloadProcessingVersions(product) {
+  return product.source_id === 'earthcare' && earthcareDistributor(product) === 'JAXA G-Portal' ? product.processing_versions || [] : [];
 }
 
 function selectedDownloadBaseline() {
-  return state.downloads.filters.baseline?.values().next().value || '';
+  return state.downloads.filters.processing_baseline?.values().next().value || '';
 }
 
 function changeDownloadBaseline(value) {
-  state.downloads.filters.baseline = new Set(value ? [value] : []);
+  state.downloads.filters.processing_baseline = new Set(value ? [value] : []);
   if (value) for (const product of filteredDownloadProducts()) {
     const key = product.product_key;
     if (state.downloads.selectedProducts.has(key)) {
       state.downloads.productOptions[key] = {...state.downloads.productOptions[key], processingBaseline: value};
+    }
+  }
+  refreshDownloadFilters();
+}
+
+function selectedDownloadVersion() {
+  return state.downloads.filters.processing_version?.values().next().value || '';
+}
+
+function changeDownloadVersion(value) {
+  state.downloads.filters.processing_version = new Set(value ? [value] : []);
+  if (value) for (const product of filteredDownloadProducts()) {
+    const key = product.product_key;
+    if (state.downloads.selectedProducts.has(key)) {
+      state.downloads.productOptions[key] = {...state.downloads.productOptions[key], processingVersion: value};
     }
   }
   refreshDownloadFilters();
@@ -4180,10 +4253,10 @@ function refreshDownloadFilters() {
     const keepUnmatched = state.downloads.catalogLoading || id === 'distributor' || id === 'collection';
     const selected = new Set([...(state.downloads.filters[id] || [])].filter(value => keepUnmatched || values.includes(value)));
     state.downloads.filters[id] = selected;
-    if (id === 'baseline') {
+    if (id === 'processing_baseline' || id === 'processing_version') {
       if (!values.length && !items.some(product => product.source_id === 'earthcare')) continue;
       controls.push('<label class="download-filter-field">' + name +
-        '<select id="dl-earthcare-baseline" data-download-filter="' + id + '"' + (values.length ? '' : ' disabled') + '>' +
+        '<select id="dl-earthcare-' + id + '" data-download-filter="' + id + '"' + (values.length ? '' : ' disabled') + '>' +
         '<option value="">' + (values.length ? '全部' : '暂无已索引版本') + '</option>' +
         values.map(value => '<option value="' + esc(value) + '"' + (selected.has(value) ? ' selected' : '') + '>' +
           esc(value) + '</option>').join('') + '</select></label>');
@@ -4207,8 +4280,8 @@ function refreshDownloadFilters() {
   holder.innerHTML = controls.join('');
   if (focus) {
     const {downloadFilter, downloadFilterClear} = focus.dataset;
-    if (downloadFilter === 'baseline') {
-      holder.querySelector('#dl-earthcare-baseline')?.focus();
+    if (downloadFilter === 'processing_baseline' || downloadFilter === 'processing_version') {
+      holder.querySelector('#dl-earthcare-' + downloadFilter)?.focus();
     } else {
       const filter = downloadFilter || downloadFilterClear || focus.parentElement?.dataset.filter;
       const details = [...holder.querySelectorAll('details')].find(node => node.dataset.filter === filter);
@@ -4609,7 +4682,8 @@ function downloadSettings(product) {
     ...(product.source_id === 'earthcare' ? {
       exactCollection,
       relatedCollections: !exactCollection && (!!product.shared_asset_family || (!!product.collection_family && !!saved.relatedCollections)),
-      processingBaseline: saved.processingBaseline || '',
+      processingBaseline: earthcareDistributor(product) === 'JAXA G-Portal' ? '' : saved.processingBaseline || '',
+      processingVersion: earthcareDistributor(product) === 'JAXA G-Portal' ? saved.processingVersion || '' : '',
     } : {})};
 }
 
@@ -4676,7 +4750,8 @@ function downloadProductOptions(product) {
   const summary = [settings.start && settings.end ? downloadEntryPeriod({product, settings, zone}) : '待选日期',
     granuleCount ? granuleCount + ' 个实际可用场景' : profile.kind === 'scan' ? (settings.mode === 'custom' ? settings.custom || '指定时次' : ({all: downloadAllTimesLabel(profile), hourly: '每小时整点', synoptic: '00 / 06 / 12 / 18'})[settings.mode]) : '',
     product.bands?.length ? downloadBandLabel(product, settings.band) : '',
-    settings.processingBaseline ? '处理版本 ' + settings.processingBaseline : '',
+    settings.processingBaseline ? '处理基线 ' + settings.processingBaseline : '',
+    settings.processingVersion ? '处理版本 ' + settings.processingVersion : '',
     settings.relatedCollections && !product.shared_asset_family ? '查询同产品各集合' : ''].filter(Boolean).join(' · ');
   const type = ['observation', 'orbit'].includes(profile.kind) || (profile.kind === 'scan' && settings.customTime) ? 'datetime-local' : profile.kind === 'monthly' ? 'month' : profile.kind === 'annual' ? 'number' : 'date';
   const coverage = profile.kind === 'composite';
@@ -4701,9 +4776,13 @@ function downloadProductOptions(product) {
     (!common ? dateField('start', startLabel) + dateField('end', endLabel) : '') +
     (profile.kind === 'scan' ? '<label>时次（' + zone + '）<select data-option-field="mode">' + downloadTimeModes(settings.mode, product) + '</select></label>' +
       (settings.mode === 'custom' ? '<div class="download-custom-times"><span>指定时次（' + zone + '）</span>' + downloadTimePicker(product, settings) + '</div>' : '') : '') +
-    (downloadProcessingBaselines(product).length ? '<label>处理版本<select data-option-field="processing-baseline">' +
-      '<option value="">全部版本</option>' + downloadProcessingBaselines(product).map(value =>
+    (downloadProcessingBaselines(product).length ? '<label>处理基线<select data-option-field="processing-baseline">' +
+      '<option value="">全部基线</option>' + downloadProcessingBaselines(product).map(value =>
         '<option value="' + esc(value) + '"' + (state.downloads.productOptions[product.product_key]?.processingBaseline === value ? ' selected' : '') +
+        '>' + esc(value) + '</option>').join('') + '</select></label>' : '') +
+    (downloadProcessingVersions(product).length ? '<label>处理版本<select data-option-field="processing-version">' +
+      '<option value="">全部版本</option>' + downloadProcessingVersions(product).map(value =>
+        '<option value="' + esc(value) + '"' + (state.downloads.productOptions[product.product_key]?.processingVersion === value ? ' selected' : '') +
         '>' + esc(value) + '</option>').join('') + '</select></label>' : '') +
     (product.collection_family && !product.shared_asset_family && !settings.exactCollection ? '<label class="download-option-inherit"><input type="checkbox" data-option-field="related-collections"' +
       (settings.relatedCollections ? ' checked' : '') + '>同时查找同产品的其他集合</label>' : '') +
@@ -4786,6 +4865,9 @@ function changeDownloadProductOption(key, field, value, checked) {
   else if (field === 'processing-baseline' && product.source_id === 'earthcare') {
     if (value && !downloadProcessingBaselines(product).includes(value)) return;
     settings.processingBaseline = value || undefined;
+  } else if (field === 'processing-version' && product.source_id === 'earthcare') {
+    if (value && !downloadProcessingVersions(product).includes(value)) return;
+    settings.processingVersion = value || undefined;
   } else if (field === 'related-collections' && product.collection_family) settings.relatedCollections = checked;
   else if (['mode', 'custom'].includes(field)) {
     settings = {...settings, ...current, [field]: value};
@@ -4799,6 +4881,7 @@ function updateDownloadSelection(products, selected) {
   const keys = new Set(state.downloads.selectedProducts);
   const updated = new Map();
   const baseline = selectedDownloadBaseline();
+  const processingVersion = selectedDownloadVersion();
   for (const product of products) {
     const key = product.product_key;
     if (!selected) {
@@ -4815,6 +4898,9 @@ function updateDownloadSelection(products, selected) {
     }
     if (baseline && downloadProcessingBaselines(product).includes(baseline)) {
       updated.set(key, {...state.downloads.productOptions[key], ...updated.get(key), processingBaseline: baseline});
+    }
+    if (processingVersion && downloadProcessingVersions(product).includes(processingVersion)) {
+      updated.set(key, {...state.downloads.productOptions[key], ...updated.get(key), processingVersion});
     }
     keys.add(key);
   }
@@ -5040,7 +5126,8 @@ async function submitDownload(event) {
       const settings = downloadSettings(product);
       try {
         if (settings.band && !product.bands?.some(band => band.number === settings.band)) throw new Error('波段不可用');
-        if (settings.processingBaseline && !/^[A-Z]{2}$/.test(settings.processingBaseline)) throw new Error('处理版本须为两个字母，可带 v 前缀，例如 CB 或 vCb');
+        if (settings.processingBaseline && !/^[A-Z]{2}$/.test(settings.processingBaseline)) throw new Error('处理基线须为两个大写字母，例如 BA');
+        if (settings.processingVersion && !/^v[A-Z][a-z]$/.test(settings.processingVersion)) throw new Error('处理版本须为 vAb 格式，例如 vCb');
         const granules = [...(state.downloads.productOptions[product.product_key]?.granules?.selected || [])];
         const interval = downloadProductInterval(product, granules.length ? {...settings, mode:'all'} : settings, zone);
         if (granules.some(item => Date.parse(item.start) >= Date.parse(interval.end) || (item.end ? Date.parse(item.end) <= Date.parse(interval.start) : Date.parse(item.start) < Date.parse(interval.start)))) throw new Error('所选场景不在时间范围内');
@@ -5053,6 +5140,7 @@ async function submitDownload(event) {
         start, end, band, times: granules.length ? [] : times,
         ...(granules.length ? {granule_ids: granules.map(item => item.id)} : {}),
         ...(settings.processingBaseline ? {processing_baseline: settings.processingBaseline} : {}),
+        ...(settings.processingVersion ? {processing_version: settings.processingVersion} : {}),
         ...(settings.relatedCollections ? {related_collections: true} : {}),
       }]))};
     const snapshot = JSON.parse(JSON.stringify({payload, products, entries, zone}));
@@ -5141,7 +5229,8 @@ function downloadSubmissionSummary(snapshot) {
       (channel ? '<span>' + esc([channel, settings?.relatedCollections ? '同产品各集合' : earthcareCollectionOption(product)].filter(Boolean).join(' · ')) + '</span>' : '') +
       '<span>' + esc(entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone)) +
       (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') +
-      (settings?.processingBaseline ? ' · 处理版本 ' + esc(settings.processingBaseline) : '') +
+      (settings?.processingBaseline ? ' · 处理基线 ' + esc(settings.processingBaseline) : '') +
+      (settings?.processingVersion ? ' · 处理版本 ' + esc(settings.processingVersion) : '') +
       '</span><span class="download-confirm-product-capacity">正在估算容量…</span>' +
       (entry.granules?.length ? '<details><summary>场景明细</summary><div class="download-confirm-granules">' + entry.granules.map(item => '<div>' + esc(downloadGranuleTime(item.start, entry.zone)) + '</div>').join('') + '</div></details>' : '') + '</li>'; }).join('') + '</ul>';
 }
@@ -5290,7 +5379,8 @@ function downloadTaskDetails(task) {
       const scenes = Object.entries(item.selection?.scenes || {}).map(([day, times]) =>
         times.map(time => downloadTimestamp(day + 'T' + time + ':00Z', state.downloads.displayZone)).join(' / ')).join('；');
       const earthcareDetails = [channel, item.selection?.related_collections ? '同产品各集合' : earthcareCollectionLabel(product),
-        item.selection?.processing_baseline ? '处理版本 ' + item.selection.processing_baseline : ''].filter(Boolean);
+        item.selection?.processing_baseline ? '处理基线 ' + item.selection.processing_baseline : '',
+        item.selection?.processing_version ? '处理版本 ' + item.selection.processing_version : ''].filter(Boolean);
       return '<div class="download-queue-child"><div class="download-task-product"><strong>' + esc(name) + '</strong>' +
         (item.product_name && item.product_name !== name ? '<span>' + esc(item.product_name) + '</span>' : '') +
         (channel ? '<span>' + esc(earthcareDetails.join(' · ')) + '</span>' : '') +
@@ -6879,8 +6969,12 @@ function bind() {
   $('#dl-filters').addEventListener('change', event => {
     const id = event.target.dataset.downloadFilter;
     if (!dlStages.some(([field]) => field === id)) return;
-    if (id === 'baseline') {
+    if (id === 'processing_baseline') {
       changeDownloadBaseline(event.target.value);
+      return;
+    }
+    if (id === 'processing_version') {
+      changeDownloadVersion(event.target.value);
       return;
     }
     const selected = state.downloads.filters[id] || new Set();

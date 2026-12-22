@@ -506,6 +506,7 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		Inputs             map[string]json.RawMessage `json:"inputs"`
 		RelatedCollections bool                       `json:"related_collections"`
 		ProcessingBaseline string                     `json:"processing_baseline"`
+		ProcessingVersion  string                     `json:"processing_version"`
 	}
 	if err := decoder.Decode(&payload); err != nil {
 		writeError(w, http.StatusBadRequest, errors.New("invalid download request JSON"))
@@ -558,7 +559,7 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	selection, err := (downloadfilter.Selection{
 		Band: payload.Band, Times: payload.Times, Scenes: payload.Scenes,
-		RelatedCollections: payload.RelatedCollections, ProcessingBaseline: payload.ProcessingBaseline,
+		RelatedCollections: payload.RelatedCollections, ProcessingBaseline: payload.ProcessingBaseline, ProcessingVersion: payload.ProcessingVersion,
 	}).Normalize(payload.Source, payload.Collection)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -666,6 +667,7 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 		CollectionFamily        string                `json:"collection_family,omitempty"`
 		SharedAssetFamily       string                `json:"shared_asset_family,omitempty"`
 		ProcessingBaselines     []string              `json:"processing_baselines,omitempty"`
+		ProcessingVersions      []string              `json:"processing_versions,omitempty"`
 		AvailableGranules       bool                  `json:"available_granules"`
 		AvailableGranulesWindow string                `json:"available_granules_window,omitempty"`
 	}
@@ -680,6 +682,7 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 		item := option{Product: product, Bands: []downloadfilter.Band{}, OrderMode: "archive", TimeProfile: producttime.Resolve(product), VersionAlternatives: variants[product.ProductKey], AvailableGranules: availableGranuleProduct(product.SourceID, product.ProductKey)}
 		if product.SourceID == "earthcare" {
 			item.ProcessingBaselines = s.store.EarthCAREBaselines(product.ProductKey)
+			item.ProcessingVersions = s.store.EarthCAREProcessingVersions(product.ProductKey)
 		}
 		if family := earthcare.CollectionFamily(product.ProductKey); family != "" && families[family] > 1 {
 			item.CollectionFamily = family
@@ -853,6 +856,10 @@ func (s *Server) year(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	product := strings.TrimSpace(r.URL.Query().Get("product"))
 	baseline := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("baseline")))
+	if baseline == "" {
+		baseline = strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("processing_baseline")))
+	}
+	version := strings.TrimSpace(r.URL.Query().Get("processing_version"))
 	year, err := strconv.Atoi(r.URL.Query().Get("year"))
 	if err != nil || year < 1970 || year > 2100 {
 		writeError(w, http.StatusBadRequest, errors.New("invalid year"))
@@ -864,8 +871,8 @@ func (s *Server) year(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload state.YearResponse
-	if baseline != "" && source == "earthcare" {
-		payload, err = s.store.YearForBaseline(r.Context(), product, baseline, year)
+	if (baseline != "" || version != "") && source == "earthcare" {
+		payload, err = s.store.YearForRevision(r.Context(), product, baseline, version, year)
 	} else {
 		payload, err = s.store.Year(r.Context(), product, year)
 	}
@@ -897,6 +904,10 @@ func (s *Server) day(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	product := strings.TrimSpace(r.URL.Query().Get("product"))
 	baseline := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("baseline")))
+	if baseline == "" {
+		baseline = strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("processing_baseline")))
+	}
+	version := strings.TrimSpace(r.URL.Query().Get("processing_version"))
 	day := strings.TrimSpace(r.URL.Query().Get("day"))
 	_, err := time.Parse(time.DateOnly, day)
 	if err != nil {
@@ -913,8 +924,8 @@ func (s *Server) day(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload state.DayResponse
-	if baseline != "" && selected.SourceID == "earthcare" {
-		payload, err = s.store.DayForBaseline(r.Context(), product, day, baseline)
+	if (baseline != "" || version != "") && selected.SourceID == "earthcare" {
+		payload, err = s.store.DayForRevision(r.Context(), product, day, baseline, version)
 	} else {
 		payload, err = s.store.Day(r.Context(), product, day)
 	}

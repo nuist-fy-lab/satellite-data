@@ -42,7 +42,7 @@ func TestJAXASearchPagesAndKeepsNativeProductRevision(t *testing.T) {
 	})})
 	start := time.Date(2026, 6, 20, 0, 10, 0, 0, time.UTC)
 	result, err := p.Search(t.Context(), model.Query{
-		CollectionID: "earthcare:GPortal:AUX__3D", Start: start, End: start.Add(time.Hour), ProcessingBaseline: "CC",
+		CollectionID: "earthcare:GPortal:AUX__3D", Start: start, End: start.Add(time.Hour), ProcessingVersion: "vCc",
 	})
 	if err != nil || requests != 2 || len(result) != 1 {
 		t.Fatalf("unexpected CSW result: %+v requests=%d err=%v", result, requests, err)

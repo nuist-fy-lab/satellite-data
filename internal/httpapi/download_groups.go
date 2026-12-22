@@ -42,6 +42,7 @@ type downloadProductOptions struct {
 	GranuleIDs         json.RawMessage      `json:"granule_ids"`
 	RelatedCollections bool                 `json:"related_collections"`
 	ProcessingBaseline string               `json:"processing_baseline"`
+	ProcessingVersion  string               `json:"processing_version"`
 }
 
 func parseGranuleIDs(raw json.RawMessage) ([]string, error) {
@@ -184,7 +185,7 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 		}
 		selection, err := (downloadfilter.Selection{
 			Band: band, Times: times, Scenes: scenes, GranuleIDs: granuleIDs,
-			RelatedCollections: options.RelatedCollections, ProcessingBaseline: options.ProcessingBaseline,
+			RelatedCollections: options.RelatedCollections, ProcessingBaseline: options.ProcessingBaseline, ProcessingVersion: options.ProcessingVersion,
 		}).Normalize(source, key)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)

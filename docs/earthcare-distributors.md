@@ -9,13 +9,15 @@
 | 目录查询 | 匿名 CSW，按数据集编号查询 | 匿名 STAC，按集合及产品代码查询 |
 | 下载认证 | G-Portal 用户名与 SSH 私钥，公钥由 G-Portal 注册 | 用 ESA 长期 Token 换取短期访问 Token |
 | 文件协议 | SFTP，`sftp.gportal.jaxa.jp:22`。此次样本均返回原生 H5 | HTTPS，按目录返回 H5、HDR 等独立资产，部分产品提供封装包 |
-| 版本与集合 | 原生文件名保留精确修订号，如 `vBd`，网页可按 `BD` 筛选 | 公开、Cal/Val 和 Commissioning 为访问集合，处理基线由 STAC 条目或文件名标识 |
+| 版本与集合 | 原生文件名保留产品处理版本，如 `vCb`。文件头 `File_Class.DD` 是独立的官方处理基线，不能由 `vCb` 推导 | 公开、Cal/Val 和 Commissioning 为访问集合，处理基线由 STAC 条目或文件名标识 |
 | 目录独有产品 | `AUX__2D`、`AUX__3D` | 19 个代码，逐项见下表 |
 | 样本差异 | 2026-11-30 有 33 个代码返回记录。`ACM_CAP_2B` 为 89 条，`ALL_3D__2B` 为 0 条 | 同日公开 ESA L2 集合中 `ACM_CAP_2B` 和 `ALL_3D__2B` 均返回 90 条 |
 
 样本使用两个接口各自的日期匹配条件，计数用于描述查询结果。G-Portal 的 `AUX__2D` 和 `AUX__3D` 在 2026-11-30 样本无记录，2026-06-20 各返回 124 条。MAAP 部分目录元数据未列出实际可检索的产品，例如公开 ESA L2 集合中的 `ACM_CAP_2B`、`ALL_3D__2B`，以及辅助集合中的轨道和姿态数据，现已补录。 [G-Portal CSW 说明](https://www.gportal.jaxa.jp/information/csw?lang=en) · [MAAP STAC 使用说明](https://portal.maap.eo.esa.int/ini/kb/books/enhanced-data-access/page/query-the-esa-maap-catalog)
 
-两边相同产品的核对粒度为产品代码、轨道、Frame、处理基线和精确修订。同一观测的文件可能有不同封装或头部字段。订单保留所选平台的文件名和资产标识，同名同大小不足以证明两个平台的文件字节一致。
+两边相同产品的核对粒度为产品代码、轨道、Frame、平台原生版本和可读取的处理基线。同一观测的文件可能有不同封装或头部字段。订单保留所选平台的文件名和资产标识，同名同大小不足以证明两个平台的文件字节一致。
+
+当前索引将 JAXA 文件名中的 `vAb` 保存为“处理版本”，将 MAAP 的 `BA` 等值保存为“处理基线”。JAXA `File_Class.DD` 位于 HDF5 文件头，G-Portal CSW 记录不返回该字段，现有目录索引暂不把它补写成基线。读取 JAXA 文件头后应以独立字段保存，不能复用 `processing_version`。
 
 ## 凭据与归档
 
@@ -23,7 +25,7 @@
 
 控制面通过私有套接字向下载器传递文件流，私钥保存在控制面的 Vault。JAXA SFTP 提供文件长度和修改时间，控制面用官方主机指纹校验连接。传输中断后重新读取该文件，归档时保留本地 SHA-256。 [JAXA SFTP 主机指纹](https://www.gportal.jaxa.jp/notice/notice/view/1514?lang=en)
 
-归档根为 `Satellite_DATA/earthcare/EarthCARE`。MAAP 路径为 `MAAP/<仪器或系列>/<处理级别>/<产品代码>/<处理基线>/YYYY/MM/DD/<STAC Item ID>/`。例如 `MAAP/Synergy/L2B/AC__CLP_2B/CB/` 下，同一 Item 的 `.h5`、`.HDR` 等资产保留原名并放在同一个 Item 目录中。`JAXA/` 镜像 G-Portal 的 `/product/Standard/EarthCARE/` 子层级，例如 `JAXA/CPR+ATLID/2B.AC_CLP/vC/2026/01/20/`。原始文件名保留完整版本后缀，例如 `_vCb.h5`。日期取 UTC 观测起始日，集合由索引记录。`AC_CLP` 旧目录暂缓整理。
+归档根为 `Satellite_DATA/earthcare/EarthCARE`。MAAP 路径为 `MAAP/<仪器或系列>/<处理级别>/<产品代码>/<处理基线>/YYYY/MM/DD/<STAC Item ID>/`。例如 `MAAP/Synergy/L2B/AC__CLP_2B/CB/` 下，同一 Item 的 `.h5`、`.HDR` 等资产保留原名并放在同一个 Item 目录中。`JAXA/` 镜像 G-Portal 的 `/product/Standard/EarthCARE/` 子层级，例如 `JAXA/CPR+ATLID/2B.AC_CLP/vC/2026/01/20/`。原始文件名保留完整版本后缀，例如 `_vCb.h5`。日期取 UTC 观测起始日，集合由索引记录。`AC_CLP` 是历史外层目录名，规范产品键仍为 `AC__CLP_2B`，旧目录暂不作为独立产品或处理基线。
 
 ## 逐产品对照
 

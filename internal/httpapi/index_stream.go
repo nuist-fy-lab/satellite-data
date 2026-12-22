@@ -32,6 +32,10 @@ func (s *Server) indexStream(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	productKey := strings.TrimSpace(query.Get("product"))
 	baseline := strings.ToUpper(strings.TrimSpace(query.Get("baseline")))
+	if baseline == "" {
+		baseline = strings.ToUpper(strings.TrimSpace(query.Get("processing_baseline")))
+	}
+	version := strings.TrimSpace(query.Get("processing_version"))
 	year, err := strconv.Atoi(query.Get("year"))
 	if err != nil || year < 1970 || year > 2100 {
 		writeError(w, http.StatusBadRequest, errors.New("invalid year"))
@@ -143,8 +147,8 @@ func (s *Server) indexStream(w http.ResponseWriter, r *http.Request) {
 			payload.Days = rows
 		} else {
 			var yearData state.YearResponse
-			if baseline != "" && source == "earthcare" {
-				yearData, err = s.store.YearForBaseline(r.Context(), productKey, baseline, year)
+			if (baseline != "" || version != "") && source == "earthcare" {
+				yearData, err = s.store.YearForRevision(r.Context(), productKey, baseline, version, year)
 			} else {
 				yearData, err = s.store.Year(r.Context(), productKey, year)
 			}

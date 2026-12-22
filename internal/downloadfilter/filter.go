@@ -106,16 +106,30 @@ type Selection struct {
 	GranuleIDs         []string            `json:"granule_ids,omitempty"`
 	RelatedCollections bool                `json:"related_collections,omitempty"`
 	ProcessingBaseline string              `json:"processing_baseline,omitempty"`
+	ProcessingVersion  string              `json:"processing_version,omitempty"`
 }
 
 func (s Selection) Normalize(source, collection string) (Selection, error) {
 	s.ProcessingBaseline = strings.ToUpper(strings.TrimSpace(s.ProcessingBaseline))
-	if source != "earthcare" && (s.RelatedCollections || s.ProcessingBaseline != "") {
-		return Selection{}, errors.New("related collections and processing baselines are supported for EarthCARE")
+	s.ProcessingVersion = strings.TrimSpace(s.ProcessingVersion)
+	if source != "earthcare" && (s.RelatedCollections || s.ProcessingBaseline != "" || s.ProcessingVersion != "") {
+		return Selection{}, errors.New("related collections and processing revisions are supported for EarthCARE")
 	}
 	if baseline := s.ProcessingBaseline; baseline != "" &&
 		(len(baseline) != 2 || baseline[0] < 'A' || baseline[0] > 'Z' || baseline[1] < 'A' || baseline[1] > 'Z') {
 		return Selection{}, errors.New("EarthCARE processing baseline must contain two letters, such as BA")
+	}
+	if version := s.ProcessingVersion; version != "" && (len(version) != 3 || version[0] != 'v' || version[1] < 'A' || version[1] > 'Z' || version[2] < 'a' || version[2] > 'z') {
+		return Selection{}, errors.New("EarthCARE JAXA processing version must use vAb form, such as vCb")
+	}
+	if s.ProcessingBaseline != "" && s.ProcessingVersion != "" {
+		return Selection{}, errors.New("processing baseline and processing version cannot be combined")
+	}
+	if strings.HasPrefix(collection, "earthcare:GPortal:") && s.ProcessingBaseline != "" {
+		return Selection{}, errors.New("JAXA G-Portal products require processing_version")
+	}
+	if source == "earthcare" && !strings.HasPrefix(collection, "earthcare:GPortal:") && s.ProcessingVersion != "" {
+		return Selection{}, errors.New("ESA MAAP products require processing_baseline")
 	}
 	if s.GranuleIDs != nil && len(s.GranuleIDs) == 0 {
 		return Selection{}, errors.New("granule IDs must not be empty")

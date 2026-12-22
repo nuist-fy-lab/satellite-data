@@ -99,4 +99,5 @@ type Query struct {
 	End                time.Time
 	RelatedCollections bool
 	ProcessingBaseline string
+	ProcessingVersion  string
 }

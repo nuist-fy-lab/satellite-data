@@ -136,7 +136,7 @@ func (p *Provider) searchJAXA(ctx context.Context, q model.Query, product string
 		for _, item := range result.Features {
 			g, ok := jaxaGranule(item.Properties, q.CollectionID)
 			if !ok || !g.End.After(q.Start) || !g.Start.Before(q.End) || seen[g.ID] ||
-				(q.ProcessingBaseline != "" && g.Metadata["processing_baseline"] != q.ProcessingBaseline) {
+				(q.ProcessingVersion != "" && g.Metadata["processing_version"] != q.ProcessingVersion) {
 				continue
 			}
 			seen[g.ID] = true
@@ -170,7 +170,7 @@ func jaxaGranule(record jaxaRecord, key string) (model.Granule, bool) {
 	if startErr != nil || endErr != nil || !end.After(start) || sizeErr != nil || size <= 0 {
 		return model.Granule{}, false
 	}
-	baseline := strings.ToUpper(strings.TrimPrefix(record.Product.Version, "v"))
+	version := strings.TrimSpace(record.Product.Version)
 	media := "application/x-hdf5"
 	if strings.EqualFold(path.Ext(name), ".zip") {
 		media = "application/zip"
@@ -181,8 +181,8 @@ func jaxaGranule(record jaxaRecord, key string) (model.Granule, bool) {
 		Assets: []model.Asset{{ID: name, Name: name, URL: target.String(), Size: size, AuthRef: "earthcare", MediaType: media}},
 		Metadata: map[string]string{
 			"distributor": "JAXA G-Portal", "processor": record.Details.ProcessingSystem,
-			"processing_baseline": baseline, "processing_version": record.Product.Version,
-			"orbit": record.Orbit, "frame": record.Details.OrbitFrame,
+			"processing_version": version,
+			"orbit":              record.Orbit, "frame": record.Details.OrbitFrame,
 		},
 	}, true
 }

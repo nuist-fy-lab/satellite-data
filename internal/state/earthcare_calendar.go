@@ -4,31 +4,28 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
 )
 
-// YearForBaseline calculates the calendar directly from official assets and
-// exact archive identities. day_summary is intentionally not reused because
-// it represents all processing baselines together.
-func (s *Store) YearForBaseline(ctx context.Context, product, baseline string, year int) (YearResponse, error) {
-	if year < 1970 || year > 2100 || strings.TrimSpace(baseline) == "" {
-		return YearResponse{}, errors.New("invalid EarthCARE baseline calendar")
-	}
-	baseline = strings.ToUpper(strings.TrimSpace(baseline))
-	if !earthcareBaselineCode.MatchString(baseline) {
-		return YearResponse{}, errors.New("invalid EarthCARE processing baseline")
+// YearForRevision calculates a product calendar for one MAAP baseline or one
+// JAXA G-Portal processing version. The two namespaces are never combined.
+func (s *Store) YearForRevision(ctx context.Context, product, baseline, version string, year int) (YearResponse, error) {
+	if year < 1970 || year > 2100 {
+		return YearResponse{}, errors.New("invalid EarthCARE revision calendar")
 	}
 	if source, _, err := s.ProductSource(ctx, product); err != nil {
 		return YearResponse{}, err
 	} else if source != "earthcare" {
-		return YearResponse{}, errors.New("processing baselines are supported for EarthCARE")
+		return YearResponse{}, errors.New("processing revisions are supported for EarthCARE")
+	}
+	predicate, revisionArgs, err := earthCARERevisionFilter("a", baseline, version)
+	if err != nil {
+		return YearResponse{}, err
 	}
 	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 	end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
-	predicate := earthCAREBaselinePredicate("a")
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT substr(a.slot_ts,1,10), count(DISTINCT a.granule_id), count(*),
 		       sum(CASE WHEN EXISTS (
@@ -53,7 +50,7 @@ func (s *Store) YearForBaseline(ctx context.Context, product, baseline string, y
 		FROM official_assets a
 		WHERE a.product_key=? AND a.slot_ts>=? AND a.slot_ts<? AND `+predicate+`
 		GROUP BY substr(a.slot_ts,1,10) ORDER BY substr(a.slot_ts,1,10)`,
-		product, start, end, baseline, baseline)
+		append([]any{product, start, end}, revisionArgs...)...)
 	if err != nil {
 		return YearResponse{}, err
 	}
@@ -89,7 +86,7 @@ func (s *Store) YearForBaseline(ctx context.Context, product, baseline string, y
 		return YearResponse{}, err
 	}
 	from := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
-	intents, err := s.activeCalendarDownloadsForBaseline(ctx, product, baseline, from, from.AddDate(1, 0, 0))
+	intents, err := s.activeCalendarDownloadsForRevision(ctx, product, baseline, version, from, from.AddDate(1, 0, 0))
 	if err != nil {
 		return YearResponse{}, err
 	}
@@ -111,6 +108,10 @@ func (s *Store) YearForBaseline(ctx context.Context, product, baseline string, y
 	return YearResponse{Product: product, Year: year, Days: days}, nil
 }
 
+func (s *Store) YearForBaseline(ctx context.Context, product, baseline string, year int) (YearResponse, error) {
+	return s.YearForRevision(ctx, product, baseline, "", year)
+}
+
 func baselineStatusSpans(days []YearDay) [][3]int {
 	var row CalendarProductSpans
 	for _, day := range days {
@@ -123,8 +124,8 @@ func baselineStatusSpans(days []YearDay) [][3]int {
 	return row.Spans
 }
 
-func (s *Store) VisitCalendarOverviewForBaseline(ctx context.Context, sources []string, year int, baseline string, visit func(CalendarProductSpans) error) error {
-	if baseline == "" {
+func (s *Store) VisitCalendarOverviewForRevision(ctx context.Context, sources []string, year int, baseline, version string, visit func(CalendarProductSpans) error) error {
+	if baseline == "" && version == "" {
 		return s.VisitCalendarOverview(ctx, sources, year, visit)
 	}
 	products, err := s.ProductsBySources(ctx, sources)
@@ -135,7 +136,7 @@ func (s *Store) VisitCalendarOverviewForBaseline(ctx context.Context, sources []
 		if product.SourceID != "earthcare" {
 			continue
 		}
-		data, err := s.YearForBaseline(ctx, product.ProductKey, baseline, year)
+		data, err := s.YearForRevision(ctx, product.ProductKey, baseline, version, year)
 		if err != nil {
 			return err
 		}
@@ -148,8 +149,12 @@ func (s *Store) VisitCalendarOverviewForBaseline(ctx context.Context, sources []
 	return nil
 }
 
-func (s *Store) VisitArchiveCalendarForBaseline(ctx context.Context, sources []string, year int, baseline string, visit func(CalendarProductSpans) error) error {
-	if baseline == "" {
+func (s *Store) VisitCalendarOverviewForBaseline(ctx context.Context, sources []string, year int, baseline string, visit func(CalendarProductSpans) error) error {
+	return s.VisitCalendarOverviewForRevision(ctx, sources, year, baseline, "", visit)
+}
+
+func (s *Store) VisitArchiveCalendarForRevision(ctx context.Context, sources []string, year int, baseline, version string, visit func(CalendarProductSpans) error) error {
+	if baseline == "" && version == "" {
 		return s.VisitArchiveCalendar(ctx, sources, year, visit)
 	}
 	products, err := s.ProductsBySources(ctx, sources)
@@ -160,7 +165,7 @@ func (s *Store) VisitArchiveCalendarForBaseline(ctx context.Context, sources []s
 		if product.SourceID != "earthcare" {
 			continue
 		}
-		data, err := s.YearForBaseline(ctx, product.ProductKey, baseline, year)
+		data, err := s.YearForRevision(ctx, product.ProductKey, baseline, version, year)
 		if err != nil {
 			return err
 		}
@@ -183,32 +188,35 @@ func (s *Store) VisitArchiveCalendarForBaseline(ctx context.Context, sources []s
 	return nil
 }
 
+func (s *Store) VisitArchiveCalendarForBaseline(ctx context.Context, sources []string, year int, baseline string, visit func(CalendarProductSpans) error) error {
+	return s.VisitArchiveCalendarForRevision(ctx, sources, year, baseline, "", visit)
+}
+
 // DayForBaseline filters official assets and local slots by exact official
 // identity while keeping the existing detailed day response shape.
-func (s *Store) DayForBaseline(ctx context.Context, product, day, baseline string) (DayResponse, error) {
-	if baseline == "" {
+func (s *Store) DayForRevision(ctx context.Context, product, day, baseline, version string) (DayResponse, error) {
+	if baseline == "" && version == "" {
 		return s.Day(ctx, product, day)
 	}
 	if _, err := time.Parse(time.DateOnly, day); err != nil {
 		return DayResponse{}, errors.New("invalid day")
-	}
-	baseline = strings.ToUpper(strings.TrimSpace(baseline))
-	if !earthcareBaselineCode.MatchString(baseline) {
-		return DayResponse{}, errors.New("invalid EarthCARE processing baseline")
 	}
 	source, productInfo, err := s.ProductSource(ctx, product)
 	if err != nil {
 		return DayResponse{}, err
 	}
 	if source != "earthcare" {
-		return DayResponse{}, errors.New("processing baselines are supported for EarthCARE")
+		return DayResponse{}, errors.New("processing revisions are supported for EarthCARE")
+	}
+	predicate, revisionArgs, err := earthCARERevisionFilter("a", baseline, version)
+	if err != nil {
+		return DayResponse{}, err
 	}
 	profile := ProfileFor(productInfo)
-	predicate := earthCAREBaselinePredicate("a")
 	var od OfficialDay
 	var granules, assets int
 	err = s.db.QueryRowContext(ctx, `SELECT count(DISTINCT a.granule_id),count(*) FROM official_assets a
-		WHERE a.product_key=? AND substr(a.slot_ts,1,10)=? AND `+predicate, product, day, baseline, baseline).Scan(&granules, &assets)
+		WHERE a.product_key=? AND substr(a.slot_ts,1,10)=? AND `+predicate, append([]any{product, day}, revisionArgs...)...).Scan(&granules, &assets)
 	if err != nil {
 		return DayResponse{}, err
 	}
@@ -219,7 +227,7 @@ func (s *Store) DayForBaseline(ctx context.Context, product, day, baseline strin
 	_ = s.db.QueryRowContext(ctx, `SELECT refreshed_at FROM official_days WHERE product_key=? AND day=?`, product, day).Scan(&od.RefreshedAt)
 	officialRows, err := s.db.QueryContext(ctx, `SELECT a.slot_ts,a.granule_id,count(*),0,min(a.filename)
 		FROM official_assets a WHERE a.product_key=? AND substr(a.slot_ts,1,10)=? AND `+predicate+`
-		GROUP BY a.slot_ts,a.granule_id ORDER BY a.slot_ts,a.granule_id`, product, day, baseline, baseline)
+		GROUP BY a.slot_ts,a.granule_id ORDER BY a.slot_ts,a.granule_id`, append([]any{product, day}, revisionArgs...)...)
 	if err != nil {
 		return DayResponse{}, err
 	}
@@ -235,8 +243,8 @@ func (s *Store) DayForBaseline(ctx context.Context, product, day, baseline strin
 	officialRows.Close()
 	localRows, err := s.db.QueryContext(ctx, `SELECT l.slot_ts,l.filename,l.size,l.state,l.detail,l.path FROM local_slots l
 		WHERE l.product_key=? AND substr(l.slot_ts,1,10)=? AND EXISTS (
-			SELECT 1 FROM official_assets a WHERE a.product_key=l.product_key AND a.slot_ts=l.slot_ts AND a.filename=l.filename AND `+earthCAREBaselinePredicate("a")+`
-		) ORDER BY l.slot_ts,l.filename`, product, day, baseline, baseline)
+			SELECT 1 FROM official_assets a WHERE a.product_key=l.product_key AND a.slot_ts=l.slot_ts AND a.filename=l.filename AND `+predicate+`
+		) ORDER BY l.slot_ts,l.filename`, append([]any{product, day}, revisionArgs...)...)
 	if err != nil {
 		return DayResponse{}, err
 	}
@@ -280,7 +288,7 @@ func (s *Store) DayForBaseline(ctx context.Context, product, day, baseline strin
 			}
 		}
 	}
-	intent, err := s.calendarIntentForDayWithBaseline(ctx, product, day, baseline)
+	intent, err := s.calendarIntentForDayWithRevision(ctx, product, day, baseline, version)
 	if err != nil {
 		return DayResponse{}, err
 	}
@@ -328,4 +336,8 @@ func (s *Store) DayForBaseline(ctx context.Context, product, day, baseline strin
 	return DayResponse{Product: product, Day: day, AreaType: productInfo.AreaType,
 		MatchToleranceSeconds: int(tolerance / time.Second), CadenceMinutes: profile.CadenceMinutes,
 		TimelineMode: mode, OfficialDay: &od, SummaryBasis: profile.SummaryBasis, Slots: slots}, nil
+}
+
+func (s *Store) DayForBaseline(ctx context.Context, product, day, baseline string) (DayResponse, error) {
+	return s.DayForRevision(ctx, product, day, baseline, "")
 }

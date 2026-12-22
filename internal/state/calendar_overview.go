@@ -32,7 +32,7 @@ func (s *Store) VisitCalendarOverview(ctx context.Context, sources []string, yea
 	for _, source := range sources {
 		args = append(args, source)
 	}
-	intents, err := s.calendarDownloadIntents(ctx, `collection_id IN (`+chosen+`)`, args, "", start, end)
+	intents, err := s.calendarDownloadIntents(ctx, `collection_id IN (`+chosen+`)`, args, "", "", start, end)
 	if err != nil {
 		return err
 	}
