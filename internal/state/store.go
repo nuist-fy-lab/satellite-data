@@ -21,6 +21,7 @@ import (
 
 	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
+	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	_ "github.com/nuist-fy-lab/satellite-data/internal/pgcompat"
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
@@ -479,6 +480,7 @@ type ArchiveScanStatus struct {
 }
 
 type ArchiveProductDay struct {
+	Distributor string
 	ProductType string
 	Day         string
 }
@@ -490,13 +492,22 @@ func (s *Store) QueueEarthCAREOfficialDays(ctx context.Context, days []ArchivePr
 		if _, err := time.Parse(time.DateOnly, day.Day); err != nil {
 			return queued, err
 		}
+		var pattern string
+		switch day.Distributor {
+		case earthcarearchive.JAXA:
+			pattern = "earthcare:GPortal:%"
+		case earthcarearchive.MAAP:
+			pattern = "earthcare:%!_MAAP:%"
+		default:
+			continue
+		}
 		result, err := s.writer.ExecContext(ctx, `
 			INSERT INTO official_work(product_key,day,state,priority,requested_at,updated_at)
 			SELECT p.product_key,?,'pending',-5,?,? FROM products p
-			WHERE p.source_id='earthcare' AND p.data_type=?
+			WHERE p.source_id='earthcare' AND p.data_type=? AND p.product_key LIKE ? ESCAPE '!'
 			AND NOT EXISTS (SELECT 1 FROM official_days d WHERE d.product_key=p.product_key AND d.day=?)
 			ON CONFLICT DO NOTHING`,
-			day.Day, now, now, day.ProductType, day.Day)
+			day.Day, now, now, day.ProductType, pattern, day.Day)
 		if err != nil {
 			return queued, err
 		}
@@ -1005,6 +1016,10 @@ func (s *Store) EnqueueMissingCalendarYear(ctx context.Context, product string, 
 // QueueMissingCalendarYear never waits for SQLite's writer on the HTTP path.
 // Overlapping navigations of the same year are deduplicated.
 func (s *Store) QueueMissingCalendarYear(product string, year int) {
+	// EarthCARE gaps are filled by archive-range maintenance, never by browsing.
+	if strings.HasPrefix(product, "earthcare:") {
+		return
+	}
 	key := fmt.Sprintf("%s|%04d", product, year)
 	s.calendarEnqueueMu.Lock()
 	if s.calendarEnqueueJobs[key] {

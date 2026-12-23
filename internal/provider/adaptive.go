@@ -21,6 +21,8 @@ type queryFlow struct {
 	limit    int
 	active   int
 	gap      time.Duration
+	floor    time.Duration
+	last     time.Time
 	next     time.Time
 	rate     float64
 	streak   int
@@ -28,7 +30,7 @@ type queryFlow struct {
 }
 
 func newQueryFlow() *queryFlow {
-	return &queryFlow{wake: make(chan struct{}), limit: maxQueries, maxLimit: maxQueries, gap: minQueryGap}
+	return &queryFlow{wake: make(chan struct{}), limit: maxQueries, maxLimit: maxQueries, gap: minQueryGap, floor: minQueryGap}
 }
 
 func (f *queryFlow) acquire(ctx context.Context) error {
@@ -40,7 +42,8 @@ func (f *queryFlow) acquire(ctx context.Context) error {
 		wait := time.Until(f.next)
 		if f.active < f.limit && wait <= 0 {
 			f.active++
-			f.next = time.Now().Add(f.gap)
+			f.last = time.Now()
+			f.next = f.last.Add(f.gap)
 			f.mu.Unlock()
 			return nil
 		}
@@ -77,7 +80,7 @@ func (f *queryFlow) finish(success, count bool) {
 			f.streak = 0
 			if f.rate >= 0.2 {
 				f.limit = max(1, f.limit/2)
-				f.gap = min(maxQueryGap, f.gap*2)
+				f.gap = min(maxQueryGap, max(minQueryGap, f.gap*2))
 				if next := time.Now().Add(f.gap); next.After(f.next) {
 					f.next = next
 				}
@@ -86,7 +89,7 @@ func (f *queryFlow) finish(success, count bool) {
 			f.streak++
 			if f.streak >= 8 && f.rate < 0.1 {
 				f.limit = min(f.maxLimit, f.limit+1)
-				f.gap = max(minQueryGap, f.gap/2)
+				f.gap = max(f.floor, f.gap/2)
 				f.streak = 0
 			}
 		}
@@ -97,14 +100,31 @@ func (f *queryFlow) finish(success, count bool) {
 
 func (f *queryFlow) reload(maxLimit int, gap time.Duration) {
 	maxLimit = max(1, maxLimit)
-	gap = max(0, gap)
+	gap = max(0, min(maxQueryGap, gap))
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.maxLimit == maxLimit && f.floor == gap {
+		return
+	}
+	// Preserve an active error cooldown when changing unrelated settings.
+	if f.limit == f.maxLimit {
+		f.limit = maxLimit
+	} else {
+		f.limit = min(f.limit, maxLimit)
+	}
 	f.maxLimit = maxLimit
-	f.limit = maxLimit
-	f.gap = gap
+	if f.gap == f.floor {
+		f.gap = gap
+		f.next = f.last.Add(gap)
+	} else {
+		f.gap = max(f.gap, gap)
+		if next := f.last.Add(gap); next.After(f.next) {
+			f.next = next
+		}
+	}
+	f.floor = gap
 	close(f.wake)
 	f.wake = make(chan struct{})
-	f.mu.Unlock()
 }
 
 type adaptiveProvider struct {

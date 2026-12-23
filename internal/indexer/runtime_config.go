@@ -27,18 +27,16 @@ const (
 )
 
 type officialIndexConfig struct {
-	Workers          int           `json:"workers"`
-	QueryConcurrency int           `json:"query_concurrency"`
-	BatchDays        int           `json:"batch_days"`
-	QueryGap         time.Duration `json:"-"`
-	QueryGapMillis   int           `json:"query_gap_ms"`
+	Workers          int `json:"workers"`
+	QueryConcurrency int `json:"query_concurrency"`
+	BatchDays        int `json:"batch_days"`
+	QueryGapMillis   int `json:"query_gap_ms"`
 }
 
 func defaultOfficialIndexConfig() officialIndexConfig {
 	return officialIndexConfig{
 		Workers:          defaultOfficialIndexWorkers,
 		QueryConcurrency: defaultQueryConcurrency,
-		QueryGap:         defaultQueryGap,
 		QueryGapMillis:   int(defaultQueryGap / time.Millisecond),
 		BatchDays:        defaultOfficialBatchDays,
 	}
@@ -54,16 +52,10 @@ func normalizeOfficialIndexConfig(cfg officialIndexConfig) officialIndexConfig {
 	if cfg.BatchDays == 0 {
 		cfg.BatchDays = defaultOfficialBatchDays
 	}
-	if cfg.QueryGapMillis == 0 && cfg.QueryGap == 0 {
-		cfg.QueryGap = defaultQueryGap
-	} else if cfg.QueryGap == 0 {
-		cfg.QueryGap = time.Duration(cfg.QueryGapMillis) * time.Millisecond
-	}
 	cfg.Workers = max(minOfficialIndexWorkers, min(maxOfficialIndexWorkers, cfg.Workers))
 	cfg.QueryConcurrency = max(minQueryConcurrency, min(maxQueryConcurrency, cfg.QueryConcurrency))
 	cfg.BatchDays = max(minOfficialBatchDays, min(maxOfficialBatchDays, cfg.BatchDays))
-	cfg.QueryGap = max(0, min(5*time.Second, cfg.QueryGap))
-	cfg.QueryGapMillis = int(cfg.QueryGap / time.Millisecond)
+	cfg.QueryGapMillis = max(0, min(5000, cfg.QueryGapMillis))
 	return cfg
 }
 
@@ -124,7 +116,6 @@ func (i *Indexer) initialOfficialConfig() officialIndexConfig {
 	if value := strings.TrimSpace(os.Getenv("SATELLITED_INDEX_QUERY_GAP_MS")); value != "" {
 		if parsed, err := strconv.Atoi(value); err == nil {
 			cfg.QueryGapMillis = parsed
-			cfg.QueryGap = time.Duration(parsed) * time.Millisecond
 		}
 	}
 	return normalizeOfficialIndexConfig(cfg)
@@ -149,6 +140,7 @@ func (i *Indexer) applyOfficialConfig(cfg officialIndexConfig) {
 		i.officialRuntime.mu.Unlock()
 		return
 	}
+	i.registry.ReloadSearchConfig(cfg.QueryConcurrency, time.Duration(cfg.QueryGapMillis)*time.Millisecond)
 	i.officialRuntime.config = cfg
 	for len(i.officialRuntime.cancels) < cfg.Workers {
 		workerCtx, cancel := context.WithCancel(i.officialRuntime.ctx)
@@ -163,7 +155,6 @@ func (i *Indexer) applyOfficialConfig(cfg officialIndexConfig) {
 		i.officialRuntime.cancels = i.officialRuntime.cancels[:last]
 	}
 	i.officialRuntime.mu.Unlock()
-	i.registry.ReloadSearchConfig(cfg.QueryConcurrency, cfg.QueryGap)
 }
 
 func (i *Indexer) officialConfigLoop(ctx context.Context) {

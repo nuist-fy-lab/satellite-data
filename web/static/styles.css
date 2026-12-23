@@ -161,7 +161,8 @@ main.calendar-wide{width:100%}
 .c.unknown{background:var(--empty)}
 .month-day.indexing .month-ring{animation:pulse 1.8s ease-in-out infinite}
 .c.spacer{visibility:hidden}
-.c.outside{background:#fff;outline:0}
+.c.outside{background:#f7f9fb;outline:0}
+.c.no_revision{background:#eef2f6;outline:0}
 .c[data-day]{cursor:pointer}
 .c[data-day]:hover{outline:2px solid #57606a;outline-offset:1px}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.42}}
@@ -228,9 +229,25 @@ main.calendar-wide{width:100%}
 }
 .year-product-heading{font-size:11px;font-weight:600;line-height:18px;min-height:18px;margin:4px 0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .year-product-header{display:flex;align-items:center;flex-wrap:wrap;gap:0 14px;min-height:30px;margin-bottom:4px}
-.year-product-baseline{display:inline-flex;align-items:center;gap:5px;margin-left:auto;color:var(--muted);font-size:11px;line-height:24px;white-space:nowrap}
-.year-product-baseline select{height:24px;padding:1px 22px 1px 7px;border:1px solid var(--line);border-radius:5px;background:var(--panel);color:var(--fg);font:inherit}
-.year-product-baseline b{color:var(--fg);font-weight:600}
+.year-product-baseline:empty{display:none}
+.year-product-header:has(.year-revision){max-width:calc(var(--year-columns) * 15px);gap:4px 10px}
+.year-product-header:has(.year-revision) .year-product-heading{margin-block:0}
+.year-product-header:has(.year-revision) .year-product-metrics{gap:4px 10px}
+.year-product-header:has(.year-revision) .viz-bar{width:54px}
+.year-product-baseline,.year-product-header>.year-revision{margin-inline-start:auto}
+.year-revision{display:inline-flex;align-items:center;gap:6px;padding-inline-start:9px;border-radius:7px;background:#eff6f2;color:#436452;font:500 11px/26px system-ui;white-space:nowrap}
+.year-revision b,.year-revision select{color:#185638;font:600 12px/26px ui-monospace,monospace}
+.year-revision b{padding-right:9px}
+.year-revision select{appearance:none;min-width:0;height:26px;padding:0 22px 0 2px;border:0;border-radius:5px;cursor:pointer;background:transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23185638' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 6px center}
+.year-revision:has(select:hover){background:#e0f0e6}
+.year-revision select:focus-visible{outline:2px solid #25844c;outline-offset:1px}
+@container (max-width:760px){
+  .year-product-header:has(.year-revision){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+  .year-product-header:has(.year-revision) .year-product-heading{white-space:normal;text-wrap:balance;overflow-wrap:anywhere}
+  .year-product-header:has(.year-revision) .year-product-metrics:not([hidden]){grid-column:1/-1;grid-row:2;flex-direction:row;align-items:center}
+  .year-product-header:has(.year-revision) :is(.year-product-baseline,.year-revision){grid-column:2;grid-row:1}
+  .year-revision select{height:34px}
+}
 .year-product-header>.year-product-heading:empty{display:none}
 .year-product-metrics:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;margin-block:3px;color:var(--muted);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
 .year-coverage-progress{display:inline-flex;align-items:center;gap:6px}
@@ -883,7 +900,7 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .guide-popover h4{margin:0 0 8px;font-size:13px;font-weight:650}
 .guide-popover p{margin:0;color:var(--muted)}
 .guide-legend-list{display:grid;gap:6px;color:var(--fg)}
-.guide-legend-list>span{display:flex;align-items:center;gap:8px;line-height:1.45}
+.guide-legend-list>span:not([hidden]){display:flex;align-items:center;gap:8px;line-height:1.45}
 .guide-legend-list .c{width:11px;height:11px;flex:0 0 11px}
 @supports not selector(:popover-open){
   [popover]:not(.popover-open-fallback){display:none}

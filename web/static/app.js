@@ -26,8 +26,7 @@ const state = {
   selected: null,
   mainYear: null,
   calendarYearKey: '',
-  calendarBaselines: new Map(),
-	calendarProcessingVersions: new Map(),
+  calendarRevisions: new Map(),
   yearSnapshots: new Map(),
   calendarOverview: {key: '', filter: '', rows: [], cache: new Map(), request: null, observer: null, products: new Map(), panels: new Map(), shown: new Set()},
   dayState: new Map(),
@@ -101,6 +100,7 @@ const statusLabels = {
   official_missing: '官方缺失',
   unknown: '待索引',
   outside: '归档范围外',
+  no_revision: '已索引，当日无所选基线或版本',
 };
 
 async function json(url, options = {}) {
@@ -366,7 +366,7 @@ function normalizeCatalogProduct(product) {
 function productOptionLabel(product) {
   const type = product.metadata?.product_type;
   const parts = [product.level, type, product.product];
-  if (product.source_id === 'earthcare') parts.push(product.metadata?.distributor || 'ESA MAAP');
+  if (product.source_id === 'earthcare') parts.push(calendarDistributor(product), calendarIsJAXA(product) ? '' : earthcareCollectionLabel(product));
   const version = productVersion(product);
   if (version && !product.product.endsWith(version)) parts.push(version);
   if (product.metadata?.spatial_resolution) parts.push(product.metadata.spatial_resolution);
@@ -426,35 +426,14 @@ function calendarProductLabel(product) {
   const satellite = satellites.length > 1 ? `${satellites.join(' + ')}（联合产品）` : product.satellite;
   const type = product.metadata?.product_type || product.product;
   const version = productVersion(product);
-  const revision = selectedCalendarRevision(product);
+  if (product.source_id === 'earthcare') {
+    return [type, product.instrument, product.level, calendarDistributor(product),
+      calendarIsJAXA(product) ? '' : earthcareCollectionLabel(product),
+      version ? '集合版本 ' + version : ''].filter(Boolean).join(' · ');
+  }
   const includesVersion = type === version || type?.endsWith('-' + version) || type?.endsWith('_' + version);
   return [satellite, product.instrument, product.level, type,
-    version && !includesVersion ? '版本 ' + version : '',
-    revision ? calendarRevisionLabel(product) + ' ' + revision : ''].filter(Boolean).join(' · ');
-}
-
-function calendarBaselineOptions(product) {
-  if (product?.source_id !== 'earthcare') return [];
-  return [...new Set((product.processing_baselines || []).map(value => String(value).trim().toUpperCase()).filter(Boolean))].sort();
-}
-
-function selectedCalendarBaseline(product) {
-  const options = calendarBaselineOptions(product);
-  if (!options.length) return '';
-  const saved = state.calendarBaselines.get(product.id);
-  return options.includes(saved) ? saved : options.at(-1);
-}
-
-function calendarProcessingVersionOptions(product) {
-  if (product?.source_id !== 'earthcare' || earthcareDistributor(product) !== 'JAXA G-Portal') return [];
-  return [...new Set((product.processing_versions || []).map(value => String(value).trim()).filter(value => /^v[A-Z][a-z]$/.test(value)))].sort();
-}
-
-function selectedCalendarProcessingVersion(product) {
-  const options = calendarProcessingVersionOptions(product);
-  if (!options.length) return '';
-  const saved = state.calendarProcessingVersions.get(product.id);
-  return options.includes(saved) ? saved : options.at(-1);
+    version && !includesVersion ? '版本 ' + version : ''].filter(Boolean).join(' · ');
 }
 
 function calendarIsJAXA(product) {
@@ -462,15 +441,21 @@ function calendarIsJAXA(product) {
 }
 
 function calendarRevisionOptions(product) {
-  return calendarIsJAXA(product) ? calendarProcessingVersionOptions(product) : calendarBaselineOptions(product);
+  if (product?.source_id !== 'earthcare') return [];
+  const codes = product.archived_revisions?.[yearEl.value || defaultYear()] || [];
+  const valid = calendarIsJAXA(product) ? /^v[A-Z][a-z]$/ : /^[A-Z]{2}$/;
+  return [...new Set(codes.filter(code => valid.test(code)))].sort().reverse();
 }
 
 function selectedCalendarRevision(product) {
-	return calendarIsJAXA(product) ? selectedCalendarProcessingVersion(product) : selectedCalendarBaseline(product);
+  const options = calendarRevisionOptions(product);
+  if (!options.length) return '';
+  const saved = state.calendarRevisions.get(product.id + '|' + yearEl.value);
+  return options.includes(saved) ? saved : options[0];
 }
 
 function calendarRevisionLabel(product) {
-  return calendarIsJAXA(product) ? '处理版本' : '处理基线';
+  return calendarIsJAXA(product) ? '产品版本' : '基线';
 }
 
 function hasCalendarRevision(product) {
@@ -480,8 +465,8 @@ function hasCalendarRevision(product) {
 function calendarRevisionControl(product, onChange) {
   const options = calendarRevisionOptions(product);
   const wrap = document.createElement('label');
-  wrap.className = 'year-product-baseline';
-  wrap.title = `只显示该产品和所选${calendarRevisionLabel(product)}的官方记录与本地归档`;
+  wrap.className = 'year-revision';
+  wrap.title = `仅列出当年已归档的选项。显示所选${calendarRevisionLabel(product)}的官方记录与本地归档`;
   const label = document.createElement('span');
   label.textContent = calendarRevisionLabel(product);
   wrap.append(label);
@@ -503,18 +488,10 @@ function calendarRevisionControl(product, onChange) {
 
 function updateCalendarRevision(product, revision) {
   if (!calendarRevisionOptions(product).includes(revision)) return;
-  if (calendarIsJAXA(product)) state.calendarProcessingVersions.set(product.id, revision);
-  else state.calendarBaselines.set(product.id, revision);
-  if (allCalendarProducts()) selectCalendarProduct(product);
-  else loadYear(true, true);
-}
-
-function updateOverviewProductRevision(product, revision) {
-  if (!hasCalendarRevision(product) || !calendarRevisionOptions(product).includes(revision)) return;
-  if (calendarIsJAXA(product)) state.calendarProcessingVersions.set(product.id, revision);
-  else state.calendarBaselines.set(product.id, revision);
+  state.calendarRevisions.set(product.id + '|' + yearEl.value, revision);
   const panel = state.calendarOverview.panels.get(product.id);
-  if (panel) loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
+  if (allCalendarProducts() && panel) loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
+  else loadYear(true, true);
 }
 
 function appendCalendarRevisionParams(params, product) {
@@ -525,24 +502,6 @@ function appendCalendarRevisionParams(params, product) {
     params.set('processing_baseline', revision);
     params.set('baseline', revision);
   }
-}
-
-function calendarBaselineControl(product, onChange) {
-  const control = calendarRevisionControl(product, onChange);
-  control.children[0].textContent = '基线';
-  return control;
-}
-
-function hasCalendarBaseline(product) {
-  return calendarBaselineOptions(product).length > 0;
-}
-
-function updateCalendarBaseline(product, baseline) {
-  updateCalendarRevision(product, baseline);
-}
-
-function updateOverviewProductBaseline(product, baseline) {
-  updateOverviewProductRevision(product, baseline);
 }
 
 function calendarProductType(product, version = productVersion(product)) {
@@ -706,13 +665,10 @@ function filteredCollections(stage = 7) {
   });
 }
 
-function earthcareCalendarSeries(product) {
-  if (product.source_id !== 'earthcare') return '';
-  const parts = String(product.id || '').split(':');
-  return parts.length >= 3 ? parts[1].replace(/(?:Products|InstChecked|Validated)_MAAP$/, '') : '';
-}
-
 function compareProductVersions(left, right) {
+  const rank = product => ({open: 3, calval: 2, commissioning: 1}[product.metadata?.access_class] || 0);
+  const priority = Number(hasCalendarRevision(left)) - Number(hasCalendarRevision(right)) || rank(left) - rank(right);
+  if (priority) return priority;
   const a = productVersion(left).split('.').map(Number);
   const b = productVersion(right).split('.').map(Number);
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -726,7 +682,7 @@ function calendarVisibleCollections(products = filteredCollections()) {
   const visible = [];
   const preferred = new Map();
   for (const product of products) {
-    const series = earthcareCalendarSeries(product);
+    const series = calendarDistributor(product);
     if (!series) {
       visible.push(product);
       continue;
@@ -775,6 +731,7 @@ function rebuildFilters(changed = 'source', update = true, saved = {}) {
   for (const value of distributors) distributorEl.add(new Option(value, value));
   distributorEl.disabled = !earthcare || distributors.length === 0;
   distributorField.hidden = !earthcare;
+  $('#earthcare-revision-help').hidden = $('#earthcare-range-help').hidden = !earthcare;
   restoreSelect(distributorEl, earthcare ? (saved.distributor ?? previousDistributor) : '');
   const products = filteredCollections().sort((a, b) => {
     if (sourceEl.value !== 'mtg' && sourceEl.value !== 'iasi' && sourceEl.value !== 'iasi-ng') return 0;
@@ -1963,7 +1920,7 @@ function renderCalendar(waiting = false) {
   if (!waiting) renderProductCoverageViz();
 }
 
-function createCalendarPanel(product, year, interactive = false, revisionHandler = updateCalendarRevision) {
+function createCalendarPanel(product, year, interactive = false) {
   const section = document.createElement('section');
   section.className = 'satellite-year-calendar';
   section.dataset.product = product.id;
@@ -1980,7 +1937,7 @@ function createCalendarPanel(product, year, interactive = false, revisionHandler
   metrics.className = 'year-product-metrics';
   prepareYearMetrics(metrics, product, year);
   header.append(title, metrics);
-  if (hasCalendarRevision(product)) header.append(calendarRevisionControl(product, revisionHandler));
+  if (hasCalendarRevision(product)) header.append(calendarRevisionControl(product, updateCalendarRevision));
   const frame = document.createElement('div');
   frame.className = 'year-calendar';
   const banded = bandCoverageSupported(product);
@@ -2021,7 +1978,7 @@ function calendarBaseStatus(item) {
 function archiveRangeStatus(product, day) {
   if (product?.source_id !== 'earthcare') return '';
   const metadata = product.metadata || {};
-  if (!metadata.local_covered) return 'outside';
+  if (metadata.local_covered === false) return 'outside';
   if ((metadata.first_day && day < metadata.first_day) || (metadata.last_day && day > metadata.last_day)) return 'outside';
   return '';
 }
@@ -2198,7 +2155,7 @@ function renderOverviewBatch(rows, year) {
       const panel = first ? {
         grid: gridEl, metrics: yearMetricsEl, title: $('#year-product-heading'), section: null,
       } : (() => {
-        const created = createCalendarPanel(product, year, true, updateOverviewProductRevision);
+        const created = createCalendarPanel(product, year, true);
         fragment.append(created.section);
         return {...created, section: created.section};
       })();
@@ -2206,7 +2163,7 @@ function renderOverviewBatch(rows, year) {
       if (first) {
         configureYearFrame(yearFrameEl, yearMonthsEl, year, bandCoverageSupported(product));
         yearBaselineEl?.replaceChildren();
-        if (hasCalendarRevision(product)) yearBaselineEl.append(calendarRevisionControl(product, updateOverviewProductRevision));
+        if (hasCalendarRevision(product)) yearBaselineEl.append(calendarRevisionControl(product, updateCalendarRevision));
         clearYearMetrics(yearMetricsEl);
         prepareYearMetrics(yearMetricsEl, product, year);
         showYearSkeleton(gridEl);
@@ -2364,18 +2321,21 @@ function clearYearMetrics(node) {
   delete node.dataset.product;
   delete node.dataset.year;
   delete node.dataset.capacityAt;
+  delete node.dataset.revision;
   node.hidden = true;
   node.replaceChildren();
 }
 
 function prepareYearMetrics(node, product, year) {
-  if (node.dataset.product === product.id && node.dataset.year === String(year)) return;
+  const revision = selectedCalendarRevision(product);
+  if (node.dataset.product === product.id && node.dataset.year === String(year) && node.dataset.revision === revision) return;
   clearYearMetrics(node);
   node.dataset.product = product.id;
+  node.dataset.revision = revision;
   node.dataset.year = String(year);
   const progress = document.createElement('span');
   progress.className = 'year-coverage-progress';
-  progress.textContent = '覆盖 —';
+  progress.textContent = product.source_id === 'earthcare' ? '完整日占比 —' : '覆盖 —';
   const capacity = document.createElement('span');
   capacity.className = 'year-capacity';
   capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为当前产品和观测年份的下载任务容量。';
@@ -2408,9 +2368,9 @@ function loadVisibleYearCapacity() {
     yearCapacityQueue.delete(node);
     if (!node.isConnected || node.hidden) continue;
     const controller = new AbortController();
-    const {product, year} = node.dataset;
+    const {product, year, revision} = node.dataset;
     const capacity = node.children[1];
-    const current = () => node.isConnected && !node.hidden && node.dataset.product === product && node.dataset.year === year;
+    const current = () => node.isConnected && !node.hidden && node.dataset.product === product && node.dataset.year === year && node.dataset.revision === revision;
     const timer = setTimeout(() => controller.abort(), 5500);
     let archivePending = false;
     yearCapacityRunning++;
@@ -2418,9 +2378,10 @@ function loadVisibleYearCapacity() {
     json('/api/year/capacity?' + new URLSearchParams({product, year}), {signal: controller.signal})
       .then(data => {
         if (!current() || controller.signal.aborted) return;
-        const archivedKnown = Number.isFinite(data.archived_bytes);
+        const bytes = revision ? data.revision_bytes?.[revision] : data.archived_bytes;
+        const archivedKnown = Number.isFinite(bytes);
         archivePending = !archivedKnown && data.archive_pending === true;
-        const archived = archivedKnown ? formatCapacity(data.archived_bytes) : archivePending ? '统计中…' : '暂不可用';
+        const archived = archivedKnown ? formatCapacity(bytes) : archivePending ? '统计中…' : '暂不可用';
         let inFlight = Number.isFinite(data.in_flight_bytes) ? (data.in_flight_bytes > 0 ? '约 ' : '') + formatCapacity(data.in_flight_bytes) : '暂不可用';
         if (data.unestimated_files > 0) {
           inFlight = Number.isFinite(data.in_flight_bytes) ? '至少 ' + formatCapacity(data.in_flight_bytes) : '待估算';
@@ -2429,7 +2390,8 @@ function loadVisibleYearCapacity() {
         const scope = data.in_flight_scope === 'product_year_tasks' ? '当前产品和观测年下载任务' : '下载任务';
         const fileCount = Number.isFinite(data.in_flight_files) ? '，' + data.in_flight_files + ' 个文件' : '';
         capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为' + scope + fileCount + '。';
-        capacity.textContent = '已归档 ' + archived + ' · 在途 ' + inFlight;
+        if (revision) capacity.title = `已归档为 ${revision} 的文件容量。全年在途包含本产品各版本的下载任务${fileCount}。`;
+        capacity.textContent = '已归档 ' + archived + (revision ? ' · 全年在途 ' : ' · 在途 ') + inFlight;
       }).catch(() => {
         if (current() && yearCapacityLoads.get(node)?.controller === controller) capacity.textContent = '容量暂不可用';
       }).finally(() => {
@@ -2494,23 +2456,26 @@ function renderYearCoverage(metrics, days, bandRows) {
       }
     }
   } else {
-    for (const day of days.values()) count(calendarBaseStatus(day));
+    const product = state.collections.find(item => item.id === metrics.dataset.product);
+    for (const day of days.values()) if (!archiveRangeStatus(product, day.day)) count(calendarBaseStatus(day));
   }
   const total = [...counts.values()].reduce((sum, value) => sum + value, 0);
   if (!total) {
-    progress.textContent = '覆盖 —';
+    progress.textContent = metrics.dataset.product?.startsWith('earthcare:') ? '完整日占比 —' : '覆盖 —';
     progress.title = '暂无有效日';
     progress.setAttribute('aria-label', '覆盖 · 暂无有效日');
     return;
   }
   const covered = counts.get('complete') + counts.get('hourly_complete');
   const pct = covered === total ? 100 : Math.min(99, Math.round(covered / total * 100));
-  const label = '覆盖 ' + pct + '% · ' + order.filter(([key]) => counts.get(key) > 0)
+  const scope = metrics.dataset.product?.startsWith('earthcare:') ? '完整日占比 ' : '覆盖 ';
+  const partial = metrics.dataset.product?.startsWith('earthcare:') && counts.get('partial') ? ' · 部分 ' + counts.get('partial') + ' 天' : '';
+  const label = scope + pct + '% · ' + order.filter(([key]) => counts.get(key) > 0)
     .map(([key, name]) => name + ' ' + counts.get(key) + ' 天').join(' · ') + ' · 共 ' + total + ' 个有效日';
   const segments = order.filter(([key]) => counts.get(key) > 0).map(([key]) =>
     '<i class="viz-seg ' + key + '" style="flex-grow:' + counts.get(key) + '"></i>').join('');
   progress.innerHTML = '<span class="viz-bar" aria-hidden="true">' + segments + '</span>' +
-    '<span>覆盖 <b>' + pct + '%</b></span>';
+    '<span>' + scope + '<b>' + pct + '%</b>' + partial + '</span>';
   progress.title = label;
   progress.setAttribute('aria-label', label);
   progress.setAttribute('role', 'img');
@@ -2790,7 +2755,7 @@ function updateCell(day, grid = gridEl) {
     return;
   }
   const item = layout.days.get(day);
-  const status = item ? calendarBaseStatus(item) : archiveRangeStatus(layout.product, day) || 'unknown';
+  const status = archiveRangeStatus(layout.product, day) || calendarBaseStatus(item);
   cell.className = 'c ' + status + (item?.indexing ? ' indexing' : '');
   cell.dataset.status = status;
   cell.setAttribute('aria-label', dayTip(day, layout.days, layout.product));
@@ -2798,7 +2763,8 @@ function updateCell(day, grid = gridEl) {
 
 function dayTip(day, days = state.dayState, product = state.selected) {
   const item = days.get(day);
-  if (!item) return `${day}\n${statusLabels[archiveRangeStatus(product, day)] || '待索引'}`;
+  const outside = archiveRangeStatus(product, day);
+  if (outside || !item) return `${day}\n${statusLabels[outside] || '待索引'}`;
   const band = days === state.dayState && state.coverage.supported ? state.coverage.band : 0;
   const row = band ? state.coverage.yearDays.get(day)?.[12]?.find(entry => entry[0] === band) : null;
   const officialState = state.coverage.supported ? state.coverage.yearDays.get(day)?.[13] || 0 :
@@ -2807,9 +2773,11 @@ function dayTip(day, days = state.dayState, product = state.selected) {
   const status = band ? coverageStatus(row, officialState, cadence, state.coverage.time === 'hourly', state.coverage.yearDays.get(day)?.[14],
     coverageTotalsHaveLocal(state.coverage.yearDays.get(day)?.[12])) : item.status;
   const lines = [`${day} · ${band ? coverageBandName(band) + ' · ' : ''}${statusLabels[status] || status} · ${state.displayZone}`];
+  if (item.status === 'no_revision') return lines[0];
   if (item.indexing) lines.push('官方索引中');
   if (item.download_count) lines.push(`已选待下载时次 ${item.download_count}`);
-  lines.push(`全产品官方时次 ${item.local_ok_count || 0} / ${item.official_count || 0}`);
+  if (product?.source_id === 'earthcare' && item.official_file_count != null) lines.push(`已归档文件 ${item.local_ok_count || 0} / ${item.official_file_count}`);
+  else lines.push(`全产品官方时次 ${item.local_ok_count || 0} / ${item.official_count || 0}`);
   if (item.hourly_official_count) lines.push(`整点官方时次 ${item.hourly_local_ok_count || 0} / ${item.hourly_official_count}`);
   if (item.missing_count) lines.push(`本地缺失 ${item.missing_count}`);
   if (item.processing_count) lines.push(`处理中 ${item.processing_count}`);
@@ -3447,10 +3415,12 @@ async function openDay(day, schedulePoll = false) {
   detailEl.dataset.day = day;
   $('#detail-day').textContent = `${day} · ${state.displayZone}`;
   const official = item.official_day;
+  const status = archiveRangeStatus(state.selected, day) || state.dayState.get(day)?.status;
   const localFiles = (item.slots || []).reduce((sum, slot) => sum + (slot.local?.length || 0), 0);
   $('#detail-summary').textContent = official
     ? `${item.slots.length} 个时次 · 官方资产 ${official.asset_count} · 本地文件 ${localFiles}${item.official_gap_count ? ` · 官方缺时次 ${item.official_gap_count}` : ''}`
-    : (item.indexing ? '官方索引中…' : '尚未生成官方索引');
+    : (['outside', 'official_missing', 'no_revision'].includes(status) ? statusLabels[status]
+      : item.indexing ? '官方索引中…' : '尚未生成官方索引');
   renderTimeline(item);
   renderGranules(item.slots || []);
   if (schedulePoll && item.indexing && !official) ensureIndexStream(product, Number(yearEl.value || defaultYear()));
@@ -3576,6 +3546,10 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
   const changed = state.catalogFamily !== family;
   state.catalogFamily = family;
   state.calendarHydrated = true;
+  if (family === 'earthcare' && payload) {
+    familyCatalogCache.delete(family);
+    state.calendarOverview.filter = null;
+  }
   if (!familyCatalogCache.has(family)) {
     familyCatalogCache.set(family, (payload || []).map(row => {
       const product = normalizeCatalogProduct(row);
@@ -3600,8 +3574,7 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
           first_day: product.first_day || '',
           last_day: product.last_day || '',
         },
-        processing_baselines: product.processing_baselines || [],
-        processing_versions: product.processing_versions || [],
+        archived_revisions: product.archived_revisions || {},
       };
     }));
   }
@@ -3629,8 +3602,8 @@ function applySources(sources, preferred) {
   if ($('#downloads-view').classList.contains('active')) initializeDownloadSubmit();
 }
 
-async function loadSources(hydrateCalendar = ($('#calendar-view')?.classList?.contains('active') ?? true)) {
-  const preferred = savedFamily() || 'goes';
+async function loadSources(hydrateCalendar = ($('#calendar-view')?.classList?.contains('active') ?? true), requestedFamily) {
+  const preferred = requestedFamily || savedFamily() || 'goes';
   if (!hydrateCalendar) {
     const payload = await json('/api/v1/sources');
     applySources(payload.sources || [], sourceEl.value || preferred);
@@ -3694,6 +3667,7 @@ function beginCatalogLoad(family) {
 
 async function loadCatalog() {
   const family = sourceEl.value;
+  if (family === 'earthcare') return loadSources(true, family);
   const request = beginCatalogLoad(family);
   try {
     if (familyCatalogCache.has(family)) {
@@ -4305,14 +4279,14 @@ const earthcareCollectionLabels = {open: '公开集合', calval: 'Cal/Val', comm
 
 function earthcareDistributor(product) {
   if (product.source_id !== 'earthcare') return '';
-  const key = product.product_key || product.collection_id;
+  const key = product.product_key || product.collection_id || product.id;
   return product.metadata?.distributor || (key?.startsWith('earthcare:GPortal:') ? 'JAXA G-Portal' : 'ESA MAAP');
 }
 
 function earthcareCollection(product) {
   const distributor = earthcareDistributor(product);
   if (!distributor) return '';
-  const key = product.product_key || product.collection_id || '';
+  const key = product.product_key || product.collection_id || product.id || '';
   if (distributor === 'JAXA G-Portal') return product.metadata?.official_id || product.official_id || key;
   return product.metadata?.stac_collection || key.split(':')[1] || '';
 }

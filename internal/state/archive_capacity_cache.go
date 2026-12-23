@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -12,9 +13,10 @@ type archiveCapacityYear struct {
 }
 
 type archiveCapacityTotal struct {
-	bytes     int64
-	revision  string
-	checkedAt time.Time
+	byRevision map[string]int64
+	bytes      int64
+	revision   string
+	checkedAt  time.Time
 }
 
 // CachedCalendarArchiveBytes serves a snapshot without reading the archive
@@ -35,6 +37,43 @@ func (s *Store) CachedCalendarArchiveBytes(product string, year int) (*int64, bo
 		return nil, true
 	}
 	return &total.bytes, false
+}
+
+// CachedRevisionBytes returns an immutable per-edition snapshot for one product year.
+func (s *Store) CachedRevisionBytes(product string, year int) map[string]int64 {
+	s.archiveCapacityMu.RLock()
+	defer s.archiveCapacityMu.RUnlock()
+	return s.archiveCapacity[archiveCapacityYear{product, year}].byRevision
+}
+
+func (s *Store) calendarCapacityTotal(ctx context.Context, key archiveCapacityYear) (archiveCapacityTotal, error) {
+	if !strings.HasPrefix(key.product, "earthcare:") {
+		bytes, err := s.CalendarArchivedBytes(ctx, key.product, key.year)
+		return archiveCapacityTotal{bytes: bytes}, err
+	}
+	start := time.Date(key.year, 1, 1, 0, 0, 0, 0, time.UTC)
+	rows, err := s.db.QueryContext(ctx, `WITH local AS (`+archivedEarthCAREItems+`
+     AND l.product_key=? AND l.slot_ts>=? AND l.slot_ts<? AND l.size>0),
+     files AS (SELECT path,max(size) AS bytes,max(`+archivedEarthCARECode+`) AS code
+               FROM local GROUP BY path)
+     SELECT code,sum(bytes) FROM files GROUP BY code`, key.product, start.Format(time.DateOnly), start.AddDate(1, 0, 0).Format(time.DateOnly))
+	if err != nil {
+		return archiveCapacityTotal{}, err
+	}
+	defer rows.Close()
+	total := archiveCapacityTotal{byRevision: make(map[string]int64)}
+	for rows.Next() {
+		var code string
+		var size int64
+		if err := rows.Scan(&code, &size); err != nil {
+			return archiveCapacityTotal{}, err
+		}
+		total.bytes += size
+		if code != "" {
+			total.byRevision[code] = size
+		}
+	}
+	return total, rows.Err()
 }
 
 // RefreshCalendarArchiveCapacity is called by the indexer independently of
@@ -80,14 +119,15 @@ func (s *Store) RefreshCalendarArchiveCapacity(ctx context.Context) (int, error)
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		bytes, err := s.CalendarArchivedBytes(readCtx, item.key.product, item.key.year)
+		total, err := s.calendarCapacityTotal(readCtx, item.key)
 		cancel()
 		if err != nil {
 			refreshErr = fmt.Errorf("%s/%d: %w", item.key.product, item.key.year, err)
 			continue
 		}
 		s.archiveCapacityMu.Lock()
-		s.archiveCapacity[item.key] = archiveCapacityTotal{bytes: bytes, revision: item.revision, checkedAt: time.Now()}
+		total.revision, total.checkedAt = item.revision, time.Now()
+		s.archiveCapacity[item.key] = total
 		s.archiveCapacityMu.Unlock()
 		updated++
 	}

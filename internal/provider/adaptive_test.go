@@ -76,3 +76,32 @@ func TestQueryFlowHonorsConcurrencyGapAndCancellation(t *testing.T) {
 		f.finish(true, false)
 	}
 }
+
+func TestQueryFlowReloadPreservesConfiguredFloorAndBackoff(t *testing.T) {
+	f := newQueryFlow()
+	if err := f.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const gap = 750 * time.Millisecond
+	f.reload(2, gap)
+	if f.next.Sub(f.last) != gap || f.gap != gap || f.limit != 2 {
+		t.Fatalf("gap not applied to next request: %+v", f)
+	}
+	f.finish(false, true)
+	cooldown := f.next
+	f.reload(2, gap)
+	if f.limit != 1 || f.gap != 2*gap || f.next != cooldown {
+		t.Fatalf("reload reset cooldown: %+v", f)
+	}
+	for range 100 {
+		f.active++
+		f.finish(true, true)
+	}
+	if f.limit != 2 || f.gap != gap {
+		t.Fatalf("recovered past configured limits: %+v", f)
+	}
+	f.reload(4, 250*time.Millisecond)
+	if f.limit != 4 || f.gap != 250*time.Millisecond {
+		t.Fatalf("new limits not applied: %+v", f)
+	}
+}

@@ -38,7 +38,7 @@ func TestNativeJAXAFilenameUsesObservationDay(t *testing.T) {
 	i := New(nil, nil, filepath.Dir(root), root)
 	record := state.LocalFile{Filename: name, Path: filepath.Join(root, "AUX__3D", "20260620", name)}
 	day, ok := i.earthCAREArchiveDay(record)
-	if !ok || day.Day != "2026-06-20" || day.ProductType != "AUX__3D" {
+	if !ok || day.Distributor != "JAXA" || day.Day != "2026-06-20" || day.ProductType != "AUX__3D" {
 		t.Fatalf("unexpected native JAXA archive day: %+v (%t)", day, ok)
 	}
 	record.Path = filepath.Join(root, "EarthCARE", "Auxiliary", "AUX", "AUX__3D", "2026", "06", "20", name)
@@ -65,7 +65,7 @@ func TestMAAPItemDirectorySuppliesObservationDayForCompanionAsset(t *testing.T) 
 	item := "ECA_JXCB_AC__CLP_2B_20250101T010203Z_20260101T010203Z_03863D"
 	name := "preview.jpeg"
 	record := state.LocalFile{Filename: name, Path: filepath.Join(root, "EarthCARE", "MAAP", "Synergy", "L2B", "AC__CLP_2B", "CB", "2025", "01", "01", item, name)}
-	if day, ok := i.earthCAREArchiveDay(record); !ok || day.ProductType != "AC__CLP_2B" || day.Day != "2025-01-01" {
+	if day, ok := i.earthCAREArchiveDay(record); !ok || day.Distributor != "MAAP" || day.ProductType != "AC__CLP_2B" || day.Day != "2025-01-01" {
 		t.Fatalf("unexpected MAAP item archive day: %+v (%t)", day, ok)
 	}
 	record.Path = filepath.Join(root, "EarthCARE", "MAAP", "Synergy", "L2B", "AC__CLP_2B", "CA", "2025", "01", "01", item, name)
@@ -417,7 +417,7 @@ func TestHistoricalEarthCAREQueuesOnlyMatchingOfficialProductDay(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(backup, "ECA_EXBA_CPR_FMR_2A_20260710T020939Z_20260710T040101Z_12014E.h5"), []byte("\x89HDF\r\n\x1a\ncontent"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	product := model.Product{ProductKey: "earthcare:official:CPR_FMR_2A", SourceID: "earthcare", DataType: "CPR_FMR_2A"}
+	product := model.Product{ProductKey: "earthcare:EarthCAREL2Validated_MAAP:CPR_FMR_2A", SourceID: "earthcare", DataType: "CPR_FMR_2A"}
 	if err := s.UpsertProducts(t.Context(), "earthcare", []model.Product{product}); err != nil {
 		t.Fatal(err)
 	}

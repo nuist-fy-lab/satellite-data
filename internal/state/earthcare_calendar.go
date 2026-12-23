@@ -27,16 +27,16 @@ func (s *Store) YearForRevision(ctx context.Context, product, baseline, version 
 	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 	end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT substr(a.slot_ts,1,10), count(DISTINCT a.granule_id), count(*),
+		WITH matched AS (SELECT substr(a.slot_ts,1,10) AS day, count(DISTINCT a.granule_id), count(*),
 		       sum(CASE WHEN EXISTS (
 				SELECT 1 FROM local_slots l
 				WHERE l.product_key=a.product_key AND l.slot_ts=a.slot_ts AND l.filename=a.filename AND l.state='ok'
 				  AND (EXISTS (SELECT 1 FROM verified_archive_files v
 					WHERE v.path=l.path AND v.source_id='earthcare'
-					  AND v.official_collection=a.product_key AND v.official_item=a.granule_id
+					  AND v.size=l.size AND v.mtime_ns=l.mtime_ns AND v.official_item=a.granule_id
 					)
 					OR EXISTS (SELECT 1 FROM earthcare_local_archive_files e
-					WHERE e.path=l.path AND e.official_collection=a.product_key
+					WHERE e.path=l.path AND e.size=l.size AND e.mtime_ns=l.mtime_ns
 					  AND e.official_item=a.granule_id))
 			) THEN 1 ELSE 0 END),
 		       sum(CASE WHEN EXISTS (
@@ -49,8 +49,13 @@ func (s *Store) YearForRevision(ctx context.Context, product, baseline, version 
 			) THEN 1 ELSE 0 END)
 		FROM official_assets a
 		WHERE a.product_key=? AND a.slot_ts>=? AND a.slot_ts<? AND `+predicate+`
-		GROUP BY substr(a.slot_ts,1,10) ORDER BY substr(a.slot_ts,1,10)`,
-		append([]any{product, start, end}, revisionArgs...)...)
+		GROUP BY substr(a.slot_ts,1,10))
+        SELECT *,'' FROM matched
+        UNION ALL
+        SELECT d.day,0,0,0,0,0,CASE WHEN d.state='present' THEN 'no_revision' ELSE 'official_missing' END
+        FROM official_days d WHERE d.product_key=? AND d.day>=? AND d.day<?
+        AND d.state IN ('present','official_missing') AND NOT EXISTS (SELECT 1 FROM matched m WHERE m.day=d.day)
+        ORDER BY 1`, product, start, end, revisionArgs[0], product, start, end)
 	if err != nil {
 		return YearResponse{}, err
 	}
@@ -59,8 +64,12 @@ func (s *Store) YearForRevision(ctx context.Context, product, baseline, version 
 	for rows.Next() {
 		var item YearDay
 		var official, files, local, failed, processing int
-		if err := rows.Scan(&item.Day, &official, &files, &local, &failed, &processing); err != nil {
+		if err := rows.Scan(&item.Day, &official, &files, &local, &failed, &processing, &item.Status); err != nil {
 			return YearResponse{}, err
+		}
+		if item.Status != "" {
+			days = append(days, item)
+			continue
 		}
 		item.OfficialCount = official
 		item.OfficialFileCount = &files
@@ -119,7 +128,9 @@ func baselineStatusSpans(days []YearDay) [][3]int {
 		if err != nil {
 			continue
 		}
-		row.addDay(at.YearDay()-1, archiveCalendarStatus(day.Status))
+		if day.Status != "no_revision" {
+			row.addDay(at.YearDay()-1, calendarStatusCodes[day.Status])
+		}
 	}
 	return row.Spans
 }

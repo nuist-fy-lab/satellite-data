@@ -11,12 +11,13 @@ import (
 )
 
 type calendarCapacityResult struct {
-	ArchivedBytes  *int64 `json:"archived_bytes"`
-	ArchivePending bool   `json:"archive_pending,omitempty"`
-	InFlightBytes  *int64 `json:"in_flight_bytes"`
-	InFlightFiles  *int64 `json:"in_flight_files,omitempty"`
-	InFlightScope  string `json:"in_flight_scope,omitempty"`
-	Unestimated    int64  `json:"unestimated_files"`
+	RevisionBytes  map[string]int64 `json:"revision_bytes,omitempty"`
+	ArchivedBytes  *int64           `json:"archived_bytes"`
+	ArchivePending bool             `json:"archive_pending,omitempty"`
+	InFlightBytes  *int64           `json:"in_flight_bytes"`
+	InFlightFiles  *int64           `json:"in_flight_files,omitempty"`
+	InFlightScope  string           `json:"in_flight_scope,omitempty"`
+	Unestimated    int64            `json:"unestimated_files"`
 }
 
 type calendarCapacityKey struct {
@@ -113,6 +114,7 @@ func (s *Server) calendarCapacity(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		result = calendarCapacityResult{}
 	}
+	result.RevisionBytes = s.store.CachedRevisionBytes(product, year)
 	result.ArchivedBytes, result.ArchivePending = s.store.CachedCalendarArchiveBytes(product, year)
 	writeJSON(w, http.StatusOK, result)
 }

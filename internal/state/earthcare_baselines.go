@@ -129,3 +129,47 @@ func (s *Store) EarthCAREProcessingVersions(product string) []string {
 	}
 	return nil
 }
+
+// local_slots records the product matches established by archive reconciliation,
+// including verified MAAP aliases. Keep native G-Portal versions separate.
+const archivedEarthCAREItems = `
+    SELECT l.product_key, substr(l.slot_ts,1,4) AS yr,l.path,l.size,
+           coalesce(e.official_item,v.official_item) AS item
+    FROM products p JOIN local_slots l ON l.product_key=p.product_key
+    LEFT JOIN earthcare_local_archive_files e
+        ON e.path=l.path AND e.size=l.size AND e.mtime_ns=l.mtime_ns
+    LEFT JOIN verified_archive_files v
+        ON v.path=l.path AND v.source_id='earthcare' AND v.size=l.size AND v.mtime_ns=l.mtime_ns
+    WHERE p.source_id='earthcare' AND l.state='ok'`
+
+const archivedEarthCARECode = `CASE
+    WHEN substr(item,1,15) IN ('earthcare:ECA_E','earthcare:ECA_J') AND substr(item,19,1)='_'
+        THEN substr(item,17,2)
+    WHEN substr(item,1,18)='earthcare:gportal:' AND substr(item,length(item)-3,2)='_v'
+        THEN substr(item,length(item)-2,3)
+    ELSE '' END`
+
+// ArchivedEarthCARERevisions groups verified local identities by observation year.
+func (s *Store) ArchivedEarthCARERevisions(ctx context.Context) (map[string]map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, `WITH local AS (`+archivedEarthCAREItems+`)
+    SELECT DISTINCT product_key,yr,`+archivedEarthCARECode+` FROM local ORDER BY 1,2,3`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]map[string][]string)
+	for rows.Next() {
+		var key, year, code string
+		if err := rows.Scan(&key, &year, &code); err != nil {
+			return nil, err
+		}
+		if !earthcareBaselineCode.MatchString(code) && !earthcareProcessingVersionCode.MatchString(code) {
+			continue
+		}
+		if out[key] == nil {
+			out[key] = make(map[string][]string)
+		}
+		out[key][year] = append(out[key][year], code)
+	}
+	return out, rows.Err()
+}

@@ -653,7 +653,11 @@ func (i *Indexer) earthCAREArchiveDay(file state.LocalFile) (state.ArchiveProduc
 	if !ok {
 		return state.ArchiveProductDay{}, false
 	}
-	return state.ArchiveProductDay{ProductType: product, Day: day.Format(time.DateOnly)}, true
+	channel, _ := earthcarearchive.FileEdition(identity)
+	if channel == "" || (strings.HasPrefix(directory, "EarthCARE/MAAP/") && channel != earthcarearchive.MAAP) {
+		return state.ArchiveProductDay{}, false
+	}
+	return state.ArchiveProductDay{ProductType: product, Day: day.Format(time.DateOnly), Distributor: channel}, true
 }
 
 func (i *Indexer) roots() []string {

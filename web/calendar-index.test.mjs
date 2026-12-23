@@ -464,12 +464,12 @@ test('EarthCARE calendar keeps the highest collection version and renders proces
   const h = harness();
   h.run(`sourceEl.value = 'earthcare';
     const catalog = [
-      {product_key:'earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', data_type:'ACM_CAP_2B', version:'2.0', processing_baselines:['BA']},
-      {product_key:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', data_type:'ACM_CAP_2B', version:'4.0', processing_baselines:['BD']},
+      {product_key:'earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', data_type:'ACM_CAP_2B', version:'2.0', archived_revisions:{2025:['BA']}},
+      {product_key:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', data_type:'ACM_CAP_2B', version:'4.0', archived_revisions:{2025:['BD']}},
     ];
     applyCatalog(catalog, 'earthcare', {family:'earthcare', product:ALL_PRODUCTS});`);
   assert.deepEqual(Array.from(h.run('calendarVisibleCollections().map(item => item.id)')), ['earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B']);
-  assert.match(h.context.calendarProductLabel(h.run('state.collections[1]')), /基线 BD/);
+  assert.doesNotMatch(h.context.calendarProductLabel(h.run('state.collections[1]')), /基线/);
   h.element('#version').value = '2.0';
   h.context.rebuildFilters('version', false);
   assert.deepEqual(Array.from(h.run('calendarVisibleCollections().map(item => item.id)')), ['earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B']);
@@ -489,26 +489,26 @@ test('EarthCARE calendar exposes JAXA and MAAP as an upper distributor filter', 
 
 test('EarthCARE baseline control is local to the product calendar and changes the selected baseline', () => {
   const h = harness();
-  const product = {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', processing_baselines:['BC', 'BD']};
-  const control = h.context.calendarBaselineControl(product, h.context.updateCalendarBaseline);
-  assert.equal(control.className, 'year-product-baseline');
+  const product = {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', archived_revisions:{2025:['BC', 'BD']}};
+  const control = h.context.calendarRevisionControl(product, h.context.updateCalendarRevision);
+  assert.equal(control.className, 'year-revision');
   assert.equal(control.children[0].textContent, '基线');
-  assert.deepEqual(control.children[1].options.map(option => option.value), ['BC', 'BD']);
+  assert.deepEqual(control.children[1].options.map(option => option.value), ['BD', 'BC']);
   assert.equal(control.children[1].value, 'BD');
   h.run(`state.collections = [${JSON.stringify(product)}]; state.selected = ${JSON.stringify(product)}; productEl.value = 'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B';`);
   control.children[1].value = 'BC';
   control.children[1].listeners.change();
-  assert.equal(h.run('selectedCalendarBaseline(state.selected)'), 'BC');
-  assert.equal(h.run('calendarProductLabel(state.selected)').includes('基线 BC'), true);
+  assert.equal(h.run('selectedCalendarRevision(state.selected)'), 'BC');
+  assert.equal(h.run('calendarProductLabel(state.selected)').includes('基线 BC'), false);
 });
 
 test('all-products EarthCARE calendars keep baseline controls independent per product', async () => {
   const h = harness();
   const products = [
-    {id:'earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', version:'2.0', processing_baselines:['BA', 'BB']},
-    {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', version:'4.0', processing_baselines:['BC', 'BD']},
+    {id:'earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', version:'2.0', archived_revisions:{2025:['BA', 'BB']}},
+    {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', product:'ACM_CAP_2B', data_type:'ACM_CAP_2B', version:'4.0', archived_revisions:{2025:['BC', 'BD']}},
   ];
-  h.run(`state.calendarOverview.products = new Map(${JSON.stringify(products)}.map(product => [product.id, product]));
+  h.run(`productEl.value = ALL_PRODUCTS; state.calendarOverview.products = new Map(${JSON.stringify(products)}.map(product => [product.id, product]));
     state.calendarOverview.panels.clear(); state.calendarOverview.shown.clear();`);
   h.context.payload = {days:[]};
   h.context.renderOverviewBatch(products.map(product => ({product: product.id, spans:[[0, 1, 1]]})), 2025);
@@ -516,8 +516,8 @@ test('all-products EarthCARE calendars keep baseline controls independent per pr
   const panels = h.element('#satellite-year-calendars').children;
   const firstControl = h.element('#year-product-baseline').children[0].children[1];
   const secondControl = panels[0].children[0].children[2].children[1];
-  assert.deepEqual(firstControl.options.map(option => option.value), ['BA', 'BB']);
-  assert.deepEqual(secondControl.options.map(option => option.value), ['BC', 'BD']);
+  assert.deepEqual(firstControl.options.map(option => option.value), ['BB', 'BA']);
+  assert.deepEqual(secondControl.options.map(option => option.value), ['BD', 'BC']);
   h.requests.length = 0;
   firstControl.value = 'BA';
   firstControl.listeners.change();
@@ -526,7 +526,7 @@ test('all-products EarthCARE calendars keep baseline controls independent per pr
   assert.equal(new URL(request.url, 'https://fixture.invalid').searchParams.get('product'), products[0].id);
   assert.equal(new URL(request.url, 'https://fixture.invalid').searchParams.get('baseline'), 'BA');
   assert.equal(new URL(request.url, 'https://fixture.invalid').searchParams.get('enqueue'), '0');
-  assert.equal(h.run(`selectedCalendarBaseline(state.calendarOverview.products.get(${JSON.stringify(products[1].id)}))`), 'BD');
+  assert.equal(h.run(`selectedCalendarRevision(state.calendarOverview.products.get(${JSON.stringify(products[1].id)}))`), 'BD');
 });
 
 test('all satellite calendars stream once and patch only the matching calendar', async () => {
@@ -715,4 +715,38 @@ test('all-satellite view defaults to the latest data year across all displayed p
   assert.equal(h.element('#year').value, '2026');
   h.run(`localStorage.setItem(CALENDAR_YEARS_KEY, JSON.stringify({[state.selected.id]:'2025'})); selectCalendarYear(state.selected);`);
   assert.equal(h.element('#year').value, '2025');
+});
+
+test('EarthCARE calendar uses only this UTC year’s archived revisions and keeps channels separate', () => {
+  const h = harness();
+  const product = {id:'earthcare:EarthCAREL1Validated_MAAP:CPR_NOM_1B', source_id:'earthcare', product:'CPR_NOM_1B',
+    processing_baselines:['EA'], archived_revisions:{2025:['CB','DA'],2026:['DB']}};
+  const jaxa = {...product, id:'earthcare:GPortal:CPR_NOM_1B', archived_revisions:{2025:['vCb','CB']}};
+  const commissioning = {...product, id:'earthcare:EarthCAREL0L1Products_MAAP:CPR_NOM_1B', metadata:{access_class:'commissioning'}};
+  product.metadata = {access_class:'open'};
+  assert.deepEqual(Array.from(h.context.calendarVisibleCollections([commissioning, product, jaxa]), p => p.id), [product.id,jaxa.id]);
+  assert.equal(h.context.selectedCalendarRevision(product), 'DA');
+  assert.equal(h.context.selectedCalendarRevision(jaxa), 'vCb');
+  assert.deepEqual(Array.from(h.context.calendarRevisionOptions(product)), ['DA','CB']);
+  assert.equal(h.context.hasCalendarRevision({...product, archived_revisions:{}}), false);
+  h.element('#year').value = '2026';
+  assert.equal(h.context.selectedCalendarRevision(product), 'DB');
+  assert.equal(h.context.calendarRevisionControl(product).children[1].textContent, 'DB');
+  assert.equal(h.context.hasCalendarRevision(jaxa), false);
+  assert.equal(h.context.dayTip('2026-01-01', new Map([['2026-01-01',{status:'no_revision'}]]),product).includes('待索引'), false);
+});
+
+test('EarthCARE capacity follows the selected archived baseline, keeping in-flight scope explicit', async () => {
+  const h = harness();
+  const metrics = h.element('#year-product-metrics');
+  metrics.isConnected = true;
+  const product = {id:'earthcare:EarthCAREL1Validated_MAAP:CPR_NOM_1B', source_id:'earthcare', archived_revisions:{2025:['CB','DA']}};
+  h.context.payload = {archived_bytes:5000, revision_bytes:{DA:3000,CB:2000}, in_flight_bytes:0};
+  h.context.prepareYearMetrics(metrics,product,2025);
+  await new Promise(setImmediate);
+  assert.equal(metrics.children[1].textContent,'已归档 3 kB · 全年在途 0 B');
+  h.run(`state.calendarRevisions.set('${product.id}|2025','CB')`);
+  h.context.prepareYearMetrics(metrics,product,2025);
+  await new Promise(setImmediate);
+  assert.equal(metrics.children[1].textContent,'已归档 2 kB · 全年在途 0 B');
 });

@@ -42,8 +42,7 @@ func calendarFamily(source string) string {
 
 type calendarCatalogProduct struct {
 	model.Product
-	ProcessingBaselines []string `json:"processing_baselines,omitempty"`
-	ProcessingVersions  []string `json:"processing_versions,omitempty"`
+	ArchivedRevisions map[string][]string `json:"archived_revisions,omitempty"`
 }
 
 func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family string) {
@@ -80,13 +79,16 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 		stream.failure("product catalog stream interrupted")
 		return
 	}
-	for i, item := range products {
-		normalized := provider.NormalizeProduct(item)
-		calendarItem := calendarCatalogProduct{Product: normalized}
-		if normalized.SourceID == "earthcare" {
-			calendarItem.ProcessingBaselines = s.store.EarthCAREBaselines(normalized.ProductKey)
-			calendarItem.ProcessingVersions = s.store.EarthCAREProcessingVersions(normalized.ProductKey)
+	var revisions map[string]map[string][]string
+	if family == "earthcare" {
+		revisions, err = s.store.ArchivedEarthCARERevisions(r.Context())
+		if err != nil {
+			stream.failure("archive revisions unavailable")
+			return
 		}
+	}
+	for i, item := range products {
+		calendarItem := calendarCatalogProduct{Product: provider.NormalizeProduct(item), ArchivedRevisions: revisions[item.ProductKey]}
 		if stream.encode(calendarItem) != nil || ((i+1)%24 == 0 && stream.flush() != nil) {
 			return
 		}
