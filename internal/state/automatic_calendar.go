@@ -25,6 +25,48 @@ type calendarYear struct {
 	year    int
 }
 
+type archiveProductRange struct {
+	product string
+	first   time.Time
+	last    time.Time
+}
+
+func (s *Store) earthCAREArchiveRanges(ctx context.Context) ([]archiveProductRange, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT l.product_key,min(substr(l.slot_ts,1,10)),max(substr(l.slot_ts,1,10))
+		FROM local_slots l JOIN products p ON p.product_key=l.product_key
+		WHERE p.source_id='earthcare' AND l.state='ok'
+		GROUP BY l.product_key ORDER BY l.product_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ranges []archiveProductRange
+	for rows.Next() {
+		var item archiveProductRange
+		var first, last string
+		if err := rows.Scan(&item.product, &first, &last); err != nil {
+			return nil, err
+		}
+		var parseErr error
+		item.first, parseErr = time.Parse(time.DateOnly, first)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		item.last, parseErr = time.Parse(time.DateOnly, last)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if !item.first.After(item.last) {
+			ranges = append(ranges, item)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ranges, nil
+}
+
 // Years are inferred from all historical download orders and all previously
 // indexed days. In particular, the next UTC day of a currently tracked year
 // is discovered without a browser visit, even after all orders finish.
@@ -101,6 +143,15 @@ func (s *Store) autoCalendarYears(ctx context.Context, now time.Time) ([]calenda
 func (s *Store) autoQueueUnknownCalendarYear(ctx context.Context, product string, year int, now time.Time, limit int) (int64, error) {
 	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(1, 0, 0)
+	if ceiling := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1); end.After(ceiling) {
+		end = ceiling
+	}
+	return s.autoQueueUnknownCalendarRange(ctx, product, start, end, now, limit)
+}
+
+func (s *Store) autoQueueUnknownCalendarRange(ctx context.Context, product string, start, end, now time.Time, limit int) (int64, error) {
+	start = start.UTC().Truncate(24 * time.Hour)
+	end = end.UTC().Truncate(24 * time.Hour)
 	if ceiling := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1); end.After(ceiling) {
 		end = ceiling
 	}
@@ -183,6 +234,23 @@ type calendarDay struct{ product, day string }
 
 func (s *Store) AutoMaintainCalendar(ctx context.Context, now time.Time) (AutoCalendarMaintenance, error) {
 	var result AutoCalendarMaintenance
+	ranges, err := s.earthCAREArchiveRanges(ctx)
+	if err != nil {
+		return result, fmt.Errorf("find EarthCARE archive ranges: %w", err)
+	}
+	const maxNewDaysPerSweep = 450
+	for _, item := range ranges {
+		remaining := maxNewDaysPerSweep - result.IndexedDaysQueued
+		if remaining <= 0 {
+			break
+		}
+		queued, err := s.autoQueueUnknownCalendarRange(ctx, item.product, item.first,
+			item.last.AddDate(0, 0, 1), now, min(remaining, 150))
+		if err != nil {
+			return result, fmt.Errorf("auto index EarthCARE %s: %w", item.product, err)
+		}
+		result.IndexedDaysQueued += int(queued)
+	}
 	targets, err := s.autoCalendarYears(ctx, now)
 	if err != nil {
 		return result, fmt.Errorf("find tracked calendar years: %w", err)
@@ -191,7 +259,6 @@ func (s *Store) AutoMaintainCalendar(ctx context.Context, now time.Time) (AutoCa
 	// Do not enqueue enormous backlogs on shared public catalogues when the
 	// user has thousands of products. This global budget is deliberately
 	// below the explicit order/index priority and advances every sweep.
-	const maxNewDaysPerSweep = 450
 	for _, target := range targets {
 		if err := ctx.Err(); err != nil {
 			return result, err

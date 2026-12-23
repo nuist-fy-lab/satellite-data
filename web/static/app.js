@@ -100,6 +100,7 @@ const statusLabels = {
   indexing: '索引中',
   official_missing: '官方缺失',
   unknown: '待索引',
+  outside: '归档范围外',
 };
 
 async function json(url, options = {}) {
@@ -1947,12 +1948,12 @@ function renderCalendar(waiting = false) {
     return;
   }
   gridEl.classList.remove('coverage-year');
-  if (!waiting) renderYearGrid(gridEl, state.dayState, year, day => queryCalendarDay(state.selected, day));
+  if (!waiting) renderYearGrid(gridEl, state.dayState, year, day => queryCalendarDay(state.selected, day), false, state.selected);
   for (const product of products.slice(1)) {
     const entry = state.satelliteYears.get(product.id);
     const {section, title, grid, metrics} = createCalendarPanel(product, year);
     if (waiting) showYearSkeleton(grid);
-    else renderYearGrid(grid, entry?.days || new Map(), year, day => queryCalendarDay(product, day));
+    else renderYearGrid(grid, entry?.days || new Map(), year, day => queryCalendarDay(product, day), false, product);
     if (entry) {
       Object.assign(entry, {grid, heading: title, metrics});
       if (entry.ready) renderYearCoverage(metrics, entry.days);
@@ -2015,6 +2016,14 @@ function createCalendarPanel(product, year, interactive = false, revisionHandler
 function calendarBaseStatus(item) {
   const status = item?.status || 'unknown';
   return item?.indexing && status === 'missing' && !item.official_count ? 'unknown' : status;
+}
+
+function archiveRangeStatus(product, day) {
+  if (product?.source_id !== 'earthcare') return '';
+  const metadata = product.metadata || {};
+  if (!metadata.local_covered) return 'outside';
+  if ((metadata.first_day && day < metadata.first_day) || (metadata.last_day && day > metadata.last_day)) return 'outside';
+  return '';
 }
 
 function showYearSkeleton(grid) {
@@ -2166,7 +2175,7 @@ function loadOverviewProductCalendar(panel, product, year) {
   json('/api/year?' + params, {signal: controller.signal}).then(payload => {
     if (panel.request !== controller) return;
     const days = new Map((payload.days || []).map(day => [day.day, day]));
-    renderYearGrid(panel.grid, days, year, day => queryCalendarDay(product, day));
+    renderYearGrid(panel.grid, days, year, day => queryCalendarDay(product, day), false, product);
     renderYearCoverage(panel.metrics, days);
   }).catch(error => {
     if (panel.request !== controller || error.name === 'AbortError') return;
@@ -2263,10 +2272,10 @@ function finishCalendarOverview() {
   $('#coverage-status').textContent = overview.shown.size ? '' : emptyMessage;
 }
 
-function renderYearGrid(grid, days, year, open, coverage = false) {
+function renderYearGrid(grid, days, year, open, coverage = false, product = null) {
   let layout = yearGrids.get(grid);
   if (layout?.year !== year || layout.coverage !== coverage || layout.overview) {
-    layout = {year, coverage, cells: new Map()};
+    layout = {year, coverage, product, cells: new Map()};
     yearGrids.set(grid, layout);
     const fragment = document.createDocumentFragment();
     const start = new Date(Date.UTC(year, 0, 1));
@@ -2283,7 +2292,7 @@ function renderYearGrid(grid, days, year, open, coverage = false) {
     }
     grid.replaceChildren(fragment);
   }
-  Object.assign(layout, {days, open});
+  Object.assign(layout, {days, open, product});
   grid.classList.toggle('coverage-year', coverage);
   for (const day of layout.cells.keys()) updateCell(day, grid);
   finishYearFrame(grid);
@@ -2693,7 +2702,7 @@ function applyCalendarUpdate(entry, year, main, payload, snapshot, revision) {
   const coverage = main && state.coverage.supported;
   const grid = entry.grid;
   if (!yearGrids.has(grid)) {
-    renderYearGrid(grid, entry.days, year, day => queryCalendarDay(entry.product, day), coverage);
+    renderYearGrid(grid, entry.days, year, day => queryCalendarDay(entry.product, day), coverage, entry.product);
   } else {
     for (const day of changed) updateCell(day, grid);
   }
@@ -2743,7 +2752,7 @@ function loadCoverageYear() {
 function renderCoverageYear() {
   const year = Number(yearEl.value || defaultYear());
   configureYearFrame(yearFrameEl, yearMonthsEl, year, true);
-  renderYearGrid(gridEl, state.dayState, year, queryDay, true);
+  renderYearGrid(gridEl, state.dayState, year, queryDay, true, state.selected);
   fitYearCalendar();
   renderProductCoverageViz();
 }
@@ -2781,15 +2790,15 @@ function updateCell(day, grid = gridEl) {
     return;
   }
   const item = layout.days.get(day);
-  const status = calendarBaseStatus(item);
+  const status = item ? calendarBaseStatus(item) : archiveRangeStatus(layout.product, day) || 'unknown';
   cell.className = 'c ' + status + (item?.indexing ? ' indexing' : '');
   cell.dataset.status = status;
-  cell.setAttribute('aria-label', dayTip(day, layout.days));
+  cell.setAttribute('aria-label', dayTip(day, layout.days, layout.product));
 }
 
-function dayTip(day, days = state.dayState) {
+function dayTip(day, days = state.dayState, product = state.selected) {
   const item = days.get(day);
-  if (!item) return `${day}\n待索引`;
+  if (!item) return `${day}\n${statusLabels[archiveRangeStatus(product, day)] || '待索引'}`;
   const band = days === state.dayState && state.coverage.supported ? state.coverage.band : 0;
   const row = band ? state.coverage.yearDays.get(day)?.[12]?.find(entry => entry[0] === band) : null;
   const officialState = state.coverage.supported ? state.coverage.yearDays.get(day)?.[13] || 0 :
@@ -2866,7 +2875,7 @@ function loadYear(watch = true, refresh = false) {
     renderCalendar(true);
     for (const entry of [state.mainYear, ...state.satelliteYears.values()]) {
       if (!entry.ready) continue;
-      renderYearGrid(entry.grid, entry.days, year, day => queryCalendarDay(entry.product, day), entry === state.mainYear && coverage);
+      renderYearGrid(entry.grid, entry.days, year, day => queryCalendarDay(entry.product, day), entry === state.mainYear && coverage, entry.product);
     }
     if (cached) {
       $('#coverage-status').textContent = calendarPendingText(cached.pending);
@@ -3521,7 +3530,7 @@ function closeDetail() {
 }
 
 function showTip(event, cell, layout) {
-  tipEl.textContent = layout.overview ? cell.getAttribute('aria-label') : dayTip(cell.dataset.day, layout.days);
+  tipEl.textContent = layout.overview ? cell.getAttribute('aria-label') : dayTip(cell.dataset.day, layout.days, layout.product);
   tipEl.classList.remove('hidden');
   moveTip(event);
 }

@@ -93,6 +93,47 @@ func TestAutonomousIndexAndRecountWithoutCalendarVisit(t *testing.T) {
 	}
 }
 
+func TestAutonomousIndexUsesArchivedEarthCAREProductRange(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "earthcare-range.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	product := "earthcare:archive-range"
+	if err := s.UpsertProducts(ctx, "earthcare", []model.Product{{ProductKey: product, SourceID: "earthcare"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, day := range []string{"2025-06-03", "2025-06-05"} {
+		if _, err := s.writer.ExecContext(ctx, `INSERT INTO local_slots(
+			product_key,slot_ts,path,filename,size,mtime_ns,state,updated_at)
+			VALUES(?,?,?,?,?,?,?,?)`, product, day+"T12:00:00Z", "/archive/"+day, day+".h5", 10, 1, "ok", day+"T12:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.AutoMaintainCalendar(ctx, time.Date(2025, 6, 6, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.IndexedDaysQueued != 3 {
+		t.Fatalf("archive range was not filled: %+v", got)
+	}
+	var days int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM official_work WHERE product_key=?`, product).Scan(&days); err != nil {
+		t.Fatal(err)
+	}
+	if days != 3 {
+		t.Fatalf("unexpected archived range queue size: %d", days)
+	}
+	var outside int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM official_work WHERE product_key=? AND day IN ('2025-06-02','2025-06-06')`, product).Scan(&outside); err != nil {
+		t.Fatal(err)
+	}
+	if outside != 0 {
+		t.Fatalf("queued outside archived range: %d", outside)
+	}
+}
+
 func TestAutoRecountRepairsStaleDerivedSummaryWithoutRemoteLookup(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "recount.sqlite3"))
