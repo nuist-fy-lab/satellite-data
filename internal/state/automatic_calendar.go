@@ -77,15 +77,17 @@ func (s *Store) autoCalendarYears(ctx context.Context, now time.Time) ([]calenda
 		    substr(max(r.end_ts),1,4) last_year,0 carry_forward
 		    FROM download_requests r
 		    JOIN products p ON p.product_key=r.collection_id
-		    WHERE p.source_id NOT IN ('era5', 'cams')
+		    WHERE p.source_id NOT IN ('era5', 'cams', 'earthcare')
 		    GROUP BY r.collection_id
 		  UNION ALL
 		  -- A year that is already substantially tracked continues to
 		  -- receive new days automatically without opening the calendar.
 		  -- Sparse EarthCARE/CloudSat overpasses must NOT spawn an entire
 		  -- year's expensive remote searches for hundreds of products.
-		  SELECT product_key,substr(day,1,4),substr(day,1,4),1
-		    FROM official_days GROUP BY product_key,substr(day,1,4)
+		    SELECT d.product_key,substr(d.day,1,4),substr(d.day,1,4),1
+		    FROM official_days d JOIN products p ON p.product_key=d.product_key
+		    WHERE p.source_id <> 'earthcare'
+		    GROUP BY d.product_key,substr(d.day,1,4)
 		    HAVING count(*) >= 90
 		) ORDER BY product_key,first_year`)
 	if err != nil {
