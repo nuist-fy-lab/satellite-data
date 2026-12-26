@@ -762,3 +762,48 @@ test('pending MAAP inventory remains visible outside verified dates without infl
   assert.equal(metrics.children[2].textContent,'全年待校验 10 个');
   assert.equal(metrics.children[0].textContent,'完整日占比 —');
 });
+
+test('returning to EarthCARE reuses pending and mounted year panels even after the snapshot TTL', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B';
+  const metrics=h.element('#year-product-metrics');
+  metrics.isConnected=true;
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  h.context.fetch = async (url, opts) => {
+    h.requests.push({url,...opts});
+    if (url.startsWith('/api/calendar/overview')) {
+      await pending;
+      return {ok:true,json:async()=>[{product:key,spans:[[0,1,1]]},{done:true}]};
+    }
+    if (url.startsWith('/api/year/capacity?')) return {ok:true,json:async()=>({revision_bytes:{BA:20,BC:15},in_flight_bytes:0})};
+    return {ok:true,json:async()=>({days:[{day:'2025-01-01',status:'complete'}]})};
+  };
+  h.run(`state.sources=[{id:'earthcare'}]; sourceEl.value='earthcare'; yearEl.value='2025';
+    applyCatalog([{product_key:'${key}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',
+      level:'L2B',data_type:'ACM_CAP_2B',version:'4.0',archived_revisions:{2025:['BA','BC']}}],
+      'earthcare',{family:'earthcare',product:ALL_PRODUCTS,year:'2025'});`);
+  const task=h.context.loadYear(true);
+  h.context.setView('downloads-view');
+  assert.equal(h.requests[0].signal.aborted,false);
+  h.context.setView('calendar-view');
+  assert.equal(h.context.loadViewContent('calendar-view'),task);
+  release();
+  await task;
+  await new Promise(setImmediate);
+  const grid=h.element('#year-grid'), cell=grid.children[0];
+  assert.ok(cell);
+  assert.equal(h.requests.length,3);
+  h.run("state.calendarOverview.cache.get('earthcare|2025').loadedAt -= 120000");
+  h.context.document.hidden=true;
+  h.context.resumeCalendar();
+  h.context.document.hidden=false;
+  await h.context.resumeCalendar();
+  await h.context.loadViewContent('calendar-view');
+  assert.equal(h.requests.length,3);
+  assert.equal(grid.children[0],cell);
+  await h.context.loadYear(true,true);
+  await new Promise(setImmediate);
+  assert.equal(h.requests.length,6);
+  assert.equal(h.requests.filter(r=>r.url.startsWith('/api/year/capacity?')).length,2);
+});

@@ -257,10 +257,9 @@ function setView(id) {
     clearTimeout(state.monitor.poll);
     stopMonitorStream();
   }
-  if (id !== 'calendar-view') {
-    stopIndexStream();
-    stopCalendarOverviewRequest();
-  }
+  // Keep a finite overview request alive across navigation. Changing the
+  // source, year or product still cancels it. Live streams pause off-screen.
+  if (id !== 'calendar-view') stopIndexStream();
   if (id !== 'downloads-view') {
     clearTimeout(state.downloads.poll);
     stopDownloadsStreams();
@@ -295,13 +294,7 @@ function viewFromPath(pathname = location.pathname) {
 }
 
 function loadViewContent(id) {
-  if (id === 'calendar-view') {
-    if (!state.calendarHydrated && state.sources.length) {
-      loadCatalog();
-    } else if (state.selected || allCalendarProducts()) {
-      loadYear(true);
-    }
-  }
+  if (id === 'calendar-view') return resumeCalendar();
   if (id === 'access-view') { if (state.access.user?.role === 'admin') loadAccess(); loadCLIKeys().catch(error => { $('#cli-key-error').textContent = error.message; }); }
   if (id === 'monitor-view') loadMonitor(true);
   if (id === 'downloads-view') { initializeDownloadSubmit(); loadDownloads(true); }
@@ -2016,7 +2009,14 @@ function stopCalendarOverviewRequest() {
   overview.request = null;
 }
 
-function loadCalendarOverview(refresh = false) {
+function resumeCalendar() {
+  if (document.hidden || !$('#calendar-view').classList.contains('active') || state.catalogRequest) return;
+  if (!state.calendarHydrated && state.sources.length) return loadCatalog();
+  if (allCalendarProducts()) return loadCalendarOverview(false, true);
+  if (state.selected) return loadYear(true);
+}
+
+function loadCalendarOverview(refresh = false, resume = false) {
   if (!$('#calendar-view').classList.contains('active')) return;
   const overview = state.calendarOverview;
   const family = sourceEl.value;
@@ -2025,6 +2025,17 @@ function loadCalendarOverview(refresh = false) {
   const key = family + '|' + year;
   const filter = candidates.map(item => item.id).join('|');
   const cached = overview.cache.get(key);
+  // Resuming the mounted grid is not a new query. Keep the selected
+  // revisions, scroll position and capacity observers until an explicit refresh.
+  if (resume && key === overview.key && key === gridEl.dataset.overviewKey && filter === overview.filter) {
+    if (overview.request) return overview.request.promise;
+    if (cached) {
+      for (const [id, panel] of overview.panels) {
+        if (panel.failed && !panel.request) loadOverviewProductCalendar(panel, overview.products.get(id), year);
+      }
+      return;
+    }
+  }
   if (cached && Date.now() - cached.loadedAt >= 30_000) refresh = true;
   if (key !== overview.key || refresh) {
     stopCalendarOverviewRequest();
@@ -2122,6 +2133,7 @@ function resetOverviewFrames(key, year) {
 }
 
 function loadOverviewProductCalendar(panel, product, year) {
+  panel.failed = false;
   panel.request?.abort();
   const controller = new AbortController();
   panel.request = controller;
@@ -2139,6 +2151,7 @@ function loadOverviewProductCalendar(panel, product, year) {
     renderYearCoverage(panel.metrics, days);
   }).catch(error => {
     if (panel.request !== controller || error.name === 'AbortError') return;
+    panel.failed = true;
     finishYearFrame(panel.grid);
     panel.title.textContent = calendarProductLabel(product) + ' · 年历读取失败';
   }).finally(() => {
@@ -6995,7 +7008,7 @@ function bind() {
   window.addEventListener('popstate', () => navigateView(viewFromPath(), 'none'));
   window.addEventListener('pagehide', stopIndexStream);
   window.addEventListener('pageshow', event => {
-    if (event.persisted && $('#calendar-view').classList.contains('active')) loadYear(true);
+    if (event.persisted) resumeCalendar();
   });
   sourceEl.addEventListener('change', () => { persistFilters(); loadCatalog(); });
   satelliteEl.addEventListener('change', () => { rebuildFilters('satellite'); persistFilters(); });
@@ -7413,7 +7426,7 @@ function bind() {
         setLiveBadge('monitor-live-pill', 'monitor-live-text', 'paused', '已暂停');
         return;
       }
-      if ($('#calendar-view')?.classList.contains('active')) loadYear(true);
+      resumeCalendar();
       if ($('#downloads-view')?.classList.contains('active')) loadDownloads(true);
       if ($('#monitor-view')?.classList.contains('active')) { ensureMonitorStream(true); loadMonitor(true); }
       if ($('#access-view')?.classList.contains('active') && state.access.section === 'egress') ensureAccessEgressStream();
