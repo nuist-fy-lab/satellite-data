@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/store"
 )
@@ -65,6 +66,12 @@ func (n *Notifier) run(ctx context.Context, client *http.Client, reconciled bool
 				TaskID: task.ID, SourceID: task.SourceID, CollectionID: task.CollectionID,
 				GranuleID: task.GranuleID, Filename: task.Name, ArchivePath: task.ArchivePath,
 				Size: task.ObservedSize, SHA256: task.SHA256,
+			}
+			if task.SourceID == "earthcare" && task.SHA256 != "" {
+				proof := archivepublish.LocalProof(task.ArchivePath)
+				if proof != nil && proof.Version.Size == task.ObservedSize && proof.SHA256 == task.SHA256 {
+					event.Proof = proof
+				}
 			}
 			if reconciled {
 				event.AssetID, event.ReferenceURL = task.AssetID, task.URL

@@ -14,12 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 )
 
 type ArchiveCheck struct {
 	LookupSHA256 func(ctx context.Context, path string, mtimeNS int64) (string, error)
 	OnProgress   func(int64)
+	pacer        *ArchivePacer
 }
 
 // ReconcileArchive checks and hashes the existing publication in place.
@@ -34,20 +36,24 @@ func ReconcileArchive(ctx context.Context, task model.Task, archiveRoot string, 
 	if err := taskURL(task); err != nil {
 		return PromoteResult{}, err
 	}
-	return checkExisting(ctx, archiveRoot, filepath.Join(task.RelativeDir, task.Name), task.Size, check, nil, 0)
+	return checkExisting(ctx, archiveRoot, filepath.Join(task.RelativeDir, task.Name), task.Size, check, nil)
 }
 
 // AuditEarthCARE reads an inventory file locally. The control plane validates
 // catalogue identity before dispatch and checks it again before accepting it.
 func AuditEarthCARE(ctx context.Context, root, path string, size, mtimeNS, rate int64) (PromoteResult, error) {
-	rel, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(rel) || (!strings.HasPrefix(rel, "EarthCARE/MAAP/") && !strings.HasPrefix(rel, "EarthCARE/JAXA/")) || size <= 0 || size == math.MaxInt64 || rate <= 0 {
-		return PromoteResult{}, &IntegrityError{Detail: "invalid EarthCARE inventory file"}
-	}
-	return checkExisting(ctx, root, rel, size, ArchiveCheck{}, &mtimeNS, rate)
+	return AuditEarthCAREWithPacer(ctx, root, path, size, mtimeNS, NewArchivePacer(rate))
 }
 
-func checkExisting(ctx context.Context, archiveRoot, relative string, size int64, check ArchiveCheck, mtimeNS *int64, rate int64) (PromoteResult, error) {
+func AuditEarthCAREWithPacer(ctx context.Context, root, path string, size, mtimeNS int64, pacer *ArchivePacer) (PromoteResult, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) || (!strings.HasPrefix(rel, "EarthCARE/MAAP/") && !strings.HasPrefix(rel, "EarthCARE/JAXA/")) || size <= 0 || size == math.MaxInt64 || pacer == nil || pacer.Rate() <= 0 {
+		return PromoteResult{}, &IntegrityError{Detail: "invalid EarthCARE inventory file"}
+	}
+	return checkExisting(ctx, root, rel, size, ArchiveCheck{pacer: pacer}, &mtimeNS)
+}
+
+func checkExisting(ctx context.Context, archiveRoot, relative string, size int64, check ArchiveCheck, mtimeNS *int64) (PromoteResult, error) {
 	root, err := os.OpenRoot(archiveRoot)
 	if err != nil {
 		return PromoteResult{}, err
@@ -78,6 +84,7 @@ func checkExisting(ctx context.Context, archiveRoot, relative string, size int64
 	}
 
 	path := filepath.Join(archiveRoot, relative)
+	v := archivepublish.OpenVersion(local)
 	var knownSHA256 string
 	if check.LookupSHA256 != nil {
 		knownSHA256, err = check.LookupSHA256(ctx, path, info.ModTime().UnixNano())
@@ -90,21 +97,33 @@ func checkExisting(ctx context.Context, archiveRoot, relative string, size int64
 			return PromoteResult{}, err
 		}
 	}
-	digest := sha256.New()
-	writer := progressWriter{digest, func(n int64) {
-		if check.OnProgress != nil && n > 0 {
-			check.OnProgress(n)
-		}
-	}}
-	count, err := copyArchive(ctx, writer, io.LimitReader(local, info.Size()+1), rate)
+	release, err := v.BeginRead(ctx)
 	if err != nil {
 		return PromoteResult{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return PromoteResult{}, err
+	defer release()
+	sha := v.Digest()
+	if sha == "" {
+		digest := sha256.New()
+		writer := progressWriter{digest, func(n int64) {
+			if check.OnProgress != nil && n > 0 {
+				check.OnProgress(n)
+			}
+		}}
+		count, err := pacedCopy(ctx, writer, io.LimitReader(local, info.Size()), check.pacer)
+		if err != nil {
+			return PromoteResult{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return PromoteResult{}, err
+		}
+		if count != info.Size() {
+			return PromoteResult{}, &IntegrityError{Detail: "archive size changed during the check"}
+		}
+		sha = hex.EncodeToString(digest.Sum(nil))
 	}
-	if count != info.Size() {
-		return PromoteResult{}, &IntegrityError{Detail: "archive size changed during the check"}
+	if v.Inode != 0 && v != archivepublish.OpenVersion(local) {
+		return PromoteResult{}, &IntegrityError{Detail: "archive version changed during verification"}
 	}
 	current, err := root.Lstat(relative)
 	if err != nil {
@@ -113,7 +132,7 @@ func checkExisting(ctx context.Context, archiveRoot, relative string, size int64
 	if !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
 		return PromoteResult{}, &IntegrityError{Detail: "archive file changed during the check"}
 	}
-	sha := hex.EncodeToString(digest.Sum(nil))
+	v.Remember(sha)
 	result := PromoteResult{Path: path, Size: info.Size(), SHA256: sha, OfficialStatus: model.ArchiveAdoptedLocal}
 	if knownSHA256 == "" {
 		return result, nil
@@ -170,30 +189,30 @@ func checkHDF5Archive(file io.ReaderAt, size int64) error {
 	return nil
 }
 
-func copyArchive(ctx context.Context, w io.Writer, src io.Reader, rate int64) (int64, error) {
-	if rate <= 0 {
-		return io.CopyBuffer(w, src, make([]byte, transferBufferSize))
-	}
-	start := time.Now()
+func pacedCopy(ctx context.Context, w io.Writer, src io.Reader, pacer *ArchivePacer) (int64, error) {
 	buf := make([]byte, transferBufferSize)
+	if pacer == nil {
+		return io.CopyBuffer(w, src, buf)
+	}
 	var total int64
 	for {
-		if err := ctx.Err(); err != nil {
+		if limited, ok := src.(*io.LimitedReader); ok {
+			if limited.N == 0 {
+				return total, ctx.Err()
+			}
+			buf = buf[:min(int64(len(buf)), limited.N, max(1, pacer.Rate()/8))]
+		}
+		if err := pacer.wait(ctx, len(buf)); err != nil {
 			return total, err
 		}
+		before := time.Now()
 		n, err := src.Read(buf)
+		pacer.observe(time.Now(), time.Since(before))
 		if n > 0 {
 			if _, e := w.Write(buf[:n]); e != nil {
 				return total, e
 			}
 			total += int64(n)
-			if wait := time.Duration(float64(total)/float64(rate)*float64(time.Second)) - time.Since(start); wait > 0 {
-				select {
-				case <-ctx.Done():
-					return total, ctx.Err()
-				case <-time.After(wait):
-				}
-			}
 		}
 		if err == io.EOF {
 			return total, nil

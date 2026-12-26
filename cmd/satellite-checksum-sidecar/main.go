@@ -67,7 +67,8 @@ type sidecar struct {
 	resolver        *transfer.OfficialResolver
 	client, archive *http.Client
 	socket          string
-	rate            int64
+	workers         int
+	pacer           *transfer.ArchivePacer
 	metaDelay       time.Duration
 }
 
@@ -80,8 +81,9 @@ func main() {
 	dbpath := flag.String("queue-db", defaultQueueDB(home), "read-only live downloader database")
 	statepath := flag.String("state-db", filepath.Join(home, ".local/state/satellite-data-checksum-sidecar/audit.sqlite3"), "exclusive sidecar checkpoint database")
 	socket := flag.String("socket", defaultDownloaderSocket(home), "live downloader Unix socket for tiny result updates")
-	archiveSocket := flag.String("archive-socket", config.Load().ArchiveEventSocket, "control archive socket for historical MAAP checks (empty disables)")
-	limit := flag.Int64("read-mibps", 8, "maximum historic archive read rate in MiB/s (one worker)")
+	archiveSocket := flag.String("archive-socket", config.Load().ArchiveEventSocket, "control archive socket for historical EarthCARE checks (empty disables)")
+	limit := flag.Int64("read-mibps", 8, "aggregate historic archive read limit in MiB/s")
+	workers := flag.Int("archive-workers", 2, "concurrent EarthCARE inventory reads (1-4)")
 	interval := flag.Duration("metadata-interval", 500*time.Millisecond, "minimum spacing between public metadata lookups")
 	requireHost := flag.String("require-host", strings.TrimSpace(os.Getenv("SATELLITE_REQUIRE_HOST")), "refuse to start unless hostname matches")
 	flag.Parse()
@@ -93,7 +95,7 @@ func main() {
 		slog.Error("host restriction check failed", "error", err)
 		os.Exit(1)
 	}
-	if *limit < 1 || *limit > 256 || *interval < 50*time.Millisecond {
+	if *workers < 1 || *workers > 4 || *limit < 1 || *limit > 256 || *interval < 50*time.Millisecond {
 		slog.Error("invalid sidecar resource limit")
 		os.Exit(2)
 	}
@@ -126,13 +128,13 @@ func main() {
 	_ = os.Chmod(*statepath, 0600)
 	processor := &sidecar{queue: queue, state: state, resolver: transfer.NewOfficialResolver(),
 		client: unixClient(*socket), socket: *socket,
-		rate: *limit << 20, metaDelay: *interval}
+		workers: *workers, pacer: transfer.NewArchivePacer(*limit << 20), metaDelay: *interval}
 	if *archiveSocket != "" {
 		processor.archive = unixClient(*archiveSocket)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	slog.Info("historic verification sidecar started", "read_mibps", *limit, "metadata_interval", *interval)
+	slog.Info("historic verification sidecar started", "read_mibps", *limit, "archive_workers", *workers, "metadata_interval", *interval)
 	if err := processor.run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("historic verification sidecar exited", "error", err)
 		os.Exit(1)
@@ -266,7 +268,7 @@ func (s *sidecar) handle(ctx context.Context, c candidate) error {
 	if err != nil {
 		return s.deferRetry(ctx, c, attempts+1, err)
 	}
-	sha, err := transfer.VerifyArchivedFile(c.archive, checks, s.rate)
+	sha, err := transfer.VerifyArchivedFileWithPacer(ctx, c.archive, checks, s.pacer)
 	if err != nil {
 		var integrity *transfer.IntegrityError
 		if errors.As(err, &integrity) {

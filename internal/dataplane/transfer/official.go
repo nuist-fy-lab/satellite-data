@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 )
 
@@ -321,15 +322,38 @@ func sha256AndVerifyOfficial(filename string, checks []OfficialChecksum) (string
 // workers). Historical sidecars set a low limit to avoid competing with live
 // downloads for the shared GPFS archive bandwidth.
 func VerifyArchivedFile(filename string, checks []OfficialChecksum, bandwidthBytesPerSecond int64) (string, error) {
+	var pacer *ArchivePacer
+	if bandwidthBytesPerSecond > 0 {
+		pacer = NewArchivePacer(bandwidthBytesPerSecond)
+	}
+	return VerifyArchivedFileWithPacer(context.Background(), filename, checks, pacer)
+}
+
+func VerifyArchivedFileWithPacer(ctx context.Context, filename string, checks []OfficialChecksum, pacer *ArchivePacer) (string, error) {
 	file, err := os.Open(filename)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	sha := sha256.New()
-	writers := []io.Writer{sha}
+	v := archivepublish.OpenVersion(file)
+	release, err := v.BeginRead(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	digest := v.Digest()
+	var sha hash.Hash
+	var writers []io.Writer
+	if digest == "" {
+		sha = sha256.New()
+		writers = append(writers, sha)
+	}
 	verification := make([]hash.Hash, 0, len(checks))
 	for _, check := range checks {
+		if strings.EqualFold(strings.ReplaceAll(check.Algorithm, "-", ""), "sha256") {
+			verification = append(verification, nil)
+			continue
+		}
 		h, _, err := checksumHash(check.Algorithm)
 		if err != nil {
 			return "", err
@@ -337,14 +361,26 @@ func VerifyArchivedFile(filename string, checks []OfficialChecksum, bandwidthByt
 		verification = append(verification, h)
 		writers = append(writers, h)
 	}
-	writer := io.MultiWriter(writers...)
-	if _, err := copyArchive(context.Background(), writer, file, bandwidthBytesPerSecond); err != nil {
-		return "", err
+	if len(writers) > 0 {
+		if _, err := pacedCopy(ctx, io.MultiWriter(writers...), file, pacer); err != nil {
+			return "", err
+		}
+	}
+	if sha != nil {
+		digest = hex.EncodeToString(sha.Sum(nil))
 	}
 	for i, check := range checks {
-		if hex.EncodeToString(verification[i].Sum(nil)) != strings.ToLower(check.Value) {
+		actual := digest
+		if verification[i] != nil {
+			actual = hex.EncodeToString(verification[i].Sum(nil))
+		}
+		if actual != strings.ToLower(check.Value) {
 			return "", &IntegrityError{Detail: fmt.Sprintf("official %s checksum mismatch for %s", check.Algorithm, filepath.Base(filename))}
 		}
 	}
-	return hex.EncodeToString(sha.Sum(nil)), nil
+	if v.Inode != 0 && (v != archivepublish.OpenVersion(file) || !v.Matches(filename)) {
+		return "", &IntegrityError{Detail: "archive changed during verification"}
+	}
+	v.Remember(digest)
+	return digest, nil
 }

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/auth"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/transfer"
@@ -152,10 +153,15 @@ func (m *Manager) EarthCAREArchiveSHA256(ctx context.Context, query model.Archiv
 		return "", fmt.Errorf("archive proof lookup: HTTP %d", resp.StatusCode)
 	}
 	var proof struct {
-		SHA256 string `json:"sha256"`
+		Local  *archivepublish.DigestProof `json:"local_proof"`
+		SHA256 string                      `json:"sha256"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&proof); err != nil {
 		return "", errors.New("invalid archive proof response")
+	}
+	// The local read never upgrades a file to an official checksum.
+	if p := proof.Local; p != nil && p.Version.Size == query.Size && p.Version.MtimeNS == query.MtimeNS && p.Version.Matches(query.Path) {
+		p.Version.Remember(p.SHA256)
 	}
 	if proof.SHA256 == "" {
 		return "", nil

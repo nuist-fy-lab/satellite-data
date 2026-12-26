@@ -14,13 +14,36 @@ The download page combines normal download throughput with the rate at
 which reconciliation reads existing files. The archive badge shows the
 number of pending and running checks. These counters cover download tasks.
 
-## MAAP files without a download task
+## Reusing a local SHA-256
+
+The downloader, control plane and sidecar exchange local SHA-256 results
+over private sockets. Reuse requires a matching single-link regular file
+with the same device, inode, size, modification time and change time.
+An official SHA-256 comparison uses the same digest. Other algorithms
+still run when requested. Local evidence alone never grants official
+verification. After an atomic publication the publisher checks the identity
+again, allowing the change time to advance during rename or permission
+changes. A cross-filesystem copy checks its own output stream.
+
+The in-memory cache retains up to 4,096 versions per process. Cold
+concurrent checks of one version within the downloader share one read.
+A cache miss without trusted version evidence requires a local read.
+The inventory excludes files already recorded for the same path, size
+and modification time. Interrupted delivery replays checkpointed results.
+
+## MAAP and JAXA files without a download task
 
 Between downloader sweeps, `satellite-checksum-sidecar` reads pages of
-unverified MAAP files from the control plane over the private
-`archive-events.sock`. It uses the same single worker and `--read-mibps`
-limit (8 MiB/s by default). Set `--archive-socket=` to disable inventory
-checks. The control plane owns the PostgreSQL connection and uses the
+unverified files under `EarthCARE/MAAP/`, followed by `EarthCARE/JAXA/`,
+over the private `archive-events.sock`. Two workers by default
+(`--archive-workers=1` through `4`) share the `--read-mibps` limit
+(8 MiB/s by default). The sidecar starts at up to 8 MiB/s and increases
+the aggregate read budget by 1 MiB/s every 15 seconds up to the limit.
+A block read taking at least 100 ms halves the budget down to 2 MiB/s
+or the configured limit if lower, and delays increases for one minute.
+This budget covers paced payload reads by the sidecar. Other processes,
+format checks, metadata and filesystem read-ahead also contribute to
+storage load. Set `--archive-socket=` to disable inventory checks. The control plane owns the PostgreSQL connection and uses the
 configured EarthCARE root. No upstream credentials or asset URLs are sent
 to the sidecar.
 
@@ -30,7 +53,7 @@ least one matching positive size and no conflicting size. Unmatched rows
 remain pending and do not block pagination. The sidecar checks the format,
 reads the complete file and records its SHA-256 and cursor in its private
 checkpoint database before submission. Failed reads wait for another pass.
-After a socket outage or restart, a pending receipt is replayed first.
+After a socket outage or restart, pending receipts are replayed before the next page is requested.
 
 The control plane checks the asset identity and file fingerprint again.
 Only a local proof is stored. The next inventory scan publishes it as

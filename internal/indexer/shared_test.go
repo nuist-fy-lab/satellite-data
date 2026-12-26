@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/archiveevent"
+	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
@@ -199,7 +200,19 @@ func TestSharedRootsRequireChecksumForCompletion(t *testing.T) {
 	valid := invalid
 	digest := sha256.Sum256(h5)
 	valid.SHA256 = hex.EncodeToString(digest[:])
+	v := archivepublish.Version(path)
 	adopted := valid
+	adopted.Proof = &archivepublish.DigestProof{Version: v, SHA256: valid.SHA256}
+	adopted.Proof.Version.CtimeNS++
+	if err := idx.RecordArchiveEvent(t.Context(), adopted); err == nil {
+		t.Fatal("accepted obsolete proof")
+	}
+	adopted.Proof.Version = v
+	adopted.Proof.SHA256 = invalid.SHA256
+	if err := idx.RecordArchiveEvent(t.Context(), adopted); err == nil {
+		t.Fatal("accepted mismatched proof")
+	}
+	adopted.Proof.SHA256 = valid.SHA256
 	adopted.AdoptedLocal, adopted.AssetID, adopted.ReferenceURL = true, assets[0].ID, assets[0].URL
 	if err := idx.RecordArchiveEvent(t.Context(), adopted); err != nil {
 		t.Fatal(err)

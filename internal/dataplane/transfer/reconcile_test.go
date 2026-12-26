@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,6 +101,12 @@ func TestArchiveCheckReusesProofOnlyAfterHashingLocalFile(t *testing.T) {
 		result.SHA256 != digest || result.OfficialStatus != "verified" || result.OfficialValue != digest {
 		t.Fatalf("local proof: %+v err=%v", result, err)
 	}
+	check.OnProgress = func(int64) { t.Fatal("unchanged file hashed twice") }
+	if result, err := ReconcileArchive(t.Context(), task, archive, check); err != nil || result.SHA256 != digest {
+		t.Fatalf("reused proof: %+v %v", result, err)
+	}
+	check.OnProgress = nil
+	time.Sleep(2 * time.Millisecond)
 	if err := os.WriteFile(path, bytes.Repeat([]byte{'!'}, len(contents)), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -136,5 +143,72 @@ func TestMAAPReadRejectsStaleInventoryAndHonorsCancellation(t *testing.T) {
 	defer cancel()
 	if _, err := AuditEarthCARE(ctx, root, path, info.Size(), mtime, 1); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("limited read ignored cancellation: %v", err)
+	}
+}
+
+func TestArchivePacerBackoffAndSharedBudget(t *testing.T) {
+	p := NewArchivePacer(16 << 20)
+	if p.Rate() != 8<<20 {
+		t.Fatal(p.Rate())
+	}
+	now := p.adjust
+	p.observe(now, time.Millisecond)
+	if p.Rate() != 9<<20 {
+		t.Fatal(p.Rate())
+	}
+	p.observe(now, 100*time.Millisecond)
+	p.observe(now.Add(59*time.Second), time.Millisecond)
+	if p.Rate() != 9<<19 {
+		t.Fatal(p.Rate())
+	}
+	p.observe(now.Add(time.Minute), time.Millisecond)
+	if p.Rate() != 11<<19 {
+		t.Fatal(p.Rate())
+	}
+	for i := range 20 {
+		p.observe(now.Add(time.Duration(i+2)*time.Minute), time.Millisecond)
+	}
+	if p.Rate() != 16<<20 {
+		t.Fatal(p.Rate())
+	}
+	if err := p.wait(t.Context(), 16<<20); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := p.wait(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second worker bypassed shared budget: %v", err)
+	}
+}
+
+func TestConcurrentEarthCAREChecksReadOnce(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "EarthCARE", "JAXA")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("<header/>")
+	if err := os.WriteFile(filepath.Join(dir, "file.HDR"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{TaskSpec: model.TaskSpec{Name: "file.HDR", RelativeDir: "EarthCARE/JAXA", Size: int64(len(data)), URL: "https://example.test/file.HDR"}}
+	var total atomic.Int64
+	start := make(chan struct{})
+	results := make(chan error, 8)
+	for range cap(results) {
+		go func() {
+			<-start
+			_, err := ReconcileArchive(t.Context(), task, root, ArchiveCheck{OnProgress: func(n int64) { total.Add(n) }})
+			results <- err
+		}()
+	}
+	close(start)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if total.Load() != task.Size {
+		t.Fatalf("read %d bytes, want %d", total.Load(), task.Size)
 	}
 }

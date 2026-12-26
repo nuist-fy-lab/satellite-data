@@ -12,8 +12,8 @@ import (
 
 // VerifiedArchiveReuse permits reuse of a file already registered by the
 // centre's *verified* archive index, without staging a second download.
-// The local file is hashed again: filename, catalogue size or ETag alone
-// never constitute integrity evidence.
+// Reuse requires a local digest for this file version. Filename, catalogue
+// size and ETag alone never constitute integrity evidence.
 func VerifiedArchiveReuse(spec model.TaskSpec, archiveRoot, indexedPath, digest string) (string, int64, error) {
 	name, err := safeName(spec.Name)
 	if err != nil {

@@ -30,11 +30,18 @@ func (i *Indexer) MAAPAudit(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid audit", http.StatusBadRequest)
 			return
 		}
+		if f.Proof != nil && (f.Proof.SHA256 != f.SHA256 || !f.Proof.Version.Matches(f.Path)) {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
 		ok, err := i.store.RecordMAAPAudit(r.Context(), root, f)
 		if err == nil {
 			if !ok {
 				w.WriteHeader(http.StatusConflict)
 				return
+			}
+			if f.Proof != nil {
+				f.Proof.Version.Remember(f.SHA256)
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return

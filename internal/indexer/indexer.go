@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/archiveevent"
+	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
@@ -126,28 +127,38 @@ func (i *Indexer) RecordArchiveEvent(ctx context.Context, event archiveevent.Eve
 	if event.ReferenceURL != "" && info.Size() != event.Size {
 		return errors.New("archive event file differs from the official asset size")
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	hash := sha256.New()
-	_, err = io.Copy(hash, f)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(event.SHA256) {
-		return errors.New("archive event SHA-256 mismatch")
+	v := archivepublish.Version(path)
+	if event.Proof != nil {
+		if event.SourceID != "earthcare" || event.Size != info.Size() || v.Inode == 0 || event.Proof.Version != v || event.Proof.SHA256 != event.SHA256 {
+			return errors.New("archive event file version mismatch")
+		}
+	} else if event.SourceID != "earthcare" || v.Digest() != strings.ToLower(event.SHA256) {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		hash := sha256.New()
+		_, err = io.Copy(hash, f)
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(event.SHA256) {
+			return errors.New("archive event SHA-256 mismatch")
+		}
 	}
 	current, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(info, current) || info.Size() != current.Size() || info.ModTime() != current.ModTime() {
+	if (v.Inode != 0 && !v.Matches(path)) || !os.SameFile(info, current) || info.Size() != current.Size() || info.ModTime() != current.ModTime() {
 		return errors.New("archive file changed during event verification")
+	}
+	if event.SourceID == "earthcare" {
+		v.Remember(strings.ToLower(event.SHA256))
 	}
 	if event.AdoptedLocal {
 		return i.store.RecordEarthCARELocalArchiveFile(ctx, path, info.Size(), info.ModTime().UnixNano(), event.SHA256,

@@ -582,6 +582,10 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	}
 	written, copyErr := io.CopyBuffer(destination, resp.Body, buffer)
 	syncErr := handle.Sync()
+	var versionAtSync archivepublish.FileVersion
+	if task.SourceID == "earthcare" {
+		versionAtSync = archivepublish.OpenVersion(handle)
+	}
 	closeErr := handle.Close()
 	if copyErr != nil {
 		if cause := context.Cause(requestCtx); cause != nil && cause != context.Canceled && cause != context.DeadlineExceeded {
@@ -611,9 +615,14 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 	if resp.StatusCode == http.StatusPartialContent && info.Size() != rangeEnd+1 {
 		return DownloadResult{}, &IntegrityError{Detail: "partial response did not cover the complete requested range"}
 	}
-	return finishDownload(requestCtx, partPath, readyPath, info.Size(), readyIdentity{
-		URLHash: urlHash(task.URL), ETag: resp.Header.Get("ETag"), SHA256: hex.EncodeToString(digest.Sum(nil)),
+	sum := hex.EncodeToString(digest.Sum(nil))
+	result, err := finishDownload(requestCtx, partPath, readyPath, info.Size(), readyIdentity{
+		URLHash: urlHash(task.URL), ETag: resp.Header.Get("ETag"), SHA256: sum,
 	})
+	if err == nil && versionAtSync.Inode != 0 {
+		versionAtSync.Published(readyPath, sum)
+	}
+	return result, err
 }
 
 func finishDownload(requestCtx context.Context, partPath, readyPath string, size int64, id readyIdentity) (DownloadResult, error) {
@@ -727,7 +736,14 @@ func promoteVerified(task model.Task, archiveRoot string, official []OfficialChe
 	if !info.Mode().IsRegular() {
 		return PromoteResult{}, errors.New("verified payload must be a regular file")
 	}
+	var checked archivepublish.FileVersion
+	if task.SourceID == "earthcare" {
+		checked = archivepublish.Version(source)
+	}
 	proof, reuse := takeReadback(task)
+	if reuse && checked.Inode != 0 && source != target && checked.Matches(source) {
+		checked.Remember(proof.digest)
+	}
 	reuse = reuse && source != target && len(official) == 0
 	digest := proof.digest
 	if !reuse {
@@ -735,6 +751,9 @@ func promoteVerified(task model.Task, archiveRoot string, official []OfficialChe
 		if err != nil {
 			return PromoteResult{}, err
 		}
+	}
+	if checked.Inode != 0 && !checked.Matches(source) {
+		return PromoteResult{}, &IntegrityError{Detail: "EarthCARE staging changed during verification"}
 	}
 	if source == target && (digest != receipt.SHA256 || info.Size() != receipt.Size) {
 		return PromoteResult{}, &CollisionError{Path: target}
@@ -812,6 +831,9 @@ func promoteVerified(task model.Task, archiveRoot string, official []OfficialChe
 	if shared {
 		mode, exactMode = 0o666, 0o664
 	}
+	if checked.Inode != 0 && !checked.Matches(source) {
+		return PromoteResult{}, &IntegrityError{Detail: "EarthCARE staging changed before publication"}
+	}
 	renamed, err := archivepublish.Rename(task.StagingPath, target, digest, info.Size(), mode, exactMode)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -820,6 +842,7 @@ func promoteVerified(task model.Task, archiveRoot string, official []OfficialChe
 		return PromoteResult{}, err
 	}
 	if renamed {
+		checked.Published(target, digest)
 		verification.Renamed = true
 		verification.Path, verification.Size, verification.SHA256 = target, info.Size(), digest
 		return verification, nil
@@ -830,6 +853,7 @@ func promoteVerified(task model.Task, archiveRoot string, official []OfficialChe
 		_ = os.Remove(temp)
 		return PromoteResult{}, err
 	}
+	copied := archivepublish.Version(temp)
 	if err := os.Link(temp, target); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			_ = os.Remove(temp)
@@ -853,6 +877,9 @@ func promoteVerified(task model.Task, archiveRoot string, official []OfficialChe
 		}
 	} else if err := os.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return PromoteResult{}, err
+	}
+	if copied.Digest() == digest {
+		copied.Published(target, digest)
 	}
 	if err := syncDir(targetDir); err != nil {
 		return PromoteResult{}, err
@@ -965,20 +992,16 @@ func copyVerifiedFile(source, destination, expectedDigest string, shared bool) e
 		return errors.New("archive copy SHA-256 mismatch")
 	}
 	syncErr := out.Sync()
-	return errors.Join(syncErr, out.Close())
+	v := archivepublish.OpenVersion(out)
+	if err := errors.Join(syncErr, out.Close()); err != nil {
+		return err
+	}
+	v.Remember(expectedDigest)
+	return nil
 }
 
 func fileSHA256(path string) (string, error) {
-	handle, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer handle.Close()
-	hash := sha256.New()
-	if _, err := io.CopyBuffer(hash, handle, make([]byte, transferBufferSize)); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return VerifyArchivedFile(path, nil, 0)
 }
 
 func safeName(name string) (string, error) {

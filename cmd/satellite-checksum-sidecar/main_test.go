@@ -73,7 +73,7 @@ func historicalFixture(t *testing.T) (*sidecar, *store.Store, candidate, func())
 		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 	}}, Timeout: 3 * time.Second}
 	s := &sidecar{queue: readOnly, state: state, resolver: transfer.NewOfficialResolver(), client: client,
-		socket: sock, rate: 64 << 20, metaDelay: time.Millisecond}
+		socket: sock, pacer: transfer.NewArchivePacer(64 << 20), metaDelay: time.Millisecond}
 	entry := candidate{id: task.ID, source: "earthcare", collection: "earthcare:archive", granule: "earthcare:historic",
 		name: "old.nc", url: "https://example.invalid/old.nc", archive: archive, sha256: sha, size: int64(len(data))}
 	cleanup := func() {

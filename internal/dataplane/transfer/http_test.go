@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 )
 
@@ -77,6 +78,9 @@ func TestAllProvidersIgnoreCatalogByteCountAsIntegrityEvidence(t *testing.T) {
 			if err != nil || result.Size != int64(len(body)) {
 				t.Fatalf("transfer result=%+v err=%v", result, err)
 			}
+			if source == "earthcare" && archivepublish.LocalProof(result.Path) == nil {
+				t.Fatal("lost streamed checksum")
+			}
 			task.StagingPath = result.Path
 			archive := filepath.Join(root, "archive")
 			if err := os.MkdirAll(archive, 0o750); err != nil {
@@ -85,6 +89,21 @@ func TestAllProvidersIgnoreCatalogByteCountAsIntegrityEvidence(t *testing.T) {
 			promoted, err := Promote(task, archive)
 			if err != nil || promoted.Size != int64(len(body)) {
 				t.Fatalf("archive result=%+v err=%v", promoted, err)
+			}
+			if source == "earthcare" {
+				if proof := archivepublish.LocalProof(promoted.Path); proof == nil || proof.SHA256 != promoted.SHA256 {
+					t.Fatal("lost published checksum")
+				}
+				checks := []OfficialChecksum{{Algorithm: "SHA-256", Value: promoted.SHA256}}
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				if _, err := VerifyArchivedFileWithPacer(ctx, promoted.Path, checks, NewArchivePacer(1)); err != nil {
+					t.Fatalf("cached SHA required another read: %v", err)
+				}
+				checks[0].Value = "wrong"
+				if _, err := VerifyArchivedFile(promoted.Path, checks, 0); err == nil {
+					t.Fatal("ignored official SHA mismatch")
+				}
 			}
 		})
 	}

@@ -54,7 +54,7 @@ func rememberReadback(path string, id int64, before fileVersion, digest string) 
 }
 
 func takeReadback(task model.Task) (verifiedSegmentFile, bool) {
-	if task.SourceID != "era5" {
+	if task.SourceID != "era5" && task.SourceID != "earthcare" {
 		return verifiedSegmentFile{}, false
 	}
 	readbacks.Lock()

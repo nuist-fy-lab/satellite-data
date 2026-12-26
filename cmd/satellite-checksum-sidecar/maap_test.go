@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/transfer"
 	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 )
 
@@ -41,6 +42,7 @@ func TestMAAPCheckpointSurvivesUnavailableControl(t *testing.T) {
 		return earthcarearchive.AuditFile{Path: path, Size: stat.Size(), MtimeNS: stat.ModTime().UnixNano(), Asset: "opaque"}
 	}
 	bad := file("bad.h5", make([]byte, 64))
+	other := file("also-good.h5", contents)
 	good := file("good.h5", contents)
 	var posts, gets atomic.Int32
 	socket, err := os.MkdirTemp("/tmp", "sat-maap-")
@@ -62,7 +64,7 @@ func TestMAAPCheckpointSurvivesUnavailableControl(t *testing.T) {
 			after := r.URL.Query().Get("after")
 			switch gets.Add(1) {
 			case 1:
-				page.Files = []earthcarearchive.AuditFile{bad, good}
+				page.Files = []earthcarearchive.AuditFile{other, good}
 				page.Next = good.Path
 			case 2:
 				if after != good.Path {
@@ -79,7 +81,7 @@ func TestMAAPCheckpointSurvivesUnavailableControl(t *testing.T) {
 			return
 		}
 		var f earthcarearchive.AuditFile
-		if err := json.NewDecoder(r.Body).Decode(&f); err != nil || f.SHA256 != hex.EncodeToString(sum[:]) || f.Path != good.Path || f.Asset != good.Asset {
+		if err := json.NewDecoder(r.Body).Decode(&f); err != nil || f.SHA256 != hex.EncodeToString(sum[:]) || (f.Path != good.Path && f.Path != other.Path) || f.Proof == nil || f.Proof.SHA256 != f.SHA256 || f.Asset != good.Asset {
 			t.Errorf("invalid receipt %+v %v", f, err)
 		}
 		if posts.Add(1) == 1 {
@@ -98,7 +100,7 @@ func TestMAAPCheckpointSurvivesUnavailableControl(t *testing.T) {
 		if _, err := db.Exec(schema); err != nil {
 			t.Fatal(err)
 		}
-		return &sidecar{state: db, archive: unixClient(name), rate: 8 << 20}
+		return &sidecar{state: db, archive: unixClient(name), workers: 2, pacer: transfer.NewArchivePacer(8 << 20)}
 	}
 	s := open()
 	if err := s.auditMAAP(t.Context(), time.Now().Add(time.Second)); err == nil {
@@ -106,6 +108,9 @@ func TestMAAPCheckpointSurvivesUnavailableControl(t *testing.T) {
 	}
 	s.state.Close()
 	s.archive.CloseIdleConnections()
+	if err := os.Remove(other.Path); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(good.Path); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +122,7 @@ func TestMAAPCheckpointSurvivesUnavailableControl(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if posts.Load() != 2 || gets.Load() != 4 {
+	if posts.Load() != 3 || gets.Load() != 4 {
 		t.Fatalf("posts=%d gets=%d", posts.Load(), gets.Load())
 	}
 	ctx, cancel := context.WithCancel(t.Context())

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
@@ -153,7 +154,7 @@ func (s *Service) earthCAREArchiveProof(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"sha256": digest})
+	_ = json.NewEncoder(w).Encode(map[string]any{"sha256": digest, "local_proof": archivepublish.LocalProof(query.Path)})
 }
 
 func (s *Service) fetch(w http.ResponseWriter, r *http.Request) {
