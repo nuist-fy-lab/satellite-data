@@ -216,6 +216,9 @@ window.downloadFilterLayoutFixture = function() {
 window.earthcareFilterLayoutFixture = function() {
   const original = state.downloads.catalog;
   const filters = state.downloads.filters;
+  const savedFeed = maapFeed;
+  const period = {processor:'AC',version:'11',code:'BD',deployment:'2026-01-01',end:'2026-12-16',valid_from:'2025-01-01',available:true};
+  maapFeed = {products:{AC__TC__2B:[period]},history:{AC__TC__2B:[period]}};
   const product = {source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',time_profile:{kind:'observation'}};
   state.downloads.catalog = [
     {...product,product_key:'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B',version:'2.0',processing_baselines:['BD'],metadata:{access_class:'calval'}},
@@ -227,6 +230,7 @@ window.earthcareFilterLayoutFixture = function() {
     $('#dl-earthcare-processing_baseline').click();
     const dialog = $('#maap-picker');
     const popup = {
+      timeline:!!dialog.querySelector('#maap-chart button.pick') && $('#maap-chart').clientHeight>0,
       open:dialog.open, codes:[...dialog.querySelectorAll('[data-maap-code]')].map(el=>el.dataset.maapCode),
       fits:dialog.offsetWidth<=innerWidth+1 && dialog.scrollWidth<=dialog.clientWidth+1 &&
         $('#maap-choices').scrollWidth<=$('#maap-choices').clientWidth+1
@@ -250,6 +254,7 @@ window.earthcareFilterLayoutFixture = function() {
   } finally {
     state.downloads.catalog = original;
     state.downloads.filters = filters;
+    maapFeed = savedFeed;
     closeDownloadFilters();
     refreshDownloadFilters();
   }
@@ -926,7 +931,7 @@ try {
         const earthcareFilters=await driver.executeScript('return window.earthcareFilterLayoutFixture()');
         assert.ok(earthcareFilters.width > 0 && earthcareFilters.right <= earthcareFilters.viewport, JSON.stringify(earthcareFilters));
         assert.ok(['分发渠道','访问集合'].every(label=>earthcareFilters.labels.includes(label)), JSON.stringify(earthcareFilters));
-        assert.deepEqual(earthcareFilters.popup,{open:true,codes:['','BD'],fits:true});
+        assert.deepEqual(earthcareFilters.popup,{timeline:true,open:true,codes:['','BD'],fits:true});
         assert.equal(earthcareFilters.focused,'JAXA G-Portal');
         assert.equal(earthcareFilters.version,'vCb');
         assert.deepEqual(earthcareFilters.products,['earthcare:GPortal:AC__TC__2B']);

@@ -741,7 +741,7 @@ test('MAAP dialog refreshes the product window and pins an explicit choice', asy
   h.context.openMAAPPicker({dataset:{maapKey:key}});
   assert.equal(h.element('#maap-picker').open,true);
   await new Promise(resolve=>setImmediate(resolve));
-  assert.match(list.innerHTML,/data-maap-code="BD".*部署 2026-11-25 · 适用自 2024-07-25.*最新.*data-maap-code="BC"/);
+  assert.match(list.innerHTML,/data-maap-code="BD".*部署 2026-11-25 · 官方观测起始日 2024-07-25.*最新.*data-maap-code="BC"/);
   assert.doesNotMatch(list.innerHTML,/data-maap-code="BA"/);
   list.onclick({target:{closest:()=>({dataset:{maapCode:'BD'}})}});
   assert.equal(h.element('#maap-picker').open,false);
@@ -751,4 +751,23 @@ test('MAAP dialog refreshes the product window and pins an explicit choice', asy
   assert.equal((choices.match(/data-maap-code="BC"/g)||[]).length,1);
   assert.match(choices,/data-maap-code="BC" aria-pressed="true"/);
   assert.match(h.context.maapChoiceList([product],feed,'',true,'xyz'),/没有匹配/);
+});
+
+test('MAAP deployment bars include history but only the latest three available codes can be ordered', () => {
+  const h = harness();
+  const periods = ['AA','AB','AC','AD','AE'].map((code,i) => ({
+    code, deployment:'2025-0'+(i+1)+'-01', end:'2025-0'+(i+2)+'-01', valid_from:'2024-07-25',
+    processor:'AC', version:'1.0', available:i!==1
+  }));
+  const feed = {products:{ACM_CAP_2B:periods.slice(-3)},history:{ACM_CAP_2B:periods}};
+  const types = new Set(['ACM_CAP_2B','AUX_OTH_1D']);
+  const chart = h.context.maapTimeline(types, feed, 'acm');
+  assert.equal(chart.end,'2025-06-01');
+  assert.equal((chart.html.match(/class="pick"/g)||[]).length,3);
+  assert.match(chart.html,/class="off" aria-label="ACM_CAP_2B  ·  AB/);
+  assert.match(chart.html,/class="past" aria-label="ACM_CAP_2B  ·  AA/);
+  assert.equal(h.context.maapTimeline(types,feed,'xyz'),null);
+  const options = h.context.maapChoiceList([{product_key:'earthcare:X_MAAP:ACM_CAP_2B'}],feed,'',true);
+  assert.match(options,/最近三版.*data-maap-code="AE".*data-maap-code="AD".*data-maap-code="AC"/);
+  assert.doesNotMatch(options,/data-maap-code="A[AB]"/);
 });

@@ -10,24 +10,35 @@ import (
 
 func TestTimeline(t *testing.T) {
 	data := `Plotly.newPlot("id",[
- {"legendgrouptitle":{"text":"Available Baselines"},"base":["2026-01-01T00:00:00.000000","2026-02-01T00:00:00","2025-03-01T00:00:00","2026-03-01T00:00:00"],"customdata":[
+ {"legendgrouptitle":{"text":"Available Baselines"},"x":[86400000,86400000,86400000,86400000,86400000],"y":["P","P","P","P","P"],"base":["2024-01-01T00:00:00","2026-01-01T00:00:00.000000","2026-02-01T00:00:00","2025-03-01T00:00:00","2026-03-01T00:00:00"],"customdata":[
+ ["ACM_CAP_2B","9","AD","2024-01-01T00:00:00"],
  ["ACM_CAP_2B; AC__TC__2B","11","BD","2024-07-25T00:00:00"],
  ["ACM_CAP_2B; AC__TC__2B","12","BC","2026-02-01T00:00:00"],
  ["ACM_CAP_2B","10","BA","2025-03-01T00:00:00"],
  ["ACM_CAP_2B","12","BC","2026-02-01T00:00:00"]]},
- {"legendgrouptitle":{"text":"Unavailable Baselines"},"base":["2026-04-01T00:00:00"],"customdata":[["ACM_CAP_2B","13","CA","2026-04-01T00:00:00"]]}
+ {"legendgrouptitle":{"text":"Unavailable Baselines"},"x":[86400000],"y":["P"],"base":["2026-04-01T00:00:00"],"customdata":[["ACM_CAP_2B","13","CA","2026-04-01T00:00:00"]]}
  ],{})`
-	got, err := parse([]byte(data))
+	history := map[string][]Period{}
+	got, err := parse([]byte(data), history)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, product := range []string{"ACM_CAP_2B", "AC__TC__2B"} {
 		rs := got[product]
+		if product == "ACM_CAP_2B" {
+			if len(rs) != 3 || rs[0].Code != "BA" {
+				t.Fatal(rs)
+			}
+			rs = rs[1:]
+		}
 		if len(rs) != 2 || rs[0].Code != "BD" || rs[0].ValidFrom != "2024-07-25" || rs[1].Code != "BC" {
 			t.Fatal(rs)
 		}
 	}
-	if got["ACM_CAP_2B"][1].Deployment != "2026-03-01" {
+	if r := history["ACM_CAP_2B"]; len(r) != 6 || r[5].Available || r[5].End != "2026-04-02" {
+		t.Fatal(r)
+	}
+	if got["ACM_CAP_2B"][2].Deployment != "2026-03-01" {
 		t.Fatal("duplicate selected")
 	}
 }

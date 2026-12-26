@@ -349,20 +349,20 @@ func TestMAAPDownloadWindow(t *testing.T) {
 	defer s.Close()
 	const key = "earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B"
 	const alias = "earthcare:EarthCAREL2InstChecked_MAAP:ACM_CAP_2B"
-	if _, err := s.DownloadSelection("earthcare", key, downloadfilter.Selection{ProcessingBaseline: "BA"}); err == nil {
+	if _, err := s.DownloadSelection("earthcare", key, downloadfilter.Selection{ProcessingBaseline: "AD"}); err == nil {
 		t.Fatal("old explicit baseline accepted")
 	}
 	at := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
 	r, err := s.EnqueueDownloadRequest(t.Context(), "earthcare", "earthcare", key, at, at.Add(time.Hour))
-	if err != nil || !slices.Equal(r.Selection.AllowedBaselines, []string{"BC", "BD"}) {
+	if err != nil || !slices.Equal(r.Selection.AllowedBaselines, []string{"BA", "BC", "BD"}) {
 		t.Fatalf("missing snapshot: %+v %v", r, err)
 	}
 	s.earthcareBaselines.Store(&earthcareBaselineSummary{alias: {"BA", "BD", "CA"}, "earthcare:GPortal:ACM_CAP_2B": {"ZZ"}})
-	if got := s.MAAPDownloadBaselines(key); !slices.Equal(got, []string{"BD", "CA"}) {
+	if got := s.MAAPDownloadBaselines(key); !slices.Equal(got, []string{"BC", "BD", "CA"}) {
 		t.Fatal(got)
 	}
 	loaded, err := s.DownloadRequest(t.Context(), r.ID)
-	if err != nil || !slices.Equal(loaded.Selection.AllowedBaselines, []string{"BC", "BD"}) {
+	if err != nil || !slices.Equal(loaded.Selection.AllowedBaselines, []string{"BA", "BC", "BD"}) {
 		t.Fatalf("window drift: %+v %v", loaded, err)
 	}
 	if _, err := s.DownloadSelection("earthcare", "earthcare:GPortal:ACM_CAP_2B", downloadfilter.Selection{ProcessingVersion: "vCb"}); err != nil {

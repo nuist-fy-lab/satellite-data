@@ -7,51 +7,52 @@ import (
 	"strings"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
+	"github.com/nuist-fy-lab/satellite-data/internal/maapbaseline"
 )
 
 // Most recent Available Baselines by product at 2026-12-16, from
 // https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html
 // The local official index is archive-range limited and can lag new releases.
 var maapTimeline = map[string][]string{
-	"ACM_CAP_2B": {"BC", "BD"},
+	"ACM_CAP_2B": {"BA", "BC", "BD"},
 	"ACM_CLP_2B": {"BA", "BB"},
-	"ACM_COM_2B": {"BC", "BD"},
-	"ACM_RT__2B": {"BC", "BD"},
-	"AC__CLP_2B": {"CA", "CB"},
-	"AC__TC__2B": {"BC", "BD"},
-	"ALL_3D__2B": {"BC", "BD"},
-	"ALL_DF__2B": {"BC", "BD"},
+	"ACM_COM_2B": {"BA", "BC", "BD"},
+	"ACM_RT__2B": {"BA", "BC", "BD"},
+	"AC__CLP_2B": {"BB", "CA", "CB"},
+	"AC__TC__2B": {"BA", "BC", "BD"},
+	"ALL_3D__2B": {"BA", "BC", "BD"},
+	"ALL_DF__2B": {"BA", "BC", "BD"},
 	"ALL_RAD_2B": {"BA", "BB"},
-	"AM__ACD_2B": {"BD", "CA"},
-	"AM__CTH_2B": {"BD", "CA"},
-	"ATL_AER_2A": {"BE", "CA"},
-	"ATL_ALD_2A": {"BD", "CA"},
+	"AM__ACD_2B": {"BC", "BD", "CA"},
+	"AM__CTH_2B": {"BC", "BD", "CA"},
+	"ATL_AER_2A": {"BD", "BE", "CA"},
+	"ATL_ALD_2A": {"BC", "BD", "CA"},
 	"ATL_CLA_2A": {"CB"},
-	"ATL_CTH_2A": {"BD", "CA"},
-	"ATL_EBD_2A": {"BE", "CA"},
-	"ATL_FM__2A": {"BE", "CA"},
-	"ATL_ICE_2A": {"BE", "CA"},
-	"ATL_NOM_1B": {"BF", "CA"},
-	"ATL_TC__2A": {"BE", "CA"},
-	"AUX_JSG_1D": {"BC", "CA"},
-	"BBR_NOM_1B": {"BC", "CA"},
-	"BBR_SNG_1B": {"BC", "CA"},
-	"BMA_FLX_2B": {"BE", "CA"},
-	"BM__RAD_2B": {"BD", "CA"},
-	"CPR_APC_2A": {"BD", "BE"},
-	"CPR_CD__2A": {"BD", "BE"},
-	"CPR_CLD_2A": {"BC", "BD"},
-	"CPR_CLP_2A": {"CA", "CB"},
-	"CPR_ECO_2A": {"CB", "CC"},
-	"CPR_FMR_2A": {"BD", "BE"},
-	"CPR_NOM_1B": {"DB", "EA"},
-	"CPR_TC__2A": {"BD", "BE"},
-	"MSI_AOT_2A": {"BC", "CA"},
+	"ATL_CTH_2A": {"BC", "BD", "CA"},
+	"ATL_EBD_2A": {"BD", "BE", "CA"},
+	"ATL_FM__2A": {"BD", "BE", "CA"},
+	"ATL_ICE_2A": {"BD", "BE", "CA"},
+	"ATL_NOM_1B": {"BE", "BF", "CA"},
+	"ATL_TC__2A": {"BD", "BE", "CA"},
+	"AUX_JSG_1D": {"BA", "BC", "CA"},
+	"BBR_NOM_1B": {"BA", "BC", "CA"},
+	"BBR_SNG_1B": {"BA", "BC", "CA"},
+	"BMA_FLX_2B": {"BD", "BE", "CA"},
+	"BM__RAD_2B": {"BC", "BD", "CA"},
+	"CPR_APC_2A": {"BC", "BD", "BE"},
+	"CPR_CD__2A": {"BC", "BD", "BE"},
+	"CPR_CLD_2A": {"BB", "BC", "BD"},
+	"CPR_CLP_2A": {"BB", "CA", "CB"},
+	"CPR_ECO_2A": {"BA", "CB", "CC"},
+	"CPR_FMR_2A": {"BC", "BD", "BE"},
+	"CPR_NOM_1B": {"DA", "DB", "EA"},
+	"CPR_TC__2A": {"BC", "BD", "BE"},
+	"MSI_AOT_2A": {"BA", "BC", "CA"},
 	"MSI_CLP_2A": {"BA", "CA"},
-	"MSI_CM__2A": {"BD", "CA"},
-	"MSI_COP_2A": {"BD", "CA"},
-	"MSI_NOM_1B": {"BD", "CA"},
-	"MSI_RGR_1C": {"BD", "CA"},
+	"MSI_CM__2A": {"BC", "BD", "CA"},
+	"MSI_COP_2A": {"BC", "BD", "CA"},
+	"MSI_NOM_1B": {"BC", "BD", "CA"},
+	"MSI_RGR_1C": {"BC", "BD", "CA"},
 }
 
 func maapType(key string) string {
@@ -93,7 +94,7 @@ func (s *Store) MAAPDownloadBaselines(key string) []string {
 	}
 	slices.Sort(codes)
 	codes = slices.Compact(codes)
-	return codes[max(0, len(codes)-2):]
+	return codes[max(0, len(codes)-maapbaseline.DownloadLimit):]
 }
 
 // Pin the window on submission so every discovery chunk uses the same policy.

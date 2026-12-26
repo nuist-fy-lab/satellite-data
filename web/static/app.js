@@ -4220,11 +4220,11 @@ function maapChoiceList(products, feed, value, individual, query = '') {
   const entries = [...matches].reverse();
   if (types.size > 1) entries.sort(([a], [b]) => b.localeCompare(a));
   const all = query ? '' : row('', individual ? '自动' : '全部', individual ?
-    '包含最近两版中可下载的文件' : '不限基线，每种产品最多两版');
+    '包含最近三版中可下载的文件' : '不限基线，每种产品最多三版');
   return all + entries.map(([code, group], i) => {
     const item = group[0];
     const single = types.size === 1;
-    const dates = item.deployment ? '部署 ' + item.deployment + ' · 适用自 ' + item.valid_from : '';
+    const dates = item.deployment ? '部署 ' + item.deployment + ' · 官方观测起始日 ' + item.valid_from : '';
     const names = group.map(r => r.type).sort();
     const detail = single ? dates || item.type : group.length === 1 ? [item.type, dates].filter(Boolean).join(' · ') :
       names.slice(0, 4).join('、') + (names.length > 4 ? ' 等' : '');
@@ -4232,9 +4232,49 @@ function maapChoiceList(products, feed, value, individual, query = '') {
   }).join('');
 }
 
+function maapTimeline(types, feed, query = '') {
+  const search = query.trim().toUpperCase();
+  const rows = [...types].sort().filter(type => {
+    const periods = feed?.history?.[type];
+    return periods?.length && (type.includes(search) || periods.some(r => r.code.includes(search)));
+  });
+  if (!rows.length) return null;
+  const periods = rows.flatMap(type => feed.history[type]);
+  const first = new Date(Math.min(...periods.map(r => Date.parse(r.deployment))));
+  const start = Date.UTC(first.getUTCFullYear(), Math.floor(first.getUTCMonth()/3)*3);
+  const end = Math.max(...periods.map(r => Date.parse(r.end)));
+  const pos = date => (date - start) / (end - start) * 100;
+  let ticks = '';
+  for (const d = new Date(start); d < end; d.setUTCMonth(d.getUTCMonth()+3)) {
+    const label = pos(d) < 93 ? d.toISOString().slice(0,7).replace('-', '.') : '';
+    ticks += '<span style="left:' + pos(d) + '%">' + label + '</span>';
+  }
+  const row = (name, bars) => '<div class="maap-track"><b>' + esc(name) + '</b><div>' + ticks + bars + '</div></div>';
+  const chart = rows.map(type => {
+    const bars = [...feed.history[type]].sort((a,b) => a.deployment.localeCompare(b.deployment)).map(r => {
+      const active = r.available && feed.products[type]?.some(v => v.code === r.code && v.deployment === r.deployment);
+      const status = active ? '可选' : r.available ? '历史可用' : '不可用';
+      const detail = [type, r.code + ' · ' + status, r.processor + ' / ' + r.version,
+        r.deployment + (Date.parse(r.end) === end ? ' 至图示截止日 ' : ' 至 ') + r.end, '官方观测起始日 ' + r.valid_from].join('  ·  ');
+      const left = pos(Date.parse(r.deployment)), width = pos(Date.parse(r.end)) - left;
+      return '<button type="button" class="' + (active ? 'pick' : r.available ? 'past' : 'off') +
+        '" aria-label="' + esc(detail) + '" style="left:' + left + '%;width:' + width + '%">' +
+        (width >= 4 ? esc(r.code) : '') + '</button>';
+    }).join('');
+    return row(type, bars);
+  }).join('');
+  return {html:row('产品 / UTC','') + chart, end:new Date(end).toISOString().slice(0,10)};
+}
+
 let maapFeed, maapRequest;
 function openMAAPPicker(trigger) {
   const dialog = $('#maap-picker'), list = $('#maap-choices'), input = $('#maap-search');
+  const chart = $('#maap-chart'), detail = $('#maap-period');
+  const inspect = event => {
+    const bar = event.target.closest('button');
+    if (bar) detail.textContent = bar.getAttribute('aria-label');
+  };
+  chart.onpointerover = chart.onfocusin = chart.onclick = inspect;
   const key = trigger.dataset.maapKey;
   const products = (key ? state.downloads.catalog.filter(p => p.product_key === key) : filteredDownloadProducts(true))
     .filter(p => p.product_key?.includes('_MAAP:') && p.source_id === 'earthcare');
@@ -4242,11 +4282,19 @@ function openMAAPPicker(trigger) {
   const value = key ? state.downloads.productOptions[key]?.processingBaseline || '' : selectedDownloadBaseline();
   $('#maap-title').textContent = key ? '选择处理基线' : '按处理基线筛选';
   $('#maap-context').textContent = (types.size === 1 ? [...types][0] : types.size + ' 种产品') +
-    (key ? ' · 实际供数以所选日期和集合为准' : ' · 选定基线会应用到匹配的已选产品');
+    (key ? ' · 实际供数以所选日期和集合为准' : ' · 选定基线会应用到匹配的已选产品，供数以目录为准');
   input.value = '';
   input.hidden = types.size <= 1;
   const render = () => {
     const focused = document.activeElement?.dataset?.maapCode;
+    const timeline = maapTimeline(types, maapFeed, input.value);
+    $('#maap-history').hidden = !timeline;
+    if (timeline) {
+      chart.innerHTML = timeline.html;
+      chart.scrollLeft = chart.scrollWidth;
+      chart.scrollTop = 0;
+      detail.textContent = '点选色块查看详情 · 官方图表截至 ' + timeline.end;
+    }
     list.innerHTML = maapChoiceList(products, maapFeed, value, !!key, input.value);
     if (focused != null) (list.querySelector('[data-maap-code="' + focused + '"]') || $('#maap-close')).focus({preventScroll:true});
     const synced = maapFeed?.checked_at;
@@ -4277,6 +4325,7 @@ function openMAAPPicker(trigger) {
   render();
   list.scrollTop = 0;
   dialog.showModal();
+  chart.scrollLeft = chart.scrollWidth;
   const selected = list.querySelector('[aria-pressed="true"]');
   (selected || $('#maap-close')).focus({preventScroll:true});
   selected?.scrollIntoView({block:'nearest'});
@@ -4492,7 +4541,7 @@ function downloadProductRow(product, selected = false, grouped = false) {
   const description = downloadProductCopy(fields, name, earthcareCollection(product) || product.official_id || name);
   if (selected) return '<div class="download-selected-item"><div class="download-selected-product">' + description +
     '<button type="button" data-download-remove="' + esc(product.product_key) + '" aria-label="移除 ' + esc(heading) + '">×</button></div>' +
-    (downloadProcessingBaselines(product).length ? maapTrigger(product.product_key, settings.processingBaseline || '自动 · 最近两版') : '') +
+    (downloadProcessingBaselines(product).length ? maapTrigger(product.product_key, settings.processingBaseline || '自动 · 最近三版') : '') +
     downloadProductOptions(product) + '</div>';
   return '<label class="download-product-row"><input type="checkbox" data-download-product="' + esc(product.product_key) + '"' +
     (state.downloads.selectedProducts.has(product.product_key) ? ' checked' : '') + '>' + description + '</label>';

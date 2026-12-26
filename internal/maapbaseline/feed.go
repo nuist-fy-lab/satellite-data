@@ -26,7 +26,18 @@ type Revision struct {
 	Deployment string `json:"deployment"`
 	ValidFrom  string `json:"valid_from"`
 }
+
+const DownloadLimit = 3
+
+type Period struct {
+	Revision
+	Processor string `json:"processor"`
+	Version   string `json:"version"`
+	End       string `json:"end"`
+	Available bool   `json:"available"`
+}
 type Snapshot struct {
+	History   map[string][]Period   `json:"history"`
 	CheckedAt time.Time             `json:"checked_at"`
 	Products  map[string][]Revision `json:"products"`
 	Stale     bool                  `json:"stale"`
@@ -38,10 +49,12 @@ func (f *Feed) Snapshot() *Snapshot { return f.current.Load() }
 var productCode = regexp.MustCompile(`^[A-Z0-9_]{10}$`)
 var baselineCode = regexp.MustCompile(`^[A-Z]{2}$`)
 
-func parse(page []byte) (map[string][]Revision, error) {
+func parse(page []byte, history map[string][]Period) (map[string][]Revision, error) {
 	var traces []struct {
 		Legend     struct{ Text string } `json:"legendgrouptitle"`
 		Base       []string
+		X          []int64
+		Y          []string
 		CustomData [][]string
 	}
 	// The document includes Plotly's own source before the final chart call.
@@ -59,7 +72,7 @@ func parse(page []byte) (map[string][]Revision, error) {
 		if !available && trace.Legend.Text != "Unavailable Baselines" {
 			continue
 		}
-		if len(trace.Base) != len(trace.CustomData) {
+		if len(trace.Base) != len(trace.CustomData) || len(trace.X) != len(trace.Base) || len(trace.Y) != len(trace.Base) {
 			return nil, errors.New("inconsistent timeline columns")
 		}
 		for j, row := range trace.CustomData {
@@ -75,6 +88,10 @@ func parse(page []byte) (map[string][]Revision, error) {
 				return nil, errors.New("invalid validity date")
 			}
 			rev := Revision{row[2], deployed.Format(time.DateOnly), valid.Format(time.DateOnly)}
+			if trace.X[j] <= 0 || trace.X[j] > 100*365*86400000 {
+				return nil, errors.New("invalid timeline duration")
+			}
+			end := deployed.Add(time.Duration(trace.X[j]) * time.Millisecond).Format(time.DateOnly)
 			for _, raw := range strings.Split(row[0], ";") {
 				k := strings.TrimSpace(raw)
 				if !productCode.MatchString(k) {
@@ -83,6 +100,7 @@ func parse(page []byte) (map[string][]Revision, error) {
 				if _, ok := out[k]; !ok {
 					out[k] = []Revision{}
 				}
+				history[k] = append(history[k], Period{rev, trace.Y[j], row[1], end, available})
 				if available {
 					out[k] = append(out[k], rev)
 				}
@@ -97,9 +115,9 @@ func parse(page []byte) (map[string][]Revision, error) {
 			return strings.Compare(a.Code, b.Code)
 		})
 		// Some processors can be deployed more than once under the same code.
-		latest := make([]Revision, 0, 2)
-		for i := len(revs) - 1; i >= 0 && len(latest) < 2; i-- {
-			if len(latest) == 0 || latest[0].Code != revs[i].Code {
+		latest := make([]Revision, 0, DownloadLimit)
+		for i := len(revs) - 1; i >= 0 && len(latest) < DownloadLimit; i-- {
+			if !slices.ContainsFunc(latest, func(r Revision) bool { return r.Code == revs[i].Code }) {
 				latest = append(latest, revs[i])
 			}
 		}
@@ -129,7 +147,7 @@ func (f *Feed) refresh(ctx context.Context, client *http.Client, v *validator) e
 	defer resp.Body.Close()
 	old := f.Snapshot()
 	if resp.StatusCode == http.StatusNotModified && old != nil {
-		f.current.Store(&Snapshot{CheckedAt: time.Now().UTC(), Products: old.Products})
+		f.current.Store(&Snapshot{CheckedAt: time.Now().UTC(), Products: old.Products, History: old.History})
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -142,7 +160,8 @@ func (f *Feed) refresh(ctx context.Context, client *http.Client, v *validator) e
 	if len(page) > maxBytes {
 		return errors.New("oversized timeline")
 	}
-	products, err := parse(page)
+	history := map[string][]Period{}
+	products, err := parse(page, history)
 	if err != nil {
 		return err
 	}
@@ -160,7 +179,7 @@ func (f *Feed) refresh(ctx context.Context, client *http.Client, v *validator) e
 	if old == nil || old.Stale {
 		slog.Info("MAAP baseline timeline synchronized", "products", len(products))
 	}
-	f.current.Store(&Snapshot{CheckedAt: time.Now().UTC(), Products: products})
+	f.current.Store(&Snapshot{CheckedAt: time.Now().UTC(), Products: products, History: history})
 	*v = validator{resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")}
 	return nil
 }
