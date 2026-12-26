@@ -554,8 +554,8 @@ func (s *Store) DeferTransfer(ctx context.Context, task model.Task, cause error,
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE tasks SET state='retry_wait',attempts=attempts-1,next_attempt_ns=?,last_error=?,updated_at=?
-		WHERE id=? AND state='downloading' AND attempts=? AND attempts>0`,
-		now.Add(delay).UnixNano(), safeError(cause), stamp(now), task.ID, task.Attempts)
+		WHERE id=? AND state='downloading' AND attempts=? AND attempts>0 AND started_at=?`,
+		now.Add(delay).UnixNano(), safeError(cause), stamp(now), task.ID, task.Attempts, stamp(task.StartedAt))
 	return err
 }
 

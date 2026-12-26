@@ -16,29 +16,45 @@ import (
 // Select in-place verification before a new EarthCARE task can claim a download.
 func (r *Runtime) Enqueue(ctx context.Context, spec model.TaskSpec) (model.Task, bool, error) {
 	if spec.SourceID == "earthcare" {
-		root, err := r.ArchiveRootFor(spec.SourceID)
+		dir, err := r.existingEarthCAREArchive(spec)
 		if err != nil {
 			return model.Task{}, false, err
 		}
-		_, err = os.Lstat(filepath.Join(root, spec.RelativeDir, spec.Name))
-		if err == nil {
+		if dir != "" {
+			spec.RelativeDir = dir
 			return r.store.EnqueueArchiveCheck(ctx, spec)
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return model.Task{}, false, err
-		}
-		for _, legacy := range earthcarearchive.LegacyDayDirs(spec.RelativeDir, spec.Name) {
-			_, err = os.Lstat(filepath.Join(root, legacy, spec.Name))
-			if err == nil {
-				spec.RelativeDir = legacy
-				return r.store.EnqueueArchiveCheck(ctx, spec)
-			}
-			if !errors.Is(err, os.ErrNotExist) {
-				return model.Task{}, false, err
-			}
 		}
 	}
 	return r.store.Enqueue(ctx, spec)
+}
+
+func (r *Runtime) existingEarthCAREArchive(spec model.TaskSpec) (string, error) {
+	root, err := r.ArchiveRootFor(spec.SourceID)
+	if err != nil {
+		return "", err
+	}
+	if err := transfer.ValidateTaskPaths(spec.Name, spec.RelativeDir); err != nil {
+		return "", err
+	}
+	for _, dir := range append([]string{spec.RelativeDir}, earthcarearchive.LegacyDayDirs(spec.RelativeDir, spec.Name)...) {
+		_, err := os.Lstat(filepath.Join(root, dir, spec.Name))
+		if err == nil {
+			return dir, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+// A publication can appear while a task waits in the queue or backs off.
+func (r *Runtime) recheckEarthCAREClaim(ctx context.Context, task model.Task) (model.Task, error) {
+	dir, err := r.existingEarthCAREArchive(task.TaskSpec)
+	if err != nil || dir == "" {
+		return task, err
+	}
+	return r.store.BeginEarthCAREArchiveCheck(ctx, task, dir)
 }
 
 func (r *Runtime) reconcileArchive(ctx context.Context, task model.Task) {

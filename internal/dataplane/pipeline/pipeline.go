@@ -616,6 +616,18 @@ func (r *Runtime) transferLoop(ctx context.Context, source string, worker int) {
 			}
 			continue
 		}
+		if task.SourceID == "earthcare" && task.State == "downloading" {
+			checked, checkErr := r.recheckEarthCAREClaim(ctx, task)
+			if checkErr != nil {
+				flow.finish(false, false, provider.TransferConcurrency)
+				if err := r.store.DeferTransfer(context.WithoutCancel(ctx), task, checkErr, time.Minute); err != nil {
+					slog.Warn("defer EarthCARE archive lookup", "task", task.ID, "error", err)
+				}
+				poll.Reset(time.Second)
+				continue
+			}
+			task = checked
+		}
 		if task.State == "archive_checking" {
 			r.reconcileArchive(ctx, task)
 			flow.finish(false, false, provider.TransferConcurrency)

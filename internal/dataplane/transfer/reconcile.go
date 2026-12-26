@@ -37,12 +37,12 @@ func ReconcileArchive(ctx context.Context, task model.Task, archiveRoot string, 
 	return checkExisting(ctx, archiveRoot, filepath.Join(task.RelativeDir, task.Name), task.Size, check, nil, 0)
 }
 
-// AuditMAAP reads an inventory file locally. The control plane validates
+// AuditEarthCARE reads an inventory file locally. The control plane validates
 // catalogue identity before dispatch and checks it again before accepting it.
-func AuditMAAP(ctx context.Context, root, path string, size, mtimeNS, rate int64) (PromoteResult, error) {
+func AuditEarthCARE(ctx context.Context, root, path string, size, mtimeNS, rate int64) (PromoteResult, error) {
 	rel, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(rel, "EarthCARE/MAAP/") || size <= 0 || size == math.MaxInt64 || rate <= 0 {
-		return PromoteResult{}, &IntegrityError{Detail: "invalid MAAP inventory file"}
+	if err != nil || !filepath.IsLocal(rel) || (!strings.HasPrefix(rel, "EarthCARE/MAAP/") && !strings.HasPrefix(rel, "EarthCARE/JAXA/")) || size <= 0 || size == math.MaxInt64 || rate <= 0 {
+		return PromoteResult{}, &IntegrityError{Detail: "invalid EarthCARE inventory file"}
 	}
 	return checkExisting(ctx, root, rel, size, ArchiveCheck{}, &mtimeNS, rate)
 }

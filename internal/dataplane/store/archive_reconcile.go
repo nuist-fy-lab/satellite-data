@@ -64,3 +64,26 @@ func (s *Store) CompleteArchiveCheck(ctx context.Context, task model.Task, path,
 		return errors.New("invalid archive verification method")
 	}
 }
+
+// BeginEarthCAREArchiveCheck keeps the original claim and refunds the unused transfer attempt.
+func (s *Store) BeginEarthCAREArchiveCheck(ctx context.Context, task model.Task, dir string) (model.Task, error) {
+	if task.SourceID != "earthcare" || task.State != "downloading" || task.Attempts < 1 || dir == "" {
+		return task, errors.New("invalid EarthCARE transfer claim")
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET state='archive_checking',relative_dir=?,attempts=attempts-1,updated_at=?
+		WHERE id=? AND source_id='earthcare' AND state='downloading' AND attempts=? AND started_at=?
+		AND relative_dir=? AND expected_size=? AND url=?`, dir, stamp(time.Now()), task.ID, task.Attempts, stamp(task.StartedAt), task.RelativeDir, task.Size, task.URL)
+	if err != nil {
+		return task, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return task, err
+	}
+	if n != 1 {
+		return task, errors.New("EarthCARE transfer claim changed")
+	}
+	task.State, task.RelativeDir = "archive_checking", dir
+	task.Attempts--
+	return task, nil
+}

@@ -128,13 +128,13 @@ func TestMAAPReadRejectsStaleInventoryAndHonorsCancellation(t *testing.T) {
 	}
 	mtime := info.ModTime().UnixNano()
 	for _, p := range []string{path, filepath.Join(root, "outside.HDR")} {
-		if _, err := AuditMAAP(t.Context(), root, p, info.Size(), mtime+1, 8<<20); err == nil {
+		if _, err := AuditEarthCARE(t.Context(), root, p, info.Size(), mtime+1, 8<<20); err == nil {
 			t.Fatal("stale inventory accepted")
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := AuditMAAP(ctx, root, path, info.Size(), mtime, 1); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := AuditEarthCARE(ctx, root, path, info.Size(), mtime, 1); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("limited read ignored cancellation: %v", err)
 	}
 }

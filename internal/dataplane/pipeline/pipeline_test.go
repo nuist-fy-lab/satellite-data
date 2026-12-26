@@ -681,3 +681,61 @@ func TestTransfersWaitForCentralAndResumePartialFile(t *testing.T) {
 		t.Fatalf("incorrect resumed transfer: %+v, content=%q, err=%v", task, got, err)
 	}
 }
+
+func TestEarthCAREFileAppearsAfterEnqueue(t *testing.T) {
+	for _, tc := range []struct{ channel, dir, name, url, collection string }{
+		{"MAAP", "EarthCARE/MAAP/Synergy/L2B/AC__CLP_2B/CB/2025/02/01/ECA_JXCB_AC__CLP_2B_20250201T054433Z_20260702T131632Z_03863D", "ECA_JXCB_AC__CLP_2B_20250201T054433Z_20260702T131632Z_03863D.h5", "https://catalog.maap.eo.esa.int/", "earthcare:JAXAL2Validated_MAAP:AC__CLP_2B"},
+		{"JAXA", "EarthCARE/JAXA/CPR+ATLID/2B.AC_CLP/vC/2025/02/01", "ECA_J_AC__CLP_2BS_20250201T0544_20250201T0556_03863D_vCb.h5", "sftp://sftp.gportal.jaxa.jp/product/Standard/EarthCARE/CPR+ATLID/2B.AC_CLP/vC/2025/02/01/", "earthcare:GPortal:AC__CLP_2B"},
+	} {
+		t.Run(tc.channel, func(t *testing.T) {
+			ctx := t.Context()
+			root := t.TempDir()
+			db, err := store.Open(filepath.Join(t.TempDir(), "tasks.sqlite3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			r := &Runtime{store: db, cfg: config.Config{ArchiveRoot: root}, provider: map[string]config.Provider{"earthcare": {Enabled: true}}}
+			spec := model.TaskSpec{Key: tc.name, SourceID: "earthcare", CollectionID: tc.collection, GranuleID: "earthcare:item", AssetID: tc.name, Name: tc.name, URL: tc.url + tc.name, RelativeDir: tc.dir, Size: 64}
+			task, _, err := r.Enqueue(ctx, spec)
+			if err != nil || task.State != "queued" {
+				t.Fatalf("enqueue %s %v", task.State, err)
+			}
+			claim, ok, err := db.ClaimTransfer(ctx, "earthcare")
+			if err != nil || !ok {
+				t.Fatalf("claim: %v %v", ok, err)
+			}
+			if got, err := r.recheckEarthCAREClaim(ctx, claim); err != nil || got.State != "downloading" {
+				t.Fatalf("missing file %s %v", got.State, err)
+			}
+			path := filepath.Join(root, tc.dir, tc.name)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			data := make([]byte, 64)
+			copy(data, "\x89HDF\r\n\x1a\n\x02\x08\x08\x00")
+			data[28] = 64
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			check, err := r.recheckEarthCAREClaim(ctx, claim)
+			if err != nil || check.State != "archive_checking" || check.Attempts != 0 || check.ID != task.ID {
+				t.Fatalf("check %+v %v", check, err)
+			}
+			if _, err := r.recheckEarthCAREClaim(ctx, claim); err == nil {
+				t.Fatal("stale claim reused")
+			}
+			result, err := transfer.ReconcileArchive(ctx, check, root, transfer.ArchiveCheck{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.CompleteArchiveCheck(ctx, check, result.Path, result.SHA256, result.Size, result.OfficialStatus); err != nil {
+				t.Fatal(err)
+			}
+			done, err := db.Task(ctx, task.ID)
+			if err != nil || done.State != "done" || done.ArchivePath != path || done.Attempts != 0 || done.OfficialChecksumStatus != model.ArchiveAdoptedLocal {
+				t.Fatalf("completion %+v %v", done, err)
+			}
+		})
+	}
+}

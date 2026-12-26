@@ -34,7 +34,7 @@ func (s *sidecar) auditMAAP(ctx context.Context, until time.Time) error {
 	var accepted, failed, stale int
 	defer func() {
 		if accepted+failed+stale > 0 {
-			slog.Info("MAAP historical audit", "local", accepted, "retry", failed, "stale", stale)
+			slog.Info("EarthCARE historical audit", "local", accepted, "retry", failed, "stale", stale)
 		}
 	}()
 	for time.Now().Before(until) {
@@ -46,14 +46,14 @@ func (s *sidecar) auditMAAP(ctx context.Context, until time.Time) error {
 			if time.Now().After(until) {
 				return nil
 			}
-			result, err := transfer.AuditMAAP(ctx, page.Root, f.Path, f.Size, f.MtimeNS, s.rate)
+			result, err := transfer.AuditEarthCARE(ctx, page.Root, f.Path, f.Size, f.MtimeNS, s.rate)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if err != nil {
 				failed++
 				if failed <= 3 {
-					slog.Warn("MAAP file deferred", "file", filepath.Base(f.Path), "error", err)
+					slog.Warn("EarthCARE file deferred", "file", filepath.Base(f.Path), "error", err)
 				}
 				if err := s.checkpointMAAP(ctx, f.Path, nil); err != nil {
 					return err
@@ -103,7 +103,7 @@ func (s *sidecar) checkpointMAAP(ctx context.Context, after string, pending []by
 
 func (s *sidecar) maapPage(ctx context.Context, after string) (earthcarearchive.AuditPage, error) {
 	var p earthcarearchive.AuditPage
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, auditEndpoint+"?after="+url.QueryEscape(after), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, auditEndpoint+"?jaxa=1&after="+url.QueryEscape(after), nil)
 	if err != nil {
 		return p, err
 	}

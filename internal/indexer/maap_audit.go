@@ -13,7 +13,11 @@ func (i *Indexer) MAAPAudit(w http.ResponseWriter, r *http.Request) {
 	root := i.sharedRoots[0]
 	switch r.Method {
 	case http.MethodGet:
-		page, err := i.store.MAAPAuditPage(r.Context(), root, r.URL.Query().Get("after"))
+		readPage := i.store.MAAPAuditPage
+		if r.URL.Query().Get("jaxa") == "1" {
+			readPage = i.store.EarthCAREAuditPage
+		}
+		page, err := readPage(r.Context(), root, r.URL.Query().Get("after"))
 		if err == nil {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(page)

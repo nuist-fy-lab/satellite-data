@@ -129,3 +129,57 @@ func checkMAAPAudit(t *testing.T, s *Store) {
 		t.Fatalf("unexpected official proof: %d %v", proofs, err)
 	}
 }
+
+func TestJAXAStandardAudit(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	root := t.TempDir()
+	const key = "earthcare:GPortal:AC__CLP_2B"
+	const name = "ECA_J_AC__CLP_2BS_20250201T0544_20250201T0556_03863D_vCb.h5"
+	const item = "earthcare:gportal:ECA_J_AC__CLP_2BS_20250201T0544_20250201T0556_03863D_vCb"
+	const dir = "CPR+ATLID/2B.AC_CLP/vC/2025/02/01"
+	const location = "sftp://sftp.gportal.jaxa.jp/product/Standard/EarthCARE/" + dir + "/" + name
+	file := filepath.Join(root, "EarthCARE/JAXA", dir, name)
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertProducts(ctx, "earthcare", []model.Product{{ProductKey: key, SourceID: "earthcare"}}); err != nil {
+		t.Fatal(err)
+	}
+	g := model.Granule{ID: item, Start: time.Date(2025, 2, 1, 5, 44, 0, 0, time.UTC), Assets: []model.Asset{{Name: name, URL: location, Size: info.Size()}}}
+	if err := s.SaveOfficialBatch(ctx, WorkBatch{Product: key, Days: []string{"2025-02-01"}}, []model.Granule{g}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, filepath.Join(root, "AC_CLP/vC/2025/02/01", name), strings.Replace(file, "/vC/", "/vD/", 1)} {
+		if _, err := s.writer.ExecContext(ctx, `INSERT INTO local_files(path,filename,size,mtime_ns,state,updated_at) VALUES(?,?,?,?,'unverified','')`, path, name, info.Size(), info.ModTime().UnixNano()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.EarthCAREAuditPage(ctx, root, "")
+	if err != nil || len(page.Files) != 1 || page.Files[0].Path != file {
+		t.Fatalf("page %+v: %v", page, err)
+	}
+	f := page.Files[0]
+	f.SHA256 = strings.Repeat("ab", 32)
+	if ok, err := s.RecordMAAPAudit(ctx, root, f); !ok || err != nil {
+		t.Fatalf("receipt %v %v", ok, err)
+	}
+	var got string
+	if err := s.db.QueryRowContext(ctx, "SELECT official_item FROM earthcare_local_archive_files WHERE path=?", file).Scan(&got); err != nil || got != item {
+		t.Fatalf("identity %q %v", got, err)
+	}
+	if page, err = s.EarthCAREAuditPage(ctx, root, ""); err != nil || len(page.Files) != 0 {
+		t.Fatalf("duplicate %+v %v", page, err)
+	}
+}
