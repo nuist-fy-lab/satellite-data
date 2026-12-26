@@ -44,6 +44,7 @@ type Server struct {
 	portalAuth    bool
 	availableGate chan struct{}
 	yearCapacity  yearCapacityCache
+	calendars     calendarCache
 	inventory     reanalysisInventoryCache
 }
 
@@ -147,6 +148,7 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 	mux.HandleFunc("GET /api/year/capacity", s.calendarCapacity)
 	mux.HandleFunc("GET /api/calendar/archive", s.archiveCalendar)
 	mux.HandleFunc("GET /api/calendar/overview", s.calendarOverview)
+	mux.HandleFunc("GET /api/calendar/stream", s.calendarStream)
 	mux.HandleFunc("GET /api/day", s.day)
 	mux.HandleFunc("GET /api/coverage/year", s.coverageYear)
 	mux.HandleFunc("GET /api/coverage/month", s.coverageMonth)

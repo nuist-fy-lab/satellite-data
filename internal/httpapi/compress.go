@@ -73,7 +73,7 @@ func appendVary(header http.Header, value string) {
 func withCompression(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		stream := strings.HasSuffix(r.URL.Path, "/stream")
-		calendar := r.URL.Path == "/api/v1/index/stream" && r.URL.Query().Get("progressive") == "1"
+		calendar := r.URL.Path == "/api/calendar/stream" || r.URL.Path == "/api/v1/index/stream" && r.URL.Query().Get("progressive") == "1"
 		if !stream || calendar {
 			appendVary(w.Header(), "Accept-Encoding")
 		}

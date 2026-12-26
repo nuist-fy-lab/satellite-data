@@ -807,3 +807,176 @@ test('returning to EarthCARE reuses pending and mounted year panels even after t
   assert.equal(h.requests.length,6);
   assert.equal(h.requests.filter(r=>r.url.startsWith('/api/year/capacity?')).length,2);
 });
+
+test('calendar stream multiplexes satellites, resumes one cursor and ignores stale years', async () => {
+  const h = harness(); family(h);
+  h.element('#year-grid').dataset.stream='/api/calendar/stream';
+  h.element('#year-product-metrics').isConnected = true;
+  h.context.loadYear();
+  const stream=h.streams[0];
+  assert.equal(h.streams.length,1);
+  const products=new URLSearchParams(stream.url.split('?')[1]).getAll('product');
+  assert.equal(products.length,3);
+  const day='2025-01-01';
+  stream.emit('calendar',{reset:true,panels:products.map(product=>({
+    product,
+    days:{[day]:{day,status:'complete'}},
+    capacity:{archived_bytes:5000,in_flight_bytes:1000,in_flight_scope:'product_year_tasks',in_flight_files:1},
+  }))},'a');
+  await new Promise(setImmediate);
+  assert.equal(h.requests.filter(r=>r.url.startsWith('/api/year/capacity?')).length,0);
+  assert.equal(h.element('#year-product-metrics').children[1].textContent,'已归档 5 kB · 在途 约 1 kB');
+  const grid=h.element('#year-grid'), cell=grid.querySelector('[data-day="2025-01-01"]');
+  assert.equal(cell.className,'c complete');
+  h.context.stopIndexStream();
+  h.context.loadYear();
+  assert.match(h.streams[1].url,/cursor=a/);
+  h.streams[1].emit('calendar',{panels:[{product:products[0],removed:[day]}]},'b');
+  assert.equal(cell.className,'c unknown');
+  assert.equal(h.run('[...state.satelliteYears.values()][0].days.size'),1);
+  h.element('#year').value='2026';
+  h.context.loadYear();
+  assert.doesNotMatch(h.streams[2].url,/cursor=/);
+  h.streams[1].emit('calendar',{panels:[{product:products[0],days:{[day]:{day,status:'complete'}}}]},'late');
+  assert.equal(h.run('state.dayState.size'),0);
+});
+
+test('all-product overview keeps cells on resume, patches capacity in place, keeps stream on sub-filter, and caches years', () => {
+  const h=harness(); family(h);
+  const grid=h.element('#year-grid');
+  grid.dataset.stream='/api/calendar/stream';
+  h.run(`state.sources=['goes16','goes18','goes19'].map(id=>({id}));
+    sourceEl.value='goes';state.selected=null;
+    rebuildFilters('source',false,{product:ALL_PRODUCTS});`);
+  h.context.loadYear();
+  const product='goes18:ABI-L1b-RadF';
+  const stream0=h.streams[0];
+  stream0.emit('calendar',{reset:true,panels:[{product,spans:[[0,2,1]],capacity:{archived_bytes:2000,in_flight_bytes:0}}]},'one');
+  const cell=grid.children[0], count=grid.replacements;
+  assert.equal(h.element('#year-product-metrics').children[1].textContent,'已归档 2 kB · 在途 0 B');
+  // Capacity-only delta does not rebuild grid cells.
+  stream0.emit('calendar',{panels:[{product,capacity:{archived_bytes:4000,in_flight_bytes:500}}]},'one-cap');
+  assert.equal(grid.children[0],cell);
+  assert.equal(grid.replacements,count);
+  assert.equal(h.element('#year-product-metrics').children[1].textContent,'已归档 4 kB · 在途 约 500 B');
+  // Local sub-filter keeps the exact same open stream and cursor (0 reconnects).
+  h.run(`satelliteEl.value='GOES-19';`);
+  h.context.loadYear();
+  assert.equal(h.streams.length,1);
+  assert.equal(stream0.closed,false);
+  assert.equal(h.element('#year-calendar').hidden,true);
+  h.run(`satelliteEl.value='';`);
+  h.context.loadYear();
+  assert.equal(h.streams.length,1);
+  assert.equal(grid.children[0].className,'c complete');
+  // Leave and return resumes with cursor.
+  h.context.stopIndexStream();
+  h.context.loadYear();
+  assert.equal(h.streams.length,2);
+  assert.match(h.streams[1].url,/cursor=one-cap/);
+  const resumedCell=grid.children[0], resumedCount=grid.replacements;
+  h.streams[1].emit('calendar',{},'one-cap');
+  h.streams[1].emit('calendar',{panels:[{product,spans:[[0,1,5],[1,2,1]]}]},'two');
+  assert.equal(grid.children[0],resumedCell);
+  assert.equal(resumedCell.className,'c missing');
+  assert.equal(grid.replacements,resumedCount);
+  assert.equal(h.requests.length,0);
+  // Year switch caches cursor and resumes on return.
+  h.element('#year').value='2026';
+  h.context.loadYear();
+  assert.equal(h.streams.length,3);
+  assert.doesNotMatch(h.streams[2].url,/cursor=/);
+  h.streams[2].emit('calendar',{reset:true,panels:[]},'y26');
+  h.element('#year').value='2025';
+  h.context.loadYear();
+  assert.equal(h.streams.length,4);
+  assert.match(h.streams[3].url,/cursor=two/);
+  assert.equal(grid.children[0].className,'c missing');
+  h.streams[3].emit('calendar',{removed:[product]},'three');
+  assert.equal(h.element('#year-calendar').hidden,true);
+});
+
+test('EarthCARE all-products detail stream renders without /api/year or capacity HTTP requests and overrides one product baseline', async () => {
+  const h=harness();
+  const grid=h.element('#year-grid');
+  grid.dataset.stream='/api/calendar/stream';
+  const metrics=h.element('#year-product-metrics');
+  metrics.isConnected=true;
+  const p1='earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B';
+  const p2='earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B';
+  h.run(`state.sources=[{id:'earthcare'}]; sourceEl.value='earthcare'; yearEl.value='2025';
+    applyCatalog([
+      {product_key:'${p1}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'ACM_CAP_2B',version:'2.0',local_covered:true,archived_revisions:{2025:['BA','BB']}},
+      {product_key:'${p2}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',version:'4.0',local_covered:true,archived_revisions:{2025:['BC','BD']}},
+    ],'earthcare',{family:'earthcare',product:ALL_PRODUCTS,year:'2025'});`);
+  await new Promise(setImmediate);
+  assert.equal(h.requests.length,0);
+  assert.equal(h.streams.length,1);
+  assert.match(h.streams[0].url,/detail=1/);
+  h.streams[0].emit('calendar',{reset:true,panels:[
+    {product:p1,revisions:['BB','BA'],days:{'2025-01-01':{day:'2025-01-01',status:'complete'},'2025-01-02':{day:'2025-01-02',status:'missing'}},capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
+    {product:p2,revisions:['BD','BC'],days:{'2025-01-01':{day:'2025-01-01',status:'complete'}},capacity:{revision_bytes:{BD:5000,BC:1000},in_flight_bytes:0}},
+  ]},'ec-1');
+  await new Promise(setImmediate);
+  assert.equal(h.requests.length,0);
+  const day1=grid.querySelector('[data-day="2025-01-01"]'), day2=grid.querySelector('[data-day="2025-01-02"]');
+  assert.equal(day1.className,'c complete');
+  assert.equal(day2.className,'c missing');
+  assert.equal(metrics.children[1].textContent,'已归档 5 kB · 全年在途 0 B');
+  const p2Panel=h.element('#satellite-year-calendars').children[0];
+  const p2Day1=p2Panel.children[1].children[0].children[1].querySelector('[data-day="2025-01-01"]');
+  // Leave and return resumes with cursor without HTTP fetches.
+  h.context.stopIndexStream();
+  h.context.loadYear();
+  assert.match(h.streams[1].url,/cursor=ec-1/);
+  // Single-day delta updates only one cell.
+  h.streams[1].emit('calendar',{panels:[{product:p1,days:{'2025-01-02':{day:'2025-01-02',status:'partial'}}}]},'ec-2');
+  assert.equal(grid.querySelector('[data-day="2025-01-01"]'),day1);
+  assert.equal(grid.querySelector('[data-day="2025-01-02"]'),day2);
+  assert.equal(day2.className,'c partial');
+  // Baseline override on p1 reconnects with rev= and updates archived capacity immediately without resetting p2.
+  const select=h.element('#year-product-baseline').children[0].children[1];
+  select.value='BA';
+  select.listeners.change();
+  assert.equal(metrics.children[1].textContent,'已归档 2 kB · 全年在途 0 B');
+  assert.equal(h.streams.length,3);
+  assert.match(h.streams[2].url,new RegExp('rev='+encodeURIComponent(p1+'=BA')));
+  assert.doesNotMatch(h.streams[2].url,/cursor=/);
+  h.streams[2].emit('calendar',{reset:true,panels:[
+    {product:p1,revisions:['BB','BA'],days:{'2025-01-01':{day:'2025-01-01',status:'no_revision'},'2025-01-02':{day:'2025-01-02',status:'partial'}},capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
+    {product:p2,revisions:['BD','BC'],days:{'2025-01-01':{day:'2025-01-01',status:'complete'}},capacity:{revision_bytes:{BD:5000,BC:1000},in_flight_bytes:0}},
+  ]},'ec-3');
+  assert.equal(day1.className,'c no_revision');
+  assert.equal(p2Panel.children[1].children[0].children[1].querySelector('[data-day="2025-01-01"]'),p2Day1);
+  assert.equal(h.requests.length,0);
+});
+
+test('band calendar resumes, caches year cursors, removes stale hourly data, and keeps SSE enabled after transient error', () => {
+  const h=harness();
+  const grid=h.element('#year-grid');
+  grid.dataset.stream='/api/calendar/stream';
+  h.context.loadYear();
+  const product=h.run('state.selected.id'), day='2025-01-01';
+  assert.match(h.streams[0].url,/bands=1/);
+  const row=[0,'complete',288,288,24,24,0,0,0,0,0,'',[[2,288,288,24,24,0,0,0,0,0,0]],2,'grid'];
+  h.streams[0].emit('calendar',{reset:true,panels:[{product,coverage:true,bands:[2],days:{[day]:row}}]},'one');
+  assert.equal(h.run('state.coverage.yearDays.size'),1);
+  h.context.stopIndexStream();
+  h.context.loadYear();
+  assert.match(h.streams[1].url,/cursor=one/);
+  h.streams[1].emit('calendar',{panels:[{product,coverage:true,removed:[day]}]},'two');
+  assert.equal(h.run('state.coverage.yearDays.size'),0);
+  // Year switch caches cursor and restores it on return.
+  h.element('#year').value='2026';
+  h.context.loadYear();
+  assert.doesNotMatch(h.streams[2].url,/cursor=/);
+  h.streams[2].emit('calendar',{reset:true,panels:[{product,coverage:true,bands:[2],days:{}}]},'y26');
+  h.element('#year').value='2025';
+  h.context.loadYear();
+  assert.match(h.streams[3].url,/cursor=two/);
+  // Transient error with readyState=2 after stream verified must not permanently delete dataset.stream.
+  h.streams[3].readyState=2;
+  h.streams[3].listeners.error();
+  assert.equal(grid.dataset.stream,'/api/calendar/stream');
+  assert.equal(h.requests.length,0);
+});

@@ -86,6 +86,55 @@ func (c *yearCapacityCache) read(ctx context.Context, key calendarCapacityKey, l
 	return entry.result, true
 }
 
+func (c *yearCapacityCache) peek(key calendarCapacityKey) (calendarCapacityResult, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || entry.expires.IsZero() || !entry.expires.After(time.Now()) {
+		return calendarCapacityResult{}, false
+	}
+	return entry.result, true
+}
+
+func (s *Server) panelCapacity(ctx context.Context, product string, year int, allowFetch bool) (*calendarCapacityResult, bool) {
+	result := calendarCapacityResult{
+		RevisionBytes: s.store.CachedRevisionBytes(product, year),
+	}
+	result.ArchivedBytes, result.ArchivePending = s.store.CachedCalendarArchiveBytes(product, year)
+	deferred := false
+	if s.downloader != nil {
+		key := calendarCapacityKey{product, year}
+		if cached, ok := s.yearCapacity.peek(key); ok {
+			result.InFlightBytes = cached.InFlightBytes
+			result.InFlightFiles = cached.InFlightFiles
+			result.InFlightScope = cached.InFlightScope
+			result.Unestimated = cached.Unestimated
+		} else if allowFetch {
+			fetched, ok := s.yearCapacity.read(ctx, key, func(ctx context.Context) calendarCapacityResult {
+				var out calendarCapacityResult
+				reserved, err := s.downloader.ReservedCapacity(ctx, product, year)
+				if err == nil {
+					out.InFlightBytes, out.Unestimated = s.store.EstimateReservedCapacity(product, reserved.KnownBytes, reserved.UnsizedFiles)
+					out.InFlightFiles = &reserved.Files
+					out.InFlightScope = "product_year_tasks"
+				}
+				return out
+			})
+			if ok {
+				result.InFlightBytes = fetched.InFlightBytes
+				result.InFlightFiles = fetched.InFlightFiles
+				result.InFlightScope = fetched.InFlightScope
+				result.Unestimated = fetched.Unestimated
+			} else {
+				deferred = true
+			}
+		} else {
+			deferred = true
+		}
+	}
+	return &result, deferred
+}
+
 func (s *Server) calendarCapacity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	product := strings.TrimSpace(r.URL.Query().Get("product"))

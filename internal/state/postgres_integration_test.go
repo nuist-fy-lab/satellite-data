@@ -114,6 +114,12 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 		len(overview[0].Spans) != 1 || overview[0].Spans[0] != [3]int{203, 204, 0} {
 		t.Fatalf("PostgreSQL calendar overview: %+v, %v", overview, err)
 	}
+	if _, err := s.CalendarOverviewRevisions(ctx, []string{"goes18", "modis", "earthcare"}, 2006); err != nil {
+		t.Fatalf("PostgreSQL calendar overview revisions: %v", err)
+	}
+	if _, err := s.CalendarProductRevisions(ctx, []string{product.ProductKey, earthCARECollection}, 2006, true); err != nil {
+		t.Fatalf("PostgreSQL calendar product revisions: %v", err)
+	}
 	start := time.Date(2006, 7, 23, 0, 0, 0, 0, time.UTC)
 	assets := []model.Asset{
 		{ID: "1", Name: "one.hdf", URL: "https://test.example.org/a/b/one.hdf?name=1", Size: 1099511627776},

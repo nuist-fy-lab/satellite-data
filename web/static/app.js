@@ -485,8 +485,14 @@ function updateCalendarRevision(product, revision) {
   if (!codes.includes(revision) && revision !== codes.join(',')) return;
   state.calendarRevisions.set(product.id + '|' + yearEl.value, revision);
   const panel = state.calendarOverview.panels.get(product.id);
-  if (allCalendarProducts() && panel) loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
-  else loadYear(true, true);
+  if (allCalendarProducts() && panel) {
+    if (calendarStreamURL()) {
+      prepareYearMetrics(panel.metrics, product, Number(yearEl.value || defaultYear()));
+      loadCalendarOverview(false, false);
+    } else {
+      loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
+    }
+  } else loadYear(true, true);
 }
 
 function appendCalendarRevisionParams(params, product) {
@@ -2016,6 +2022,276 @@ function resumeCalendar() {
   if (state.selected) return loadYear(true);
 }
 
+let calendarStreamVerified = false;
+function calendarStreamURL() {
+  return typeof EventSource !== 'undefined' && gridEl.dataset.stream;
+}
+
+// A cursor belongs to the exact mounted selection. Advance it only after
+// applying the entire event, including removals from every satellite.
+function watchCalendar(params, owner, refresh, apply) {
+  if (document.hidden || !$('#calendar-view').classList.contains('active')) return;
+  const query = new URLSearchParams(params);
+  const key = query.toString();
+  if (!refresh && state.indexStream && state.indexStreamKey === key) return;
+  stopIndexStream();
+  if (refresh) query.set('refresh', '1');
+  else if (owner.liveKey === key && owner.cursor) query.set('cursor', owner.cursor);
+  const stream = new EventSource(calendarStreamURL() + '?' + query);
+  state.indexStream = stream;
+  state.indexStreamKey = key;
+  const current = () => state.indexStream === stream;
+  const unavailable = () => {
+    if (!current()) return;
+    stopIndexStream();
+    renderCalendarFailure('年历服务暂时不可用', () => loadYear(true, false));
+  };
+  const fallback = () => {
+    if (!current()) return;
+    stopIndexStream();
+    if (!calendarStreamVerified && !owner.cursor) {
+      delete gridEl.dataset.stream;
+      loadYear(true, true);
+      return;
+    }
+    renderCalendarFailure('实时年历连接已断开', () => loadYear(true, false));
+  };
+  stream.addEventListener('calendar', event => {
+    if (!current()) return;
+    try {
+      calendarStreamVerified = true;
+      apply(JSON.parse(event.data), event.lastEventId);
+      owner.liveKey = key;
+      if (event.lastEventId) owner.cursor = event.lastEventId;
+    } catch { fallback(); }
+  });
+  stream.addEventListener('unavailable', unavailable);
+  stream.addEventListener('error', () => {
+    if (!current()) return;
+    if (owner === state.mainYear) {
+      state.indexConnection = 'reconnecting';
+      renderArchiveIndex();
+    }
+    if (stream.readyState === 2) fallback();
+  });
+  if (owner === state.mainYear) attachArchiveStream(stream, current, owner.product.id, Number(yearEl.value), true);
+}
+
+function overviewStreamParams(sources, year, earthcare) {
+  const params = new URLSearchParams({sources: sources.join(','), year});
+  if (!earthcare) return params;
+  params.set('detail', '1');
+  const revEntries = [];
+  for (const product of state.collections) {
+    const codes = calendarRevisionOptions(product);
+    const saved = state.calendarRevisions.get(product.id + '|' + year);
+    if (saved && codes.includes(saved) && saved !== codes.join(',')) revEntries.push([product.id, saved]);
+  }
+  revEntries.sort(([a], [b]) => a.localeCompare(b));
+  for (const [id, rev] of revEntries) params.append('rev', id + '=' + rev);
+  return params;
+}
+
+function watchOverview(key, filter, year, candidates, refresh) {
+  const overview = state.calendarOverview;
+  const sources = familySources(sourceEl.value).map(item => item.id);
+  if (!sources.length) { stopIndexStream(); return finishCalendarOverview(); }
+  const earthcare = sourceEl.value === 'earthcare';
+  const params = overviewStreamParams(sources, year, earthcare);
+  const streamKey = params.toString();
+  const productsMap = new Map(candidates.map(p => [p.id, p]));
+  const mounted = overview.key === key && overview.filter === filter && gridEl.dataset.overviewKey === key;
+  if (!refresh && mounted && overview.liveKey === streamKey) {
+    overview.products = productsMap;
+  } else if (!refresh && mounted && overview.liveKey !== streamKey) {
+    overview.cursor = '';
+    overview.products = productsMap;
+  } else if (!refresh && overview.key === key && overview.liveKey === streamKey && overview.cursor) {
+    overview.filter = filter;
+    overview.products = productsMap;
+    resetOverviewFrames(key, year);
+    renderOverviewBatch(overview.rows, year);
+    finishCalendarOverview();
+  } else if (!refresh && overview.cache.has(streamKey)) {
+    const cached = overview.cache.get(streamKey);
+    stopCalendarOverviewRequest();
+    Object.assign(overview, {key, filter, liveKey: streamKey, cursor: cached.cursor, rows: cached.rows, products: productsMap});
+    resetOverviewFrames(key, year);
+    renderOverviewBatch(overview.rows, year);
+    finishCalendarOverview();
+  } else {
+    stopIndexStream();
+    stopCalendarOverviewRequest();
+    if (refresh) overview.cache.delete(streamKey);
+    Object.assign(overview, {key, filter, liveKey: '', cursor: '', rows: [], products: productsMap});
+    resetOverviewFrames(key, year);
+    $('#coverage-status').textContent = '读取产品年历…';
+  }
+  watchCalendar(params, overview, refresh, (patch, cursor) => {
+    const rowsByProduct = new Map(overview.rows.map(row => [row.product, row]));
+    const changedInfo = new Map();
+    for (const panel of patch.panels || []) {
+      const oldRow = rowsByProduct.get(panel.product);
+      if (earthcare) {
+        const changedDays = new Set();
+        let daysChanged = false;
+        let daysMap;
+        if (patch.reset || !oldRow?.daysMap) {
+          daysMap = new Map(Object.entries(panel.days || {}));
+          if (oldRow?.daysMap) {
+            for (const day of oldRow.daysMap.keys()) if (!daysMap.has(day)) changedDays.add(day);
+            for (const [day, val] of daysMap) {
+              if (JSON.stringify(oldRow.daysMap.get(day)) !== JSON.stringify(val)) changedDays.add(day);
+            }
+            daysChanged = changedDays.size > 0;
+          } else {
+            daysChanged = true;
+          }
+        } else {
+          daysMap = new Map(oldRow.daysMap);
+          for (const day of panel.removed || []) {
+            if (daysMap.delete(day)) { changedDays.add(day); daysChanged = true; }
+          }
+          for (const [day, val] of Object.entries(panel.days || {})) {
+            daysMap.set(day, val);
+            changedDays.add(day);
+            daysChanged = true;
+          }
+        }
+        const product = overview.products.get(panel.product) || state.collections.find(item => item.id === panel.product);
+        if (panel.revisions !== undefined && product) {
+          product.archived_revisions = {...(product.archived_revisions || {}), [year]: panel.revisions};
+        }
+        if (panel.pending_maap !== undefined && product) {
+          const oldPending = product.pending_maap_files || {};
+          const nextPending = {};
+          for (const [day, counts] of Object.entries(oldPending)) {
+            if (!day.startsWith(year + '-')) nextPending[day] = counts;
+            else changedDays.add(day);
+          }
+          Object.assign(nextPending, panel.pending_maap);
+          for (const day of Object.keys(panel.pending_maap)) changedDays.add(day);
+          product.pending_maap_files = nextPending;
+          daysChanged = true;
+        }
+        const merged = {product: panel.product, daysMap, capacity: panel.capacity ?? oldRow?.capacity};
+        rowsByProduct.set(panel.product, merged);
+        changedInfo.set(panel.product, {row: merged, changedDays, daysChanged, capacityChanged: Boolean(panel.capacity)});
+      } else {
+        const merged = {
+          product: panel.product,
+          spans: panel.spans ?? oldRow?.spans,
+          capacity: panel.capacity ?? oldRow?.capacity,
+        };
+        rowsByProduct.set(panel.product, merged);
+        changedInfo.set(panel.product, {row: merged, spansChanged: panel.spans !== undefined, capacityChanged: Boolean(panel.capacity)});
+      }
+    }
+    const removed = patch.reset ? [...rowsByProduct.keys()].filter(id => !changedInfo.has(id)) : patch.removed || [];
+    for (const id of removed) rowsByProduct.delete(id);
+    overview.rows = [...rowsByProduct.values()];
+    if (cursor) {
+      overview.cache.delete(streamKey);
+      overview.cache.set(streamKey, {cursor, rows: overview.rows});
+      if (overview.cache.size > 8) overview.cache.delete(overview.cache.keys().next().value);
+    }
+    if (removed.some(id => overview.shown.has(id))) {
+      resetOverviewFrames(key, year);
+      renderOverviewBatch(overview.rows, year);
+    } else {
+      for (const [id, panel] of overview.panels) {
+        const info = changedInfo.get(id);
+        if (!info) continue;
+        const product = overview.products.get(id);
+        panel.row = info.row;
+        if (earthcare) {
+          if (info.daysChanged) {
+            if (!yearGrids.has(panel.grid) || yearGrids.get(panel.grid).overview) {
+              renderYearGrid(panel.grid, info.row.daysMap, year, day => queryCalendarDay(product, day), false, product);
+            } else {
+              yearGrids.get(panel.grid).days = info.row.daysMap;
+              for (const day of info.changedDays) updateCell(day, panel.grid);
+            }
+            renderYearCoverage(panel.metrics, info.row.daysMap);
+          }
+          if (info.capacityChanged) applyYearCapacity(panel.metrics, info.row.capacity);
+        } else {
+          if (info.spansChanged && info.row.spans) {
+            renderYearCoverage(panel.metrics, info.row.spans);
+            if (!panel.grid.classList.contains('placeholder-grid')) renderOverviewGrid(panel.grid, year, info.row.spans, product);
+          }
+          if (info.capacityChanged) applyYearCapacity(panel.metrics, info.row.capacity);
+        }
+      }
+      const addedRows = [...changedInfo.values()].map(info => info.row).filter(row => !overview.shown.has(row.product));
+      if (addedRows.length) renderOverviewBatch(addedRows, year);
+    }
+    finishCalendarOverview();
+  });
+}
+
+function watchSelectedCalendar(year, refresh) {
+  state.mainYear.metrics = yearMetricsEl;
+  const entries = new Map([state.mainYear, ...state.satelliteYears.values()].map(entry => [entry.product.id, entry]));
+  const params = new URLSearchParams({year});
+  for (const key of entries.keys()) params.append('product', key);
+  if (state.coverage.supported) params.set('bands', '1');
+  if (entries.size === 1) appendCalendarRevisionParams(params, state.selected);
+  const streamKey = params.toString();
+  if (!refresh && !state.mainYear.cursor) {
+    const snapshots = [...entries.values()].map(entry => state.yearSnapshots.get(entry.cacheKey));
+    if (snapshots.length && snapshots.every(snap => snap?.liveKey === streamKey && snap.cursor)) {
+      state.mainYear.liveKey = streamKey;
+      state.mainYear.cursor = snapshots[0].cursor;
+      for (const entry of entries.values()) {
+        const snap = state.yearSnapshots.get(entry.cacheKey);
+        if (snap?.capacity) {
+          entry.capacity = snap.capacity;
+          applyYearCapacity(entry.metrics, snap.capacity);
+        }
+      }
+    }
+  }
+  watchCalendar(params, state.mainYear, refresh, (patch, cursor) => {
+    for (const panel of patch.panels || []) {
+      const entry = entries.get(panel.product);
+      if (!entry) continue;
+      const hasDays = Boolean(patch.reset || panel.days || panel.removed?.length || panel.bands || panel.pending !== undefined);
+      if (hasDays) {
+        const payload = {...panel, reset: patch.reset, ready: true, days: Object.values(panel.days || {})};
+        applyCalendarUpdate(entry, year, entry === state.mainYear, payload, Boolean(patch.reset), cursor || '');
+      } else if (cursor) {
+        entry.revision = cursor;
+      }
+      if (panel.capacity) {
+        entry.capacity = panel.capacity;
+        applyYearCapacity(entry.metrics, panel.capacity);
+      }
+      if (cursor && entry.cacheKey) {
+        const existing = state.yearSnapshots.get(entry.cacheKey) || {days: entry.days};
+        state.yearSnapshots.set(entry.cacheKey, {
+          ...existing,
+          liveKey: streamKey,
+          cursor,
+          ...(entry.capacity ? {capacity: entry.capacity} : {}),
+        });
+      }
+    }
+    for (const id of patch.removed || []) {
+      const entry = entries.get(id);
+      if (!entry) continue;
+      const payload = {coverage: entry === state.mainYear && state.coverage.supported, reset: true, ready: true, days: []};
+      applyCalendarUpdate(entry, year, entry === state.mainYear, payload, true, cursor || '');
+    }
+    if (!patch.panels?.length && cursor) {
+      for (const entry of entries.values()) {
+        const existing = entry.cacheKey && state.yearSnapshots.get(entry.cacheKey);
+        if (existing) state.yearSnapshots.set(entry.cacheKey, {...existing, liveKey: streamKey, cursor});
+      }
+    }
+  });
+}
+
 function loadCalendarOverview(refresh = false, resume = false) {
   if (!$('#calendar-view').classList.contains('active')) return;
   const overview = state.calendarOverview;
@@ -2024,6 +2300,7 @@ function loadCalendarOverview(refresh = false, resume = false) {
   const candidates = calendarVisibleCollections();
   const key = family + '|' + year;
   const filter = candidates.map(item => item.id).join('|');
+  if (calendarStreamURL()) return watchOverview(key, filter, year, candidates, refresh);
   const cached = overview.cache.get(key);
   // Resuming the mounted grid is not a new query. Keep the selected
   // revisions, scroll position and capacity observers until an explicit refresh.
@@ -2132,15 +2409,14 @@ function resetOverviewFrames(key, year) {
   overview.defer = (section, paint) => { panels.set(section, paint); observer.observe(section); };
 }
 
-function loadOverviewProductCalendar(panel, product, year) {
+function loadOverviewProductCalendar(panel, product, year, background = false) {
   panel.failed = false;
   panel.request?.abort();
   const controller = new AbortController();
   panel.request = controller;
   panel.title.title = panel.title.textContent = calendarProductLabel(product);
-  clearYearMetrics(panel.metrics);
   prepareYearMetrics(panel.metrics, product, year);
-  showYearSkeleton(panel.grid);
+  if (!background) showYearSkeleton(panel.grid);
   if (panel.grid === gridEl) gridEl.dataset.overviewKey = state.calendarOverview.key;
   const params = new URLSearchParams({product: product.id, year, enqueue: '0'});
   appendCalendarRevisionParams(params, product);
@@ -2183,10 +2459,17 @@ function renderOverviewBatch(rows, year) {
         clearYearMetrics(yearMetricsEl);
         prepareYearMetrics(yearMetricsEl, product, year);
         showYearSkeleton(gridEl);
+        gridEl.dataset.overviewKey = overview.key;
       } else {
         showYearSkeleton(panel.grid);
       }
-      loadOverviewProductCalendar(panel, product, year);
+      if (row.daysMap) {
+        renderYearGrid(panel.grid, row.daysMap, year, day => queryCalendarDay(product, day), false, product);
+        renderYearCoverage(panel.metrics, row.daysMap);
+        if (row.capacity) applyYearCapacity(panel.metrics, row.capacity);
+      } else {
+        loadOverviewProductCalendar(panel, product, year);
+      }
       continue;
     }
     if (first) {
@@ -2195,16 +2478,23 @@ function renderOverviewBatch(rows, year) {
       heading.title = heading.textContent = calendarProductLabel(product);
       yearBaselineEl?.replaceChildren();
       prepareYearMetrics(yearMetricsEl, product, year);
-      renderYearCoverage(yearMetricsEl, row.spans);
-      renderOverviewGrid(gridEl, year, row.spans, product);
+      overview.panels.set(product.id, {grid:gridEl, metrics:yearMetricsEl, row});
+      if (row.spans) {
+        renderYearCoverage(yearMetricsEl, row.spans);
+        renderOverviewGrid(gridEl, year, row.spans, product);
+      }
+      if (row.capacity) applyYearCapacity(yearMetricsEl, row.capacity);
       continue;
     }
     const {section, title, grid, metrics} = createCalendarPanel(product, year, true);
-    renderYearCoverage(metrics, row.spans);
+    const panel = {grid, metrics, row};
+    overview.panels.set(product.id, panel);
+    if (row.spans) renderYearCoverage(metrics, row.spans);
+    if (row.capacity) applyYearCapacity(metrics, row.capacity);
     showYearSkeleton(grid);
     fragment.append(section);
     const paint = () => {
-      if (grid.classList.contains('placeholder-grid')) renderOverviewGrid(grid, year, row.spans, product);
+      if (grid.classList.contains('placeholder-grid') && panel.row.spans) renderOverviewGrid(grid, year, panel.row.spans, product);
     };
     title.addEventListener('focus', paint, {once:true});
     if (overview.observer) overview.defer(section, paint);
@@ -2216,6 +2506,8 @@ function renderOverviewBatch(rows, year) {
 function renderOverviewGrid(grid, year, spans, product) {
   const start = new Date(Date.UTC(year, 0, 1));
   const offset = start.getUTCDay();
+  const previous = yearGrids.get(grid)?.overview ? yearGrids.get(grid).cells : null;
+  const cells = new Map();
   const fragment = document.createDocumentFragment();
   for (const [first, end, code] of spans) {
     const indexing = Boolean(code & OVERVIEW_INDEXING);
@@ -2223,17 +2515,24 @@ function renderOverviewGrid(grid, year, spans, product) {
     for (let index = first; index < end; index++) {
       const position = index + offset;
       const day = new Date(Date.UTC(year, 0, index + 1)).toISOString().slice(0, 10);
-      const cell = createCalendarCell(day);
+      const existing = previous?.get(day);
+      const cell = existing || createCalendarCell(day);
+      cells.set(day, cell);
+      if (existing && cell.dataset.code === code + '') continue;
+      cell.dataset.code = String(code);
       cell.className = 'c ' + status + (indexing ? ' indexing' : '');
       cell.dataset.status = status;
       cell.style.gridArea = (position % 7 + 1) + '/' + (Math.floor(position / 7) + 1);
       cell.setAttribute('aria-label', day + ' · ' + statusLabels[status] + (indexing ? ' · 索引中' : ''));
-      fragment.append(cell);
+      if (!existing) fragment.append(cell);
     }
   }
-  grid.replaceChildren(fragment);
+  if (previous) {
+    for (const [day, cell] of previous) if (!cells.has(day)) cell.remove();
+    if (fragment.children.length) grid.append(fragment);
+  } else grid.replaceChildren(fragment);
   grid.classList.add('calendar-overview-grid');
-  yearGrids.set(grid, {overview: true, open: day => queryCalendarDay(product, day)});
+  yearGrids.set(grid, {overview: true, cells, open: day => queryCalendarDay(product, day)});
   finishYearFrame(grid);
 }
 
@@ -2332,8 +2631,33 @@ function coverageStatus(row, officialState, cadence, hourly = false, mode = 'gri
 
 const yearCapacityQueue = new Set();
 const yearCapacityLoads = new WeakMap();
+const yearCapacityData = new WeakMap();
 let yearCapacityObserver;
 let yearCapacityRunning = 0;
+
+function applyYearCapacity(node, data, stamp = true) {
+  if (!node || !data || !node.dataset.product) return false;
+  const {revision} = node.dataset;
+  const capacity = node.children[1];
+  if (!capacity) return false;
+  yearCapacityData.set(node, {product: node.dataset.product, year: node.dataset.year, data});
+  const bytes = revision ? revision.split(',').reduce((sum, code) => sum + data.revision_bytes?.[code], 0) : data.archived_bytes;
+  const archivedKnown = Number.isFinite(bytes);
+  const archivePending = !archivedKnown && data.archive_pending === true;
+  const archived = archivedKnown ? formatCapacity(bytes) : archivePending ? '统计中…' : '暂不可用';
+  let inFlight = Number.isFinite(data.in_flight_bytes) ? (data.in_flight_bytes > 0 ? '约 ' : '') + formatCapacity(data.in_flight_bytes) : '暂不可用';
+  if (data.unestimated_files > 0) {
+    inFlight = Number.isFinite(data.in_flight_bytes) ? '至少 ' + formatCapacity(data.in_flight_bytes) : '待估算';
+    inFlight += '（' + data.unestimated_files + ' 个文件待估）';
+  }
+  const scope = data.in_flight_scope === 'product_year_tasks' ? '当前产品和观测年下载任务' : '下载任务';
+  const fileCount = Number.isFinite(data.in_flight_files) ? '，' + data.in_flight_files + ' 个文件' : '';
+  capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为' + scope + fileCount + '。';
+  if (revision) capacity.title = `已归档为 ${revision} 的文件容量。全年在途包含本产品各版本的下载任务${fileCount}。`;
+  capacity.textContent = '已归档 ' + archived + (revision ? ' · 全年在途 ' : ' · 在途 ') + inFlight;
+  if (stamp) node.dataset.capacityAt = String(Date.now());
+  return archivePending;
+}
 
 function clearYearMetrics(node) {
   yearCapacityObserver?.unobserve(node);
@@ -2363,6 +2687,10 @@ function prepareYearMetrics(node, product, year) {
   capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为当前产品和观测年份的下载任务容量。';
   capacity.textContent = '已归档 — · 在途 —';
   node.append(progress, capacity);
+  const cachedCap = yearCapacityData.get(node);
+  if (cachedCap && cachedCap.product === product.id && cachedCap.year === String(year)) {
+    applyYearCapacity(node, cachedCap.data, false);
+  }
   if (product.pending_maap_files) {
     const total = Object.entries(product.pending_maap_files).filter(([day]) => day.startsWith(year + '-'))
       .reduce((n, [,codes]) => n + Object.values(codes).reduce((a,b) => a+b, 0), 0);
@@ -2388,6 +2716,7 @@ function prepareYearMetrics(node, product, year) {
 }
 
 function queueYearCapacity(node) {
+  if (state.indexStream && calendarStreamURL()) return;
   if (!node.isConnected || node.hidden || !node.dataset.product || yearCapacityLoads.has(node) ||
       Date.now() - Number(node.dataset.capacityAt || 0) < 60000) return;
   yearCapacityQueue.add(node);
@@ -2410,20 +2739,7 @@ function loadVisibleYearCapacity() {
     json('/api/year/capacity?' + new URLSearchParams({product, year}), {signal: controller.signal})
       .then(data => {
         if (!current() || controller.signal.aborted) return;
-        const bytes = revision ? revision.split(',').reduce((sum, code) => sum + data.revision_bytes?.[code], 0) : data.archived_bytes;
-        const archivedKnown = Number.isFinite(bytes);
-        archivePending = !archivedKnown && data.archive_pending === true;
-        const archived = archivedKnown ? formatCapacity(bytes) : archivePending ? '统计中…' : '暂不可用';
-        let inFlight = Number.isFinite(data.in_flight_bytes) ? (data.in_flight_bytes > 0 ? '约 ' : '') + formatCapacity(data.in_flight_bytes) : '暂不可用';
-        if (data.unestimated_files > 0) {
-          inFlight = Number.isFinite(data.in_flight_bytes) ? '至少 ' + formatCapacity(data.in_flight_bytes) : '待估算';
-          inFlight += '（' + data.unestimated_files + ' 个文件待估）';
-        }
-        const scope = data.in_flight_scope === 'product_year_tasks' ? '当前产品和观测年下载任务' : '下载任务';
-        const fileCount = Number.isFinite(data.in_flight_files) ? '，' + data.in_flight_files + ' 个文件' : '';
-        capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为' + scope + fileCount + '。';
-        if (revision) capacity.title = `已归档为 ${revision} 的文件容量。全年在途包含本产品各版本的下载任务${fileCount}。`;
-        capacity.textContent = '已归档 ' + archived + (revision ? ' · 全年在途 ' : ' · 在途 ') + inFlight;
+        archivePending = applyYearCapacity(node, data);
       }).catch(() => {
         if (current() && yearCapacityLoads.get(node)?.controller === controller) capacity.textContent = '容量暂不可用';
       }).finally(() => {
@@ -2589,6 +2905,7 @@ function stopIndexStream() {
 
 function ensureIndexStream(product, year, refresh = false) {
   if (typeof EventSource === 'undefined' || document.hidden || !$('#calendar-view').classList.contains('active')) return;
+  if (calendarStreamURL() && state.mainYear) return watchSelectedCalendar(year, refresh);
   const key = product + '|' + year;
   if (state.indexStream && state.indexStreamKey === key && !refresh) return;
   state.indexStream?.close();
@@ -2624,8 +2941,11 @@ function connectCalendarYear(entry, product, year, main) {
   stream.addEventListener('year', event => receive(event, true));
   stream.addEventListener('index', receive);
   stream.addEventListener('sync', receive);
-  if (!main) return stream;
+  if (main) attachArchiveStream(stream, current, product, year);
+  return stream;
+}
 
+function attachArchiveStream(stream, current, product, year, skipError = false) {
   state.indexConnection = 'connecting';
   renderArchiveIndex();
   stream.addEventListener('open', () => {
@@ -2633,11 +2953,13 @@ function connectCalendarYear(entry, product, year, main) {
     state.indexConnection = 'connected';
     renderArchiveIndex();
   });
-  stream.addEventListener('error', () => {
-    if (!current()) return;
-    state.indexConnection = 'reconnecting';
-    renderArchiveIndex();
-  });
+  if (!skipError) {
+    stream.addEventListener('error', () => {
+      if (!current()) return;
+      state.indexConnection = 'reconnecting';
+      renderArchiveIndex();
+    });
+  }
   stream.addEventListener('archive', event => {
     if (!current()) return;
     let status;
@@ -2657,7 +2979,6 @@ function connectCalendarYear(entry, product, year, main) {
     }
     renderArchiveIndex();
   });
-  return stream;
 }
 
 function setCoverageBands(bands) {
@@ -2897,6 +3218,7 @@ function loadYear(watch = true, refresh = false) {
 
   if (watch && typeof EventSource !== 'undefined') {
     if (document.hidden || !$('#calendar-view').classList.contains('active')) return;
+    if (calendarStreamURL()) return watchSelectedCalendar(year, refresh);
     ensureIndexStream(state.selected.id, year, refresh);
     for (const entry of state.satelliteYears.values()) {
       if (!entry.stream || refresh) {

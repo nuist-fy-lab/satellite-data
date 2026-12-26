@@ -3,6 +3,8 @@ package state
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -153,4 +155,106 @@ func overviewDayCode(status string, official, missing, indexing, local int, inte
 		code |= calendarIndexingFlag
 	}
 	return code
+}
+
+// CalendarOverviewRevisions checks compact day tables before repeating the
+// expensive local slot aggregation. A periodic reconciliation covers writes
+// that have not yet reached these tables.
+func (s *Store) CalendarOverviewRevisions(ctx context.Context, sources []string, year int) (map[string]string, error) {
+	if year < 1970 || year > 2100 || len(sources) == 0 {
+		return nil, errors.New("invalid calendar overview selection")
+	}
+	start := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(1, 0, 0)
+	first, last := start.Format(time.DateOnly), end.Format(time.DateOnly)
+	args := make([]any, 0, len(sources)+10)
+	for _, source := range sources {
+		args = append(args, source)
+	}
+	parts := make([]string, 0, 8)
+	for i, table := range []string{"day_summary", "official_days", "archive_day_cursor", "official_work"} {
+		stamp := []string{"updated_at", "refreshed_at", "updated_at", "updated_at"}[i]
+		parts = append(parts, fmt.Sprintf("SELECT t.product_key,%d AS kind,count(*) AS n,COALESCE(max(t.%s),'') AS stamp FROM %s t JOIN chosen c ON c.product_key=t.product_key WHERE t.day>=? AND t.day<? GROUP BY t.product_key", i, stamp, table))
+		args = append(args, first, last)
+	}
+	parts = append(parts, `SELECT collection_id,4,count(*),COALESCE(max(updated_at),'') FROM download_requests JOIN chosen c ON c.product_key=collection_id
+ WHERE state IN ('pending','discovering','retry_wait','transferring','waiting_auth') AND start_ts<? AND end_ts>? GROUP BY collection_id`)
+	args = append(args, formatTime(end), formatTime(start))
+	parts = append(parts, `SELECT '' AS product_key,5 AS kind,1 AS n,COALESCE(fingerprint,'') || '|' || COALESCE(scanned_at,'') AS stamp FROM local_scan_state WHERE id=1`)
+	if slices.Contains(sources, "earthcare") {
+		parts = append(parts, earthcareArchiveRevisionParts()...)
+	}
+	query := "WITH chosen AS (SELECT product_key FROM products WHERE source_id IN (" + strings.Repeat("?,", len(sources)-1) + "?)) " + strings.Join(parts, " UNION ALL ") + " ORDER BY 1,2"
+	return s.queryCalendarRevisions(ctx, query, args)
+}
+
+// CalendarProductRevisions checks compact day and cache tables for an explicit
+// set of product keys before repeating yearly queries.
+func (s *Store) CalendarProductRevisions(ctx context.Context, products []string, year int, bands bool) (map[string]string, error) {
+	if year < 1970 || year > 2100 || len(products) == 0 {
+		return nil, errors.New("invalid calendar product selection")
+	}
+	start := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(1, 0, 0)
+	first, last := start.Format(time.DateOnly), end.Format(time.DateOnly)
+	in := strings.Repeat("?,", len(products)-1) + "?"
+	productArgs := make([]any, len(products))
+	for i, product := range products {
+		productArgs[i] = product
+	}
+	args := make([]any, 0, (len(products)+2)*6)
+	parts := make([]string, 0, 9)
+	for i, table := range []string{"day_summary", "official_days", "archive_day_cursor", "official_work"} {
+		stamp := []string{"updated_at", "refreshed_at", "updated_at", "updated_at"}[i]
+		parts = append(parts, fmt.Sprintf("SELECT product_key,%d AS kind,count(*) AS n,COALESCE(max(%s),'') AS stamp FROM %s WHERE product_key IN (%s) AND day>=? AND day<? GROUP BY product_key", i, stamp, table, in))
+		args = append(args, productArgs...)
+		args = append(args, first, last)
+	}
+	parts = append(parts, "SELECT collection_id,4,count(*),COALESCE(max(updated_at),'') FROM download_requests WHERE collection_id IN ("+in+") AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth') AND start_ts<? AND end_ts>? GROUP BY collection_id")
+	args = append(args, productArgs...)
+	args = append(args, formatTime(end), formatTime(start))
+	parts = append(parts, `SELECT '' AS product_key,5 AS kind,1 AS n,COALESCE(fingerprint,'') || '|' || COALESCE(scanned_at,'') AS stamp FROM local_scan_state WHERE id=1`)
+	if bands {
+		parts = append(parts, "SELECT product_key,8,count(*),COALESCE(max(revision),'') FROM coverage_day_cache WHERE product_key IN ("+in+") AND day>=? AND day<? GROUP BY product_key")
+		args = append(args, productArgs...)
+		args = append(args, first, last)
+	}
+	hasEarthCARE := false
+	for _, product := range products {
+		if strings.HasPrefix(product, "earthcare:") {
+			hasEarthCARE = true
+			break
+		}
+	}
+	if hasEarthCARE {
+		parts = append(parts, earthcareArchiveRevisionParts()...)
+	}
+	query := strings.Join(parts, " UNION ALL ") + " ORDER BY 1,2"
+	return s.queryCalendarRevisions(ctx, query, args)
+}
+
+func earthcareArchiveRevisionParts() []string {
+	bucket := "CASE WHEN substr(official_item,1,15) IN ('earthcare:ECA_E','earthcare:ECA_J') AND substr(official_item,19,1)='_' THEN 'type:' || substr(official_item,20,10) ELSE '' END"
+	return []string{
+		"SELECT " + bucket + " AS product_key,6 AS kind,count(*) AS n,COALESCE(max(verified_at),'') AS stamp FROM verified_archive_files WHERE source_id='earthcare' GROUP BY " + bucket,
+		"SELECT " + bucket + " AS product_key,7 AS kind,count(*) AS n,COALESCE(max(sha256),'') AS stamp FROM earthcare_local_archive_files GROUP BY " + bucket,
+	}
+}
+
+func (s *Store) queryCalendarRevisions(ctx context.Context, query string, args []any) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var key, stamp string
+		var kind, n int
+		if err := rows.Scan(&key, &kind, &n, &stamp); err != nil {
+			return nil, err
+		}
+		out[key] += fmt.Sprintf("%d/%d/%s;", kind, n, stamp)
+	}
+	return out, rows.Err()
 }
