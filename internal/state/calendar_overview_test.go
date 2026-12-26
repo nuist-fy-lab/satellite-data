@@ -196,6 +196,15 @@ func TestCalendarRevisionsTrackChangesAndEarthCAREBuckets(t *testing.T) {
 	if !containsStampKind(withBands[""], "5/1/fp-1|2025-02-04T00:00:00Z;") {
 		t.Fatalf("missing product local_scan_state stamp: %q", withBands[""])
 	}
+
+	meta, err := s.EarthCAREArchiveMetaRevisions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta[""] != overview[""] || meta["type:AC__TC__2B"] != overview["type:AC__TC__2B"] {
+		t.Fatalf("EarthCAREArchiveMetaRevisions mismatch: meta=%+v overview_empty=%q overview_type=%q",
+			meta, overview[""], overview["type:AC__TC__2B"])
+	}
 }
 
 func containsStampKind(stamp, prefix string) bool {

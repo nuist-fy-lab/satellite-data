@@ -2553,16 +2553,20 @@ function renderOverviewGrid(grid, year, spans, product) {
   const cells = new Map();
   const fragment = document.createDocumentFragment();
   for (const [first, end, code] of spans) {
-    const indexing = Boolean(code & OVERVIEW_INDEXING);
-    const status = overviewDayStatuses[code & (OVERVIEW_INDEXING - 1)] || 'unknown';
+    const rawIndexing = Boolean(code & OVERVIEW_INDEXING);
+    const rawStatus = overviewDayStatuses[code & (OVERVIEW_INDEXING - 1)] || 'unknown';
     for (let index = first; index < end; index++) {
       const position = index + offset;
       const day = new Date(Date.UTC(year, 0, index + 1)).toISOString().slice(0, 10);
+      const outside = archiveRangeStatus(product, day);
+      const status = outside || rawStatus;
+      const indexing = !outside && rawIndexing;
+      const cellCode = outside || String(code);
       const existing = previous?.get(day);
       const cell = existing || createCalendarCell(day);
       cells.set(day, cell);
-      if (existing && cell.dataset.code === code + '') continue;
-      cell.dataset.code = String(code);
+      if (existing && cell.dataset.code === cellCode) continue;
+      cell.dataset.code = cellCode;
       cell.className = 'c ' + status + (indexing ? ' indexing' : '');
       cell.dataset.status = status;
       cell.style.gridArea = (position % 7 + 1) + '/' + (Math.floor(position / 7) + 1);
@@ -2830,7 +2834,19 @@ function renderYearCoverage(metrics, days, bandRows) {
     if (counts.has(key)) counts.set(key, counts.get(key) + days);
   };
   if (Array.isArray(days)) {
-    for (const [first, end, code] of days) count(overviewDayStatuses[code & (OVERVIEW_INDEXING - 1)], end - first);
+    const product = state.collections.find(item => item.id === metrics.dataset.product);
+    const year = Number(metrics.dataset.year || yearEl.value);
+    if (product?.source_id === 'earthcare' && (product.metadata?.local_covered === false || product.metadata?.first_day || product.metadata?.last_day)) {
+      for (const [first, end, code] of days) {
+        const status = overviewDayStatuses[code & (OVERVIEW_INDEXING - 1)];
+        for (let index = first; index < end; index++) {
+          const day = new Date(Date.UTC(year, 0, index + 1)).toISOString().slice(0, 10);
+          if (!archiveRangeStatus(product, day)) count(status);
+        }
+      }
+    } else {
+      for (const [first, end, code] of days) count(overviewDayStatuses[code & (OVERVIEW_INDEXING - 1)], end - first);
+    }
   } else if (bandRows) {
     const {band, time} = state.coverage;
     const hourly = time === 'hourly';

@@ -45,6 +45,7 @@ type Server struct {
 	availableGate chan struct{}
 	yearCapacity  yearCapacityCache
 	calendars     calendarCache
+	ecMeta        earthcareArchiveMetaCache
 	inventory     reanalysisInventoryCache
 }
 

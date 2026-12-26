@@ -261,16 +261,22 @@ func TestCalendarStreamEarthCAREDetailAndRevisionOverride(t *testing.T) {
 		t.Fatalf("expected single-day earthcare delta, got %+v", pDelta)
 	}
 
-	// Scoping with only= computes detailed days only for selected products; other revision products stay overview-only.
+	// Scoping with only= keeps both unscoped revision and unscoped non-revision EarthCARE products overview-only.
 	const otherKey = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
+	const gportalKey = "earthcare:GPortal:AC__TC__2B"
 	if err := db.UpsertProducts(t.Context(), "earthcare", []model.Product{
 		{ProductKey: ecKey, SourceID: "earthcare", DataType: "AC__TC__2B"},
 		{ProductKey: otherKey, SourceID: "earthcare", DataType: "AC__TC__2B"},
+		{ProductKey: gportalKey, SourceID: "earthcare", DataType: "AC__TC__2B"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	gOther := model.Granule{ID: "earthcare:ECA_EXBA_AC__TC__2B_20250303T100000Z_00003A", Start: time.Date(2025, 3, 3, 10, 0, 0, 0, time.UTC), Assets: []model.Asset{{Name: "ba.h5", Size: 300}}}
 	if err := db.SaveOfficialBatch(t.Context(), state.WorkBatch{Product: otherKey, Days: []string{"2025-03-03"}}, []model.Granule{gOther}); err != nil {
+		t.Fatal(err)
+	}
+	gPortal := model.Granule{ID: "earthcare:gportal:AC__TC__2B_20250304T100000Z_vBa", Start: time.Date(2025, 3, 4, 10, 0, 0, 0, time.UTC), Assets: []model.Asset{{Name: "gp.h5", Size: 400}}}
+	if err := db.SaveOfficialBatch(t.Context(), state.WorkBatch{Product: gportalKey, Days: []string{"2025-03-04"}}, []model.Granule{gPortal}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.RecordVerifiedArchiveFile(t.Context(), "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BA/2025/03/03/ba.h5", 300, 3, "cc", "earthcare", otherKey, gOther.ID, "ba.h5"); err != nil {
@@ -285,16 +291,81 @@ func TestCalendarStreamEarthCAREDetailAndRevisionOverride(t *testing.T) {
 	}
 	scoped := scope + "&only=" + url.QueryEscape(ecKey)
 	_, pScoped := readCalendarEvent(t, server.URL, scoped, "", "", "")
-	if !pScoped.Reset || len(pScoped.Panels) != 2 {
-		t.Fatalf("expected 2 panels in scoped earthcare detail, got %+v", pScoped.Panels)
+	if !pScoped.Reset || len(pScoped.Panels) != 3 {
+		t.Fatalf("expected 3 panels in scoped earthcare detail, got %+v", pScoped.Panels)
 	}
 	for _, panel := range pScoped.Panels {
 		if panel.Product == ecKey && len(panel.Days) == 0 {
 			t.Fatalf("expected detailed days for scoped product %s, got %+v", ecKey, panel)
 		}
-		if panel.Product == otherKey && (len(panel.Days) != 0 || panel.Pending != 0) {
-			t.Fatalf("expected overview-only non-pending panel for unscoped product %s, got %+v", otherKey, panel)
+		if (panel.Product == otherKey || panel.Product == gportalKey) && (len(panel.Days) != 0 || panel.Pending != 0) {
+			t.Fatalf("expected overview-only non-pending panel for unscoped product %s, got %+v", panel.Product, panel)
 		}
+	}
+	// Without only=, non-revision G-Portal product returns detailed days.
+	_, pAll := readCalendarEvent(t, server.URL, scope+"&refresh=1", "", "", "")
+	foundGPortalDetailed := false
+	for _, panel := range pAll.Panels {
+		if panel.Product == gportalKey && len(panel.Days) > 0 {
+			foundGPortalDetailed = true
+		}
+	}
+	if !foundGPortalDetailed {
+		t.Fatalf("expected detailed days for %s when only= is omitted, got %+v", gportalKey, pAll.Panels)
+	}
+
+	// Cursor resume returns immediately even when f.checked is stale.
+	srv := &Server{registry: provider.NewRegistry(), store: db}
+	feed := &calendarFeed{
+		subscribers: 1,
+		checked:     time.Now().Add(-time.Minute),
+		reconciled:  time.Now(),
+		stamps:      map[string]string{},
+		history: []*calendarView{{
+			id:     "snap-1",
+			panels: map[string]*calendarPanel{ecKey: {Product: ecKey, detailed: true, Days: map[string]json.RawMessage{"2025-03-01": json.RawMessage(`{"day":"2025-03-01","status":"complete"}`)}}},
+		}},
+	}
+	latest, old, _, recheckSoon, err := srv.calendarChanges(t.Context(), calendarQuery{sources: []string{"earthcare"}, year: 2025, detail: true}, feed, "snap-1", false, true, time.Second)
+	if err != nil || latest.id != "snap-1" || old == nil || old.id != "snap-1" || !recheckSoon {
+		t.Fatalf("expected instant cursor resume with recheckSoon=true, got latest=%+v old=%+v recheck=%v err=%v", latest, old, recheckSoon, err)
+	}
+
+	// Placeholder is immediately promoted from a finished warmPanels entry even if its stamp is slightly older.
+	stamps, err := db.CalendarOverviewRevisions(t.Context(), []string{"earthcare"}, 2025)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warmFeed := &calendarFeed{
+		subscribers: 1,
+		checked:     time.Now(),
+		reconciled:  time.Now(),
+		stamps:      stamps,
+		warmActive:  true,
+		warmPanels: map[string]warmPanelEntry{
+			ecKey: {
+				stamp: "older-stamp",
+				gen:   1,
+				panel: &calendarPanel{
+					Product:  ecKey,
+					detailed: true,
+					Days:     map[string]json.RawMessage{"2025-03-01": json.RawMessage(`{"day":"2025-03-01","status":"complete"}`)},
+				},
+			},
+		},
+		pendingWarm: map[string]uint64{ecKey: 2},
+	}
+	prevPlaceholder := &calendarView{
+		id:     "ph-1",
+		panels: map[string]*calendarPanel{ecKey: {Product: ecKey, detailed: false, Pending: 1, Spans: [][3]int{{59, 60, 1}}}},
+	}
+	promoted, deferred, err := srv.readCalendar(t.Context(), calendarQuery{sources: []string{"earthcare"}, year: 2025, detail: true}, warmFeed, prevPlaceholder, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotEC := promoted.panels[ecKey]
+	if gotEC == nil || !gotEC.detailed || gotEC.Pending != 0 || len(gotEC.Days) != 1 || !deferred {
+		t.Fatalf("expected placeholder promoted immediately from older warmPanels entry while staying deferred, got panel=%+v deferred=%v", gotEC, deferred)
 	}
 }
 

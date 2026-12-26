@@ -233,6 +233,18 @@ func (s *Store) CalendarProductRevisions(ctx context.Context, products []string,
 	return s.queryCalendarRevisions(ctx, query, args)
 }
 
+// EarthCAREArchiveMetaRevisions checks only local_scan_state (kind 5) and
+// EarthCARE archive identity tables (kinds 6 and 7) so catalog and stream
+// endpoints share the exact same cache stamps.
+func (s *Store) EarthCAREArchiveMetaRevisions(ctx context.Context) (map[string]string, error) {
+	parts := []string{
+		`SELECT '' AS product_key,5 AS kind,1 AS n,COALESCE(fingerprint,'') || '|' || COALESCE(scanned_at,'') AS stamp FROM local_scan_state WHERE id=1`,
+	}
+	parts = append(parts, earthcareArchiveRevisionParts()...)
+	query := strings.Join(parts, " UNION ALL ") + " ORDER BY 1,2"
+	return s.queryCalendarRevisions(ctx, query, nil)
+}
+
 func earthcareArchiveRevisionParts() []string {
 	bucket := "CASE WHEN substr(official_item,1,15) IN ('earthcare:ECA_E','earthcare:ECA_J') AND substr(official_item,19,1)='_' THEN 'type:' || substr(official_item,20,10) ELSE '' END"
 	return []string{

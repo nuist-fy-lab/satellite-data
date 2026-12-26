@@ -83,11 +83,20 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 	var revisions map[string]map[string][]string
 	var pending map[string]map[string]map[string]int
 	if family == "earthcare" {
-		revisions, err = s.store.ArchivedEarthCARERevisions(r.Context())
-		if err == nil {
-			pending, err = s.store.PendingMAAPFiles(r.Context())
+		metaRevs, metaErr := s.store.EarthCAREArchiveMetaRevisions(r.Context())
+		if metaErr != nil {
+			stream.failure("archive revisions unavailable")
+			return
 		}
-		if err != nil {
+		var revErr, pendingErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			pending, pendingErr = s.cachedEarthCAREPendingMAAP(r.Context(), metaRevs[""], false)
+		}()
+		revisions, revErr = s.cachedEarthCAREArchivedRevisions(r.Context(), earthcareArchiveStamp(metaRevs), false)
+		<-done
+		if revErr != nil || pendingErr != nil {
 			stream.failure("archive revisions unavailable")
 			return
 		}
