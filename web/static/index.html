@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=61">
+  <link rel="stylesheet" href="/styles.css?v=62">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -395,13 +395,20 @@
         <h2>新建下载任务</h2>
         <form id="download-submit-form" class="download-submit-form">
           <div class="download-product-picker">
-            <div class="download-picker-heading"><h3>选择产品</h3><span id="dl-selected-count">已选 0 个</span></div>
+            <div id="dl-guide" aria-label="创建下载任务">
+              <div class="dl-steps">
+                <button type="button" data-guide="0"><b>1</b>选择产品</button>
+                <button type="button" data-guide="1"><b>2</b>设置日期</button>
+                <button type="button" data-guide="2"><b>3</b>预览任务</button>
+              </div>
+              <div class="dl-direction"><span id="dl-next" role="status"></span><span id="dl-selected-count">已选 0 个</span></div>
+            </div>
             <search aria-label="筛选下载产品">
-              <div id="dl-filters" class="download-product-filters"></div>
               <div class="download-product-search">
-                <label>搜索<input id="dl-search" type="search" placeholder="卫星、产品名称或代码" autocomplete="off"></label>
+                <label>搜索<input id="dl-search" type="search" placeholder="输入卫星、产品名称或代码，例如 AC__TC__2B" autocomplete="off"></label>
                 <button id="dl-reset-filters" type="button">清空筛选</button>
               </div>
+              <div id="dl-filters" class="download-product-filters"></div>
             </search>
             <div class="download-product-panels">
               <section class="download-product-panel"><header><h3>筛选结果 <span id="dl-filtered-count">0</span></h3><label class="download-check-all"><input id="dl-select-results" type="checkbox">全选当前结果</label></header><div id="dl-product-results" class="download-product-results" aria-label="筛选结果"></div></section>
@@ -424,6 +431,7 @@
             <button type="button" id="maap-close" aria-label="关闭基线选择器">×</button>
           </header>
           <p id="maap-context"></p>
+          <div id="maap-advice" class="dl-advice" hidden></div>
           <input id="maap-search" type="search" autocomplete="off" placeholder="搜索产品代码或基线" aria-label="搜索产品代码或基线">
           <section id="maap-history" aria-label="ESA 官方基线时间线" hidden>
             <div class="maap-legend"><strong>部署时间线</strong><span class="pick">可选</span><span class="past">历史可用</span><span class="off">不可用</span></div>
@@ -668,6 +676,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=85"></script>
+  <script type="module" src="/app.js?v=86"></script>
 </body>
 </html>

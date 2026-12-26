@@ -1008,3 +1008,40 @@ button.year-product-heading:hover{color:var(--info-fg)}
   .maap-legend{gap:8px}
 }
 @media(max-height:640px){.maap-picker[open]{overflow-y:auto}.maap-picker[open]>*{flex:none}#maap-choices{max-height:55dvh}}
+
+/* Download guidance */
+.dl-steps{display:flex;align-items:center;gap:10px}
+.dl-steps button{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:10px 4px;border:0;border-bottom:2px solid var(--line);border-radius:8px 8px 0 0;background:none;font-size:13px;font-weight:600;color:var(--muted)}
+.dl-steps button:enabled{border-color:var(--primary);color:var(--good-fg)}
+.dl-steps button[aria-current=step],.dl-steps button:enabled:hover{background:#eaf6ed}
+.dl-steps b{display:grid;place-items:center;border-radius:50%;background:var(--empty);width:21px;height:21px;font-size:12px}
+.dl-steps button:enabled b{background:var(--primary);color:#fff}
+.dl-direction{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;line-height:1.55;font-size:13px;color:var(--muted)}
+#dl-selected-count{white-space:nowrap;padding:3px 9px;font-size:12px}
+#dl-filters{margin-bottom:14px}
+.dl-extra{grid-column:1/-1;min-width:0}
+.dl-extra>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--info-fg);padding:5px 0;overflow-wrap:anywhere}
+.dl-extra>summary span{font-weight:400;color:var(--muted);margin-left:10px;font-size:12px}
+.dl-extra[open]>summary{margin-bottom:8px}
+.dl-revision{margin:4px 8px 8px}
+.dl-revision .maap-trigger{max-width:100%;margin:0 0 6px}
+.dl-advice{font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.dl-advice.caution{background:var(--warn-bg);color:var(--warn-fg);border-radius:6px;padding:7px 10px}
+.dl-advice button{border:0;padding:2px 4px;background:none;color:var(--info-fg);font-weight:600;text-decoration:underline}
+#maap-advice{margin:0 24px 12px;border-left:3px solid var(--primary);padding-left:10px}
+#maap-advice.caution{border-color:var(--orange)}
+@media(max-width:540px){
+  .dl-steps{gap:4px}
+  .dl-steps button{gap:4px;font-size:12px;padding-inline:0}
+  .dl-steps b{width:17px;height:17px;font-size:10px}
+  #maap-advice{margin-inline:16px}
+  .maap-picker[open]{overflow-y:auto}
+  .maap-picker[open]>*{flex:none}
+  #maap-choices{max-height:55dvh}
+}
+.maap-choice small.risk{padding:2px 5px;border-radius:4px;color:var(--warn-fg);background:var(--warn-bg)}
+@media(max-width:540px){
+  .maap-choice{grid-template-columns:38px minmax(0,1fr) 16px;row-gap:2px}
+  .maap-choice i{grid-column:3;grid-row:1}
+  .maap-choice small{grid-column:2;justify-self:start}
+}

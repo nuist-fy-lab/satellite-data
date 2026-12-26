@@ -195,6 +195,9 @@ window.downloadFilterLayoutFixture = function() {
   try {
     refreshDownloadFilters();
     const grid=document.querySelector('.download-product-filters');
+    const extra=grid.querySelector('.dl-extra');
+    const initial=[...grid.querySelectorAll('.download-filter-field')].filter(n=>n.offsetWidth).length;
+    extra.open=true;
     const columns=getComputedStyle(grid).gridTemplateColumns.split(' ').length;
     const fields=[...grid.querySelectorAll('.download-filter-field')];
     const rows=new Map();
@@ -204,11 +207,12 @@ window.downloadFilterLayoutFixture = function() {
       if(!rows.has(key))rows.set(key,[]);
       rows.get(key).push({width:rect.width,left:rect.left});
     });
-    return {width:grid.getBoundingClientRect().width,columns,count:fields.length,
+    return {initial,width:grid.getBoundingClientRect().width,columns,count:fields.length,
       rows:[...rows.values()].map(items=>({count:items.length,
         equal:items.every(item=>Math.abs(item.width-items[0].width)<1)})),
       labels:fields.map(field=>field.firstElementChild?.textContent)};
   } finally {
+    $('.dl-extra').open=false;
     state.downloads.catalog=original;
     refreshDownloadFilters();
   }
@@ -227,6 +231,7 @@ window.earthcareFilterLayoutFixture = function() {
   state.downloads.filters = {source:new Set(['earthcare'])};
   try {
     refreshDownloadFilters();
+    $('.dl-extra').open=true;
     $('#dl-earthcare-processing_baseline').click();
     const dialog = $('#maap-picker');
     const popup = {
@@ -254,6 +259,7 @@ window.earthcareFilterLayoutFixture = function() {
   } finally {
     state.downloads.catalog = original;
     state.downloads.filters = filters;
+    $('.dl-extra').open=false;
     maapFeed = savedFeed;
     closeDownloadFilters();
     refreshDownloadFilters();
@@ -921,6 +927,7 @@ try {
         const filterLayout=await driver.executeScript('return window.downloadFilterLayoutFixture()');
         const expectedColumns=filterLayout.width<=290?1:filterLayout.width<=480?2:filterLayout.width<=780?3:5;
         assert.equal(filterLayout.columns,expectedColumns,'responsive product facets: '+JSON.stringify(filterLayout));
+        assert.equal(filterLayout.initial,5);
         assert.equal(filterLayout.count,10,'ten product facets required: '+JSON.stringify(filterLayout));
         assert.ok(filterLayout.rows.every(row=>row.equal),'facet columns have uneven widths: '+JSON.stringify(filterLayout));
         if (filterLayout.columns===5) {

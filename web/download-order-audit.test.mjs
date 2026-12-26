@@ -771,3 +771,27 @@ test('MAAP deployment bars include history but only the latest three available c
   assert.match(options,/最近三版.*data-maap-code="AE".*data-maap-code="AD".*data-maap-code="AC"/);
   assert.doesNotMatch(options,/data-maap-code="A[AB]"/);
 });
+
+test('MAAP guidance explains a partial year, keeps the manual choice and allows returning to automatic', () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare',product_key:key,processing_baselines:['BA','BC','BD'],time_profile:{kind:'observation'}};
+  const feed = {products:{AC__TC__2B:[
+    {code:'BA',valid_from:'2024-07-25'}, {code:'BC',valid_from:'2025-11-18'}, {code:'BD',valid_from:'2026-11-25'}]}};
+  h.run(`maapFeed=${JSON.stringify(feed)};state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.context.renderDownloadSelection();
+  assert.match(h.element('#dl-next').textContent,/起止日期/);
+  h.element('#dl-start').value='2025-01-01';
+  h.element('#dl-end').value='2025-12-31';
+  h.context.changeDownloadProductOption(key,'processing-baseline','BC');
+  const html=h.element('#dl-selected-products').innerHTML;
+  assert.match(html,/2025-01-01 至 2025-11-17.*尝试 BA.*改为自动/);
+  assert.equal(h.context.downloadSettings(product).processingBaseline,'BC');
+  const range = h.context.downloadProductInterval(product,h.context.downloadSettings(product));
+  const choices = h.context.maapChoiceList([product],feed,'BC',true,'',range);
+  assert.match(choices,/BD.*早于起始日.*BC.*可能缺前段/);
+  h.context.changeDownloadProductOption(key,'processing-baseline','');
+  assert.match(h.element('#dl-selected-products').innerHTML,/可能匹配 BA、BC.*多个版本/);
+  assert.match(h.element('#dl-next').textContent,/官方时间线.*预览后再确认提交/);
+  assert.equal(h.context.maapAdvice({...product,product_key:'earthcare:GPortal:AC__TC__2B'},{}),null);
+});

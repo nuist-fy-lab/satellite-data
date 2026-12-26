@@ -4193,6 +4193,52 @@ function downloadProcessingVersions(product) {
   return product.source_id === 'earthcare' && earthcareDistributor(product) === 'JAXA G-Portal' ? product.processing_versions || [] : [];
 }
 
+// A validity start can flag a likely gap. It cannot prove daily availability.
+function maapAdvice(product, settings, feed = maapFeed) {
+  const codes = downloadProcessingBaselines(product);
+  if (!codes.length) return product.source_id === 'earthcare' && product.product_key.includes('_MAAP:') ?
+    {label:'暂无可选基线', warning:true, text:'尚无可确认的基线。请换一个产品，或稍后刷新目录。'} : null;
+  const code = settings.processingBaseline;
+  const revisions = feed?.products?.[product.product_key.split(':').at(-1)];
+  const candidates = revisions?.filter(r => codes.includes(r.code)) || [];
+  const label = code || '自动 · ' + [...codes].reverse().join(' / ');
+  const advice = (text, warning = false, reset = false) => ({label, text, warning, reset});
+  if (code && !codes.includes(code)) return advice(code + ' 已不在可选范围，请重新选择。', true, true);
+  const fallback = code ? '仅下载 ' + code + '，其他基线的文件将跳过。' :
+    '检索所选日期内的可用基线。同一观测可能下载多个版本。';
+  if (!candidates.length || !settings.start || !settings.end) return advice(fallback);
+  let range;
+  try { range = downloadProductInterval(product, settings); } catch { return advice(fallback); }
+  const first = Date.parse(range.start), end = Date.parse(range.end);
+  const byStart = candidates.sort((a,b) => a.valid_from.localeCompare(b.valid_from));
+  const revision = code ? byStart.find(r => r.code === code) : byStart[0];
+  if (!revision) return advice(fallback);
+  const begin = Date.parse(revision.valid_from);
+  const prefix = feed.stale ? '按上次同步记录，' : '';
+  if (first < begin) {
+    const earlier = byStart.filter(r => Date.parse(r.valid_from) < Math.min(begin,end));
+    const until = new Date(Math.min(begin,end) - 1).toISOString().slice(0,10);
+    const gap = end <= begin ? '所选时段早于' : range.start.slice(0,10) + ' 至 ' + until + '（UTC）早于';
+    const next = earlier.length ? '更早的观测可尝试 ' + earlier.map(r => r.code).join('、') + '。' :
+      '请核对日期或查看官方时间线。';
+    return advice(prefix + gap + revision.code + ' 的观测起始日（' + revision.valid_from + ' UTC），可能缺少文件。' + next,
+      true, !!code && earlier.length > 0);
+  }
+  if (code) return advice(fallback);
+  const possible = byStart.filter(r => Date.parse(r.valid_from) < end).map(r => r.code);
+  return advice(prefix + '按观测起始日，可能匹配 ' + possible.join('、') + '。' +
+    (possible.length > 1 ? '同一观测可能下载多个版本。' : '实际供数以目录为准。'));
+}
+
+function maapProductGuide(product, settings) {
+  const tip = maapAdvice(product,settings);
+  if (!tip) return '';
+  return '<div class="dl-revision">' + (downloadProcessingBaselines(product).length ? maapTrigger(product.product_key,tip.label) : '') +
+    '<div class="dl-advice' + (tip.warning ? ' caution' : '') + '">' + esc(tip.text) +
+    (tip.reset ? ' <button type="button" data-maap-auto="' + esc(product.product_key) + '">改为自动</button>' : '') +
+    '</div></div>';
+}
+
 function maapTrigger(key, label) {
   return '<button type="button" class="maap-trigger" aria-haspopup="dialog" aria-controls="maap-picker" data-maap-key="' +
     esc(key) + '" aria-label="' + esc((key ? key.split(':').at(-1) + ' ' : '') + '处理基线 ' + label) + '"' +
@@ -4200,7 +4246,7 @@ function maapTrigger(key, label) {
     '><span>' + (key ? '处理基线' : 'MAAP') + '</span><b>' + esc(label) + '</b></button>';
 }
 
-function maapChoiceList(products, feed, value, individual, query = '') {
+function maapChoiceList(products, feed, value, individual, query = '', interval = null) {
   const types = new Map(products.map(p => [p.product_key.split(':').at(-1), p]));
   const matches = new Map();
   const search = query.trim().toUpperCase();
@@ -4212,23 +4258,26 @@ function maapChoiceList(products, feed, value, individual, query = '') {
       matches.get(choice.code).push({...choice, type});
     }
   }
-  const row = (code, title, detail, tag = '') =>
+  const row = (code, title, detail, tag = '', warn = false) =>
     '<button type="button" class="maap-choice" data-maap-code="' + esc(code) + '" aria-pressed="' + (code === value) +
     '"><span class="maap-code">' + esc(title) + '</span><span class="maap-copy">' + esc(detail) + '</span>' +
-    (tag ? '<small>' + esc(tag) + '</small>' : '') + '<i aria-hidden="true"></i></button>';
+    (tag ? '<small' + (warn ? ' class="risk"' : '') + '>' + esc(tag) + '</small>' : '') + '<i aria-hidden="true"></i></button>';
   if (!matches.size) return '<p class="maap-empty">' + (search ? '没有匹配的产品或基线' : '此产品暂无可下载的基线') + '</p>';
   const entries = [...matches].reverse();
   if (types.size > 1) entries.sort(([a], [b]) => b.localeCompare(a));
   const all = query ? '' : row('', individual ? '自动' : '全部', individual ?
-    '包含最近三版中可下载的文件' : '不限基线，每种产品最多三版');
+    '查询最近三版，可能包含同一观测的多个版本' : '按产品查询，最多三版。已选产品的单独设置保留');
   return all + entries.map(([code, group], i) => {
     const item = group[0];
     const single = types.size === 1;
     const dates = item.deployment ? '部署 ' + item.deployment + ' · 官方观测起始日 ' + item.valid_from : '';
+    const begin = Date.parse(item.valid_from);
+    const risk = interval && single && Date.parse(interval.start) < begin ?
+      (Date.parse(interval.end) <= begin ? '早于起始日' : '可能缺前段') : '';
     const names = group.map(r => r.type).sort();
     const detail = single ? dates || item.type : group.length === 1 ? [item.type, dates].filter(Boolean).join(' · ') :
       names.slice(0, 4).join('、') + (names.length > 4 ? ' 等' : '');
-    return row(code, code, detail, single ? (!i && !search ? '最新' : '') : group.length + ' 种');
+    return row(code, code, detail, risk || (single ? (!i && !search ? '最新' : '') : group.length + ' 种'), !!risk);
   }).join('');
 }
 
@@ -4287,6 +4336,16 @@ function openMAAPPicker(trigger) {
   input.hidden = types.size <= 1;
   const render = () => {
     const focused = document.activeElement?.dataset?.maapCode;
+    const advice = $('#maap-advice');
+    const settings = key && products[0] && downloadSettings(products[0]);
+    const tip = settings && maapAdvice(products[0],settings);
+    let interval;
+    if (settings?.start && settings.end) {
+      try { interval = downloadProductInterval(products[0],settings); } catch { /* Date editor reports invalid input. */ }
+    }
+    advice.hidden = false;
+    advice.className = 'dl-advice' + (tip?.warning ? ' caution' : '');
+    advice.textContent = tip?.text || '想尽量找全数据，保留“全部”。需要统一处理版本时，再指定基线。';
     const timeline = maapTimeline(types, maapFeed, input.value);
     $('#maap-history').hidden = !timeline;
     if (timeline) {
@@ -4295,7 +4354,7 @@ function openMAAPPicker(trigger) {
       chart.scrollTop = 0;
       detail.textContent = '点选色块查看详情 · 官方图表截至 ' + timeline.end;
     }
-    list.innerHTML = maapChoiceList(products, maapFeed, value, !!key, input.value);
+    list.innerHTML = maapChoiceList(products, maapFeed, value, !!key, input.value, interval);
     if (focused != null) (list.querySelector('[data-maap-code="' + focused + '"]') || $('#maap-close')).focus({preventScroll:true});
     const synced = maapFeed?.checked_at;
     const official = [...types].filter(t => maapFeed?.products?.[t]).length;
@@ -4344,6 +4403,7 @@ function openMAAPPicker(trigger) {
       }
     }
     if (changed) refreshDownloadFilters();
+    else if (key) renderDownloadSelection();
     render();
   }).catch(() => { if (!controller.signal.aborted) $('#maap-sync').textContent = '同步暂不可用 · 使用缓存'; });
 }
@@ -4412,11 +4472,13 @@ function refreshDownloadFilters() {
   const opened = new Set([...(holder.querySelectorAll?.('details[open]') || [])].map(node => node.dataset.filter));
   let items = state.downloads.catalog;
   const controls = [];
+  let primaryCount = 0;
   const explanations = {
     temporal: '时间组织形式：固定时次、时间覆盖区间或周期产品。时间覆盖区间指单个文件对应的起止时间。',
     time_semantic: '产品类别：按观测、反演、合成、累计、统计等科学数据处理性质分类。',
   };
   for (const [id, name, field] of dlStages) {
+    if (id === 'distributor') primaryCount = controls.length;
     const earthcareOnly = items.length > 0 && items.every(product => product.source_id === 'earthcare');
     const label = id === 'version' && earthcareOnly ? '目录版本' : name;
     const values = uniqueSorted(items.flatMap(product => downloadFilterValues(id, product, field)));
@@ -4451,7 +4513,14 @@ function refreshDownloadFilters() {
       '</div></details></div>');
     if (selected.size) items = items.filter(product => downloadFilterValues(id, product, field).some(value => selected.has(value)));
   }
-  holder.innerHTML = controls.join('');
+  const extra = controls.splice(primaryCount);
+  const active = dlStages.slice(dlStages.findIndex(([id]) => id === 'distributor')).filter(([id]) => state.downloads.filters[id]?.size).map(([id,label]) =>
+    label + ' ' + [...state.downloads.filters[id]].join('、'));
+  const expanded = holder.querySelector?.('.dl-extra')?.open;
+  holder.innerHTML = controls.join('') + (extra.length ?
+    '<details class="dl-extra"' + (expanded ? ' open' : '') + '><summary>更多筛选<span>' +
+    esc(active.join(' · ') || (items.some(p => p.source_id === 'earthcare') ? '渠道、集合、基线与版本' : '版本、区域、分辨率与时间')) +
+    '</span></summary><div class="download-product-filters">' + extra.join('') + '</div></details>' : '');
   if (focus) {
     const {downloadFilter, downloadFilterClear} = focus.dataset;
     if (downloadFilter === 'processing_baseline' || downloadFilter === 'processing_version') {
@@ -4541,7 +4610,7 @@ function downloadProductRow(product, selected = false, grouped = false) {
   const description = downloadProductCopy(fields, name, earthcareCollection(product) || product.official_id || name);
   if (selected) return '<div class="download-selected-item"><div class="download-selected-product">' + description +
     '<button type="button" data-download-remove="' + esc(product.product_key) + '" aria-label="移除 ' + esc(heading) + '">×</button></div>' +
-    (downloadProcessingBaselines(product).length ? maapTrigger(product.product_key, settings.processingBaseline || '自动 · 最近三版') : '') +
+    maapProductGuide(product, settings) +
     downloadProductOptions(product) + '</div>';
   return '<label class="download-product-row"><input type="checkbox" data-download-product="' + esc(product.product_key) + '"' +
     (state.downloads.selectedProducts.has(product.product_key) ? ' checked' : '') + '>' + description + '</label>';
@@ -4622,6 +4691,33 @@ function downloadResultChoices(groups) {
   });
 }
 
+function guideDownload(selected, matches) {
+  let issue = '';
+  for (const product of selected) {
+    const settings = downloadSettings(product);
+    if (!settings.start || !settings.end) {
+      issue = settings.customTime ? '展开该产品的时间设置，补齐单独日期。' : '设置统一起止日期，结束日也会包含在内。';
+      break;
+    }
+    try { downloadProductInterval(product,settings); }
+    catch (error) { issue = downloadProductName(product) + ' · ' + error.message; break; }
+  }
+  const step = !selected.length ? 0 : issue ? 1 : 2;
+  for (const button of document.querySelectorAll('[data-guide]')) {
+    const index = Number(button.dataset.guide);
+    button.disabled = index > step;
+    button.setAttribute('aria-current', index === step ? 'step' : 'false');
+    button.querySelector('b').textContent = index < step ? '✓' : index + 1;
+  }
+  const hint = !selected.length ? (matches || state.downloads.catalogLoading ?
+    '输入产品代码直接搜索，或按卫星、传感器逐步缩小范围。' : '没有匹配结果。清空筛选后，可尝试只输入产品代码。') :
+    issue || (selected.some(p => downloadProcessingBaselines(p).length) ?
+      '点击已选产品的处理基线，可查看官方时间线。预览后再确认提交。' :
+      '预览中可核对产品、日期和预计容量。确认后才会提交。');
+  const next = $('#dl-next');
+  if (next.textContent !== hint) next.textContent = hint;
+}
+
 let dlRenderSeq = 0;
 function renderDownloadSelection() {
   const seq = ++dlRenderSeq;
@@ -4632,6 +4728,7 @@ function renderDownloadSelection() {
   $('#dl-filtered-count').textContent = String(groups.length);
   $('#dl-selected-count').textContent = '已选 ' + selected.length + ' 个';
   $('#dl-basket-count').textContent = String(selected.length);
+  guideDownload(selected,groups.length);
   const resultsEl = $('#dl-product-results');
   const openedGroups = new Set([...(resultsEl.querySelectorAll?.('[data-download-family][open]') || [])]
     .map(node => node.dataset.downloadFamily));
@@ -4662,7 +4759,7 @@ function renderDownloadSelection() {
   }
   const opened = new Set([...($('#dl-selected-products').querySelectorAll?.('details[open]') || [])].map(node => node.dataset.downloadOptions));
   $('#dl-selected-products').innerHTML = selected.map(product => downloadProductRow(product, true)).join('') ||
-    '<div class="download-picker-empty">尚未选择产品</div>';
+    '<div class="download-picker-empty">勾选产品后，可在这里统一设置日期，或单独调整每个产品。</div>';
   for (const editor of $('#dl-selected-products').querySelectorAll?.('details') || []) if (opened.has(editor.dataset.downloadOptions)) editor.open = true;
   const checked = choices.filter(product => state.downloads.selectedProducts.has(product.product_key)).length;
   $('#dl-select-results').checked = choices.length > 0 && checked === choices.length;
@@ -4925,7 +5022,6 @@ function downloadProductOptions(product) {
   const summary = [settings.start && settings.end ? downloadEntryPeriod({product, settings, zone}) : '待选日期',
     granuleCount ? granuleCount + ' 个实际可用场景' : profile.kind === 'scan' ? (settings.mode === 'custom' ? settings.custom || '指定时次' : ({all: downloadAllTimesLabel(profile), hourly: '每小时整点', synoptic: '00 / 06 / 12 / 18'})[settings.mode]) : '',
     product.bands?.length ? downloadBandLabel(product, settings.band) : '',
-    settings.processingBaseline ? '处理基线 ' + settings.processingBaseline : '',
     settings.processingVersion ? '处理版本 ' + settings.processingVersion : '',
     settings.relatedCollections && !product.shared_asset_family ? '查询同产品各集合' : ''].filter(Boolean).join(' · ');
   const type = ['observation', 'orbit'].includes(profile.kind) || (profile.kind === 'scan' && settings.customTime) ? 'datetime-local' : profile.kind === 'monthly' ? 'month' : profile.kind === 'annual' ? 'number' : 'date';
@@ -5138,6 +5234,14 @@ async function loadDownloadCatalog() {
     if (ticket !== state.downloads.loading) return;
     if (!started) state.downloads.catalog = [];
     state.downloads.catalogReady = true;
+    if (state.downloads.catalog.some(p => downloadProcessingBaselines(p).length)) {
+      const current = maapFeed;
+      json('/api/v1/downloads/maap-baselines').then(feed => {
+        if (ticket !== state.downloads.loading || current !== maapFeed || !feed?.products) return;
+        maapFeed = feed;
+        renderDownloadSelection();
+      }).catch(() => {}); // Catalogue codes remain usable without the timeline.
+    }
   } catch (error) {
     if (ticket === state.downloads.loading) $('#dl-submit-status').textContent = '产品目录读取失败：' + error.message;
   } finally {
@@ -5396,14 +5500,16 @@ function downloadSubmissionSummary(snapshot) {
     entries.map(entry => { const {product, band, times, settings} = entry; const version=productVersion(product);
       const shared = product.shared_asset_family && !settings?.exactCollection;
       const channel = earthcareDistributor(product);
+      const tip = settings && maapAdvice(product,settings);
       return '<li><strong>' + esc([product.satellite, product.data_type, version && !shared ? (product.source_id === 'earthcare' ? '目录版本 ' : '版本 ') + version : ''].filter(Boolean).join(' · ')) +
       '</strong><span>' + esc(shared ? downloadCommonProductName(product) : downloadProductName(product)) + '</span><span>' + esc(downloadEntryPeriod(entry)) + '</span>' +
       (channel ? '<span>' + esc([channel, settings?.relatedCollections ? '同产品各集合' : earthcareCollectionOption(product)].filter(Boolean).join(' · ')) + '</span>' : '') +
       '<span>' + esc(entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone)) +
       (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') +
-      (settings?.processingBaseline ? ' · 处理基线 ' + esc(settings.processingBaseline) : '') +
+      (tip ? ' · 处理基线 ' + esc(tip.label) : '') +
       (settings?.processingVersion ? ' · 处理版本 ' + esc(settings.processingVersion) : '') +
-      '</span><span class="download-confirm-product-capacity">正在估算容量…</span>' +
+      '</span>' + (tip ? '<span class="dl-advice' + (tip.warning ? ' caution' : '') + '">' + esc(tip.text) + '</span>' : '') +
+      '<span class="download-confirm-product-capacity">正在估算容量…</span>' +
       (entry.granules?.length ? '<details><summary>场景明细</summary><div class="download-confirm-granules">' + entry.granules.map(item => '<div>' + esc(downloadGranuleTime(item.start, entry.zone)) + '</div>').join('') + '</div></details>' : '') + '</li>'; }).join('') + '</ul>';
 }
 
@@ -7138,7 +7244,31 @@ function bind() {
     loadDownloads(true, true);
   });
   $('#dl-timezone').addEventListener('change', event => setDownloadTimezone(event.target.value));
+  $('#dl-guide').addEventListener('click', event => {
+    const step = event.target.closest('[data-guide]')?.dataset.guide;
+    if (step === '0') $('#dl-search').focus();
+    if (step === '1') {
+      const custom = selectedDownloadProducts().find(p => {
+        const settings = downloadSettings(p);
+        if (!settings.customTime) return false;
+        try { downloadProductInterval(p,settings); return false; } catch { return true; }
+      });
+      const editor = custom && [...document.querySelectorAll('[data-download-options]')].find(n => n.dataset.downloadOptions === custom.product_key);
+      if (editor) {
+        editor.open = true;
+        editor.querySelector('summary').focus();
+      } else ($('#dl-start').value && !$('#dl-end').value ? $('#dl-end') : $('#dl-start')).focus();
+    }
+    if (step === '2') $('#dl-submit').click();
+  });
   $('#download-submit-form').addEventListener('click', event => {
+    const reset = event.target.closest('[data-maap-auto]');
+    if (reset) {
+      const key = reset.dataset.maapAuto;
+      changeDownloadProductOption(key, 'processing-baseline', '');
+      [...document.querySelectorAll('[data-maap-key]')].find(n => n.dataset.maapKey === key)?.focus({preventScroll:true});
+      return;
+    }
     const trigger = event.target.closest('[data-maap-key]');
     if (trigger) openMAAPPicker(trigger);
   });
