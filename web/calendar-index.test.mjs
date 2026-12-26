@@ -733,6 +733,7 @@ test('EarthCARE calendar uses only this UTC year’s archived revisions and keep
   assert.equal(h.context.hasCalendarRevision({...product, archived_revisions:{}}), false);
   h.element('#year').value = '2026';
   assert.equal(h.context.selectedCalendarRevision(product), 'DB');
+  assert.equal(h.context.calendarRevisionControl(product).children[0].textContent, '2026 年仅归档');
   assert.equal(h.context.calendarRevisionControl(product).children[1].textContent, 'DB');
   assert.equal(h.context.hasCalendarRevision(jaxa), false);
   assert.equal(h.context.dayTip('2026-01-01', new Map([['2026-01-01',{status:'no_revision'}]]),product).includes('待索引'), false);
@@ -969,6 +970,8 @@ test('EarthCARE all-products detail stream renders without /api/year or capacity
   assert.equal(h.streams.length,3);
   assert.match(h.streams[2].url,new RegExp('rev='+encodeURIComponent(p1+'=BA')));
   assert.doesNotMatch(h.streams[2].url,/cursor=/);
+  assert.equal(grid.style.visibility,'hidden');
+  assert.equal(metrics.children[0].textContent,'正在加载基线 BA…');
   // Intermediate pending placeholder (no spans) keeps aria-busy and drops previous baseline daysMap.
   h.streams[2].emit('calendar',{reset:true,panels:[
     {product:p1,revisions:['BB','BA'],pending:1,capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
@@ -977,10 +980,12 @@ test('EarthCARE all-products detail stream renders without /api/year or capacity
   ]},'ec-3a');
   assert.equal(grid.getAttribute('aria-busy'),'true');
   assert.equal(grid.classList.contains('calendar-overview-grid'),false);
+  assert.equal(grid.style.visibility,'hidden');
   // Ready BA payload replaces daysMap cleanly (day3 absent -> unknown) and clears aria-busy.
   h.streams[2].emit('calendar',{panels:[
     {product:p1,revisions:['BB','BA'],days:{'2025-01-01':{day:'2025-01-01',status:'no_revision'}},capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
   ]},'ec-3');
+  assert.equal(grid.style.visibility,'');
   assert.equal(day1.className,'c no_revision');
   assert.equal(day2.className,'c unknown');
   assert.equal(grid.getAttribute('aria-busy'),'false');

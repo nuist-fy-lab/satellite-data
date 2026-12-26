@@ -474,6 +474,10 @@ function calendarRevisionControl(product, onChange) {
     wrap.append(select);
   } else {
     const value = document.createElement('b');
+    if (options.length === 1) {
+      label.textContent = yearEl.value + ' 年仅归档';
+      wrap.title = yearEl.value + ' 年只归档了一个' + calendarRevisionLabel(product) + '，可切换年份查看其他归档记录';
+    }
     value.textContent = options[0] || '待识别';
     wrap.append(value);
   }
@@ -488,7 +492,11 @@ function updateCalendarRevision(product, revision) {
   if (allCalendarProducts() && panel) {
     if (calendarStreamURL()) {
       panel.grid.setAttribute('aria-busy', 'true');
+      panel.grid.style.visibility = 'hidden';
       prepareYearMetrics(panel.metrics, product, Number(yearEl.value || defaultYear()));
+      const progress = panel.metrics.children[0];
+      progress.setAttribute('role', 'status');
+      progress.textContent = '正在加载' + (revision.includes(',') ? '全部归档' : calendarRevisionLabel(product) + ' ' + revision) + '…';
       loadCalendarOverview(false, false);
     } else {
       loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
@@ -1986,6 +1994,7 @@ function archiveRangeStatus(product, day) {
 }
 
 function showYearSkeleton(grid) {
+  grid.style.visibility = '';
   yearGrids.delete(grid);
   delete grid.dataset.overviewKey;
   grid.classList.remove('calendar-overview-grid', 'calendar-ready', 'coverage-year');
@@ -1995,6 +2004,7 @@ function showYearSkeleton(grid) {
 }
 
 function finishYearFrame(grid) {
+  grid.style.visibility = '';
   if (grid.classList.contains('placeholder-grid')) {
     grid.classList.remove('placeholder-grid');
     grid.classList.add('calendar-ready');
@@ -2279,9 +2289,10 @@ function watchOverview(key, filter, year, candidates, refresh) {
               for (const day of info.changedDays) updateCell(day, panel.grid);
             }
             renderYearCoverage(panel.metrics, info.row.daysMap);
-            panel.grid.setAttribute('aria-busy', 'false');
+            finishYearFrame(panel.grid);
           } else if (info.row.daysMap && !info.row.pending) {
-            panel.grid.setAttribute('aria-busy', 'false');
+            if (panel.grid.style.visibility === 'hidden') renderYearCoverage(panel.metrics, info.row.daysMap);
+            finishYearFrame(panel.grid);
           } else if (info.row.pending) {
             if (info.spansChanged && info.row.spans?.length) {
               renderYearCoverage(panel.metrics, info.row.spans);
@@ -2626,8 +2637,8 @@ function renderOverviewGrid(grid, year, spans, product) {
 function finishCalendarOverview() {
   const overview = state.calendarOverview;
   const firstPending = [...overview.panels.values()].some(panel => panel.grid === gridEl && panel.row?.pending && !panel.row?.spans?.length);
-  finishYearFrame(gridEl);
   if (firstPending) gridEl.setAttribute('aria-busy', 'true');
+  else finishYearFrame(gridEl);
   if (sourceEl.value === 'earthcare') {
     const year = Number(yearEl.value);
     const pending = [...overview.products.values()].filter(p => !overview.shown.has(p.id) &&

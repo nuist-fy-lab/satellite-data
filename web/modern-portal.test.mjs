@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -8,6 +9,11 @@ const loginHTML = await readFile(new URL('./static/login.html', import.meta.url)
 const iconsSVG = await readFile(new URL('./static/icons.svg', import.meta.url), 'utf8');
 const appSource = await readFile(new URL('./static/app.js', import.meta.url), 'utf8');
 const appNoBoot = appSource.replace(/\nboot\(\);\s*$/, '\n');
+
+test('immutable app script URL matches the deployed JavaScript content', () => {
+  const version = createHash('sha256').update(appSource).digest('hex').slice(0, 12);
+  assert.equal(indexHTML.match(/src="\/app\.js\?v=([^"]+)"/)?.[1], version);
+});
 
 function createHarness({pathname = '/', fetchImpl, hasEventSource = true} = {}) {
   const elements = new Map();
