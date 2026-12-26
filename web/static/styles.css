@@ -162,6 +162,7 @@ main.calendar-wide{width:100%}
 .month-day.indexing .month-ring{animation:pulse 1.8s ease-in-out infinite}
 .c.spacer{visibility:hidden}
 .c.outside{background:#f7f9fb;outline:0}
+.c.pending-maap{box-shadow:inset 0 0 0 2px #8555bb}
 .c.no_revision{background:#eef2f6;outline:0}
 .c[data-day]{cursor:pointer}
 .c[data-day]:hover{outline:2px solid #57606a;outline-offset:1px}

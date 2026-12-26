@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 )
@@ -33,17 +34,33 @@ func ReconcileArchive(ctx context.Context, task model.Task, archiveRoot string, 
 	if err := taskURL(task); err != nil {
 		return PromoteResult{}, err
 	}
+	return checkExisting(ctx, archiveRoot, filepath.Join(task.RelativeDir, task.Name), task.Size, check, nil, 0)
+}
+
+// AuditMAAP reads an inventory file locally. The control plane validates
+// catalogue identity before dispatch and checks it again before accepting it.
+func AuditMAAP(ctx context.Context, root, path string, size, mtimeNS, rate int64) (PromoteResult, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(rel, "EarthCARE/MAAP/") || size <= 0 || size == math.MaxInt64 || rate <= 0 {
+		return PromoteResult{}, &IntegrityError{Detail: "invalid MAAP inventory file"}
+	}
+	return checkExisting(ctx, root, rel, size, ArchiveCheck{}, &mtimeNS, rate)
+}
+
+func checkExisting(ctx context.Context, archiveRoot, relative string, size int64, check ArchiveCheck, mtimeNS *int64, rate int64) (PromoteResult, error) {
 	root, err := os.OpenRoot(archiveRoot)
 	if err != nil {
 		return PromoteResult{}, err
 	}
 	defer root.Close()
-	relative := filepath.Join(task.RelativeDir, task.Name)
 	info, err := root.Lstat(relative)
 	if err != nil {
 		return PromoteResult{}, err
 	}
-	if !info.Mode().IsRegular() || info.Size() != task.Size {
+	if mtimeNS != nil && info.ModTime().UnixNano() != *mtimeNS {
+		return PromoteResult{}, &IntegrityError{Detail: "archive inventory timestamp changed"}
+	}
+	if !info.Mode().IsRegular() || info.Size() != size {
 		return PromoteResult{}, &IntegrityError{Detail: "archive file type or size disagrees with the task"}
 	}
 	local, err := root.Open(relative)
@@ -74,11 +91,12 @@ func ReconcileArchive(ctx context.Context, task model.Task, archiveRoot string, 
 		}
 	}
 	digest := sha256.New()
-	count, err := io.CopyBuffer(progressWriter{digest, func(n int64) {
+	writer := progressWriter{digest, func(n int64) {
 		if check.OnProgress != nil && n > 0 {
 			check.OnProgress(n)
 		}
-	}}, io.LimitReader(local, info.Size()+1), make([]byte, transferBufferSize))
+	}}
+	count, err := copyArchive(ctx, writer, io.LimitReader(local, info.Size()+1), rate)
 	if err != nil {
 		return PromoteResult{}, err
 	}
@@ -150,4 +168,38 @@ func checkHDF5Archive(file io.ReaderAt, size int64) error {
 		return &IntegrityError{Detail: "EarthCARE HDF5 end-of-file address differs from the archive size"}
 	}
 	return nil
+}
+
+func copyArchive(ctx context.Context, w io.Writer, src io.Reader, rate int64) (int64, error) {
+	if rate <= 0 {
+		return io.CopyBuffer(w, src, make([]byte, transferBufferSize))
+	}
+	start := time.Now()
+	buf := make([]byte, transferBufferSize)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		n, err := src.Read(buf)
+		if n > 0 {
+			if _, e := w.Write(buf[:n]); e != nil {
+				return total, e
+			}
+			total += int64(n)
+			if wait := time.Duration(float64(total)/float64(rate)*float64(time.Second)) - time.Since(start); wait > 0 {
+				select {
+				case <-ctx.Done():
+					return total, ctx.Err()
+				case <-time.After(wait):
+				}
+			}
+		}
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
+	}
 }

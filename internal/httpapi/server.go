@@ -557,10 +557,10 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("related collections unavailable for product"))
 		return
 	}
-	selection, err := (downloadfilter.Selection{
+	selection, err := s.store.DownloadSelection(payload.Source, payload.Collection, downloadfilter.Selection{
 		Band: payload.Band, Times: payload.Times, Scenes: payload.Scenes,
 		RelatedCollections: payload.RelatedCollections, ProcessingBaseline: payload.ProcessingBaseline, ProcessingVersion: payload.ProcessingVersion,
-	}).Normalize(payload.Source, payload.Collection)
+	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -681,7 +681,7 @@ func (s *Server) downloadCatalog(w http.ResponseWriter, r *http.Request) {
 		product = provider.NormalizeProduct(product)
 		item := option{Product: product, Bands: []downloadfilter.Band{}, OrderMode: "archive", TimeProfile: producttime.Resolve(product), VersionAlternatives: variants[product.ProductKey], AvailableGranules: availableGranuleProduct(product.SourceID, product.ProductKey)}
 		if product.SourceID == "earthcare" {
-			item.ProcessingBaselines = s.store.EarthCAREBaselines(product.ProductKey)
+			item.ProcessingBaselines = s.store.MAAPDownloadBaselines(product.ProductKey)
 			item.ProcessingVersions = s.store.EarthCAREProcessingVersions(product.ProductKey)
 		}
 		if family := earthcare.CollectionFamily(product.ProductKey); family != "" && families[family] > 1 {

@@ -183,10 +183,10 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 			writeError(w, http.StatusBadRequest, errors.New("related collections unavailable for product"))
 			return
 		}
-		selection, err := (downloadfilter.Selection{
+		selection, err := s.store.DownloadSelection(source, key, downloadfilter.Selection{
 			Band: band, Times: times, Scenes: scenes, GranuleIDs: granuleIDs,
 			RelatedCollections: options.RelatedCollections, ProcessingBaseline: options.ProcessingBaseline, ProcessingVersion: options.ProcessingVersion,
-		}).Normalize(source, key)
+		})
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return

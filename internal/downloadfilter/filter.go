@@ -105,6 +105,7 @@ type Selection struct {
 	Scenes             map[string][]string `json:"scenes,omitempty"`
 	GranuleIDs         []string            `json:"granule_ids,omitempty"`
 	RelatedCollections bool                `json:"related_collections,omitempty"`
+	AllowedBaselines   []string            `json:"allowed_baselines,omitempty"`
 	ProcessingBaseline string              `json:"processing_baseline,omitempty"`
 	ProcessingVersion  string              `json:"processing_version,omitempty"`
 }

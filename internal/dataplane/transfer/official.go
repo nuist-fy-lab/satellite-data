@@ -338,29 +338,8 @@ func VerifyArchivedFile(filename string, checks []OfficialChecksum, bandwidthByt
 		writers = append(writers, h)
 	}
 	writer := io.MultiWriter(writers...)
-	buffer := make([]byte, 256<<10)
-	started := time.Now()
-	var readTotal int64
-	for {
-		n, readErr := file.Read(buffer)
-		if n > 0 {
-			if _, err := writer.Write(buffer[:n]); err != nil {
-				return "", err
-			}
-			readTotal += int64(n)
-			if bandwidthBytesPerSecond > 0 {
-				minimumElapsed := time.Duration(float64(readTotal) / float64(bandwidthBytesPerSecond) * float64(time.Second))
-				if remaining := minimumElapsed - time.Since(started); remaining > 0 {
-					time.Sleep(remaining)
-				}
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return "", readErr
-		}
+	if _, err := copyArchive(context.Background(), writer, file, bandwidthBytesPerSecond); err != nil {
+		return "", err
 	}
 	for i, check := range checks {
 		if hex.EncodeToString(verification[i].Sum(nil)) != strings.ToLower(check.Value) {

@@ -12,8 +12,36 @@ an already queued reconciliation goes to `archive_review`.
 
 The download page combines normal download throughput with the rate at
 which reconciliation reads existing files. The archive badge shows the
-number of pending and running checks. The standalone verifier below can
-compare a local file with the ESA asset on demand.
+number of pending and running checks. These counters cover download tasks.
+
+## MAAP files without a download task
+
+Between downloader sweeps, `satellite-checksum-sidecar` reads pages of
+unverified MAAP files from the control plane over the private
+`archive-events.sock`. It uses the same single worker and `--read-mibps`
+limit (8 MiB/s by default). Set `--archive-socket=` to disable inventory
+checks. The control plane owns the PostgreSQL connection and uses the
+configured EarthCARE root. No upstream credentials or asset URLs are sent
+to the sidecar.
+
+Candidates must match a canonical product, baseline, observation day, item
+and filename. Multiple access collections must agree on one URL, with at
+least one matching positive size and no conflicting size. Unmatched rows
+remain pending and do not block pagination. The sidecar checks the format,
+reads the complete file and records its SHA-256 and cursor in its private
+checkpoint database before submission. Failed reads wait for another pass.
+After a socket outage or restart, a pending receipt is replayed first.
+
+The control plane checks the asset identity and file fingerprint again.
+Only a local proof is stored. The next inventory scan publishes it as
+`sha256_local`, separate from an official checksum. This path does not
+fetch remote bytes, modify archive files, create orders or change task
+completion. It covers historical baselines regardless of the download window.
+
+## Legacy standalone verifier for SQLite installations
+
+The following script targets the former SQLite control plane. Do not start
+it against a PostgreSQL deployment or recreate the old SQLite index.
 
 The existing shared archive is read-only to this job. Verification does not
 move, rename or delete files. The centre SQLite index and a separate `0600`

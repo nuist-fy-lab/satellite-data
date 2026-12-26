@@ -98,6 +98,7 @@ type Query struct {
 	Start              time.Time
 	End                time.Time
 	RelatedCollections bool
+	AllowedBaselines   []string
 	ProcessingBaseline string
 	ProcessingVersion  string
 }

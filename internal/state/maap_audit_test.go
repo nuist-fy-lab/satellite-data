@@ -1,0 +1,119 @@
+package state
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
+	"github.com/nuist-fy-lab/satellite-data/internal/model"
+)
+
+func TestMAAPAudit(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	checkMAAPAudit(t, s)
+}
+
+func checkMAAPAudit(t *testing.T, s *Store) {
+	ctx := t.Context()
+	root := t.TempDir()
+	const item = "ECA_JXBB_AC__CLP_2B_20251025T173202Z_20251027T094617Z_08010A"
+	const name = item + ".h5"
+	const key = "earthcare:EarthCAREL2Validated_MAAP:AC__CLP_2B"
+	const alias = "earthcare:EarthCAREL2InstChecked_MAAP:AC__CLP_2B"
+	at := time.Date(2025, 10, 25, 17, 32, 2, 0, time.UTC)
+	dir, _ := earthcarearchive.MAAPDirectory(item, "AC__CLP_2B", at)
+	path := filepath.Join(root, dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertProducts(ctx, "earthcare", []model.Product{{ProductKey: key, SourceID: "earthcare"}, {ProductKey: alias, SourceID: "earthcare"}}); err != nil {
+		t.Fatal(err)
+	}
+	scan := func() {
+		t.Helper()
+		_, err := s.ReplaceLocalFileScan(ctx, []string{root}, func(add func(ScannedLocalFile) error) ([]string, error) {
+			return nil, add(ScannedLocalFile{LocalFile: LocalFile{SourceID: "earthcare", Path: path, Filename: name, Size: info.Size(), MtimeNS: info.ModTime().UnixNano(), State: "unverified"}, CheckVerification: true})
+		}, func(LocalFile) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan()
+	save := func(k, url string, n int64) {
+		t.Helper()
+		g := model.Granule{ID: "earthcare:" + item, Start: at, Assets: []model.Asset{{Name: name, URL: url, Size: n}}}
+		if err := s.SaveOfficialBatch(ctx, WorkBatch{Product: k, Days: []string{"2025-10-25"}}, []model.Granule{g}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := func(count int) earthcarearchive.AuditPage {
+		t.Helper()
+		p, err := s.MAAPAuditPage(ctx, root, "")
+		if err != nil || len(p.Files) != count {
+			t.Fatalf("want %d files: %+v %v", count, p, err)
+		}
+		return p
+	}
+	if page(0).Next != path {
+		t.Fatal("unmatched file blocks pagination")
+	}
+	const url = "https://example.test/" + name
+	save(key, url, 0)
+	page(0)
+	save(key, url, info.Size())
+	save(alias, url, info.Size()+1)
+	page(0)
+	save(alias, url+"?other", info.Size())
+	page(0)
+	save(alias, url, info.Size())
+	f := page(1).Files[0]
+	f.SHA256 = strings.Repeat("ab", 32)
+	record := func(file earthcarearchive.AuditFile, want bool) {
+		t.Helper()
+		if ok, err := s.RecordMAAPAudit(ctx, root, file); err != nil || ok != want {
+			t.Fatalf("accepted=%v want=%v err=%v", ok, want, err)
+		}
+	}
+	bad := f
+	bad.MtimeNS++
+	record(bad, false)
+	bad = f
+	bad.Path = filepath.Join(root, "..", name)
+	record(bad, false)
+	bad = f
+	bad.SHA256 = strings.Repeat("z", 64)
+	record(bad, false)
+	save(alias, url+"?other", info.Size())
+	record(f, false)
+	save(alias, url, info.Size())
+	record(f, true)
+	record(f, false)
+	page(0)
+	scan()
+	var detail string
+	if err := s.db.QueryRowContext(ctx, `SELECT detail FROM local_files WHERE path=?`, path).Scan(&detail); err != nil || detail != "sha256_local:"+f.SHA256 {
+		t.Fatalf("local proof: %q %v", detail, err)
+	}
+	rev, err := s.ArchivedEarthCARERevisions(ctx)
+	if err != nil || strings.Join(rev[key]["2025"], "") != "BB" || strings.Join(rev[alias]["2025"], "") != "BB" {
+		t.Fatalf("missing MAAP aliases: %v %v", rev, err)
+	}
+	var proofs int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM verified_archive_files WHERE path=?`, path).Scan(&proofs); err != nil || proofs != 0 {
+		t.Fatalf("unexpected official proof: %d %v", proofs, err)
+	}
+}

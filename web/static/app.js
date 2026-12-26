@@ -451,7 +451,7 @@ function selectedCalendarRevision(product) {
   const options = calendarRevisionOptions(product);
   if (!options.length) return '';
   const saved = state.calendarRevisions.get(product.id + '|' + yearEl.value);
-  return options.includes(saved) ? saved : options[0];
+  return options.includes(saved) ? saved : options.join(',');
 }
 
 function calendarRevisionLabel(product) {
@@ -466,7 +466,7 @@ function calendarRevisionControl(product, onChange) {
   const options = calendarRevisionOptions(product);
   const wrap = document.createElement('label');
   wrap.className = 'year-revision';
-  wrap.title = `仅列出当年已归档的选项。显示所选${calendarRevisionLabel(product)}的官方记录与本地归档`;
+  wrap.title = `默认合并当年归档的全部选项。显示所选${calendarRevisionLabel(product)}的官方记录与本地归档`;
   const label = document.createElement('span');
   label.textContent = calendarRevisionLabel(product);
   wrap.append(label);
@@ -474,6 +474,7 @@ function calendarRevisionControl(product, onChange) {
     const select = document.createElement('select');
     select.className = 'calendar-baseline-select';
     select.setAttribute('aria-label', `${product.data_type || product.product} ${calendarRevisionLabel(product)}`);
+    select.add(new Option('全部归档', options.join(',')));
     for (const option of options) select.add(new Option(option, option));
     select.value = selectedCalendarRevision(product);
     select.addEventListener('change', () => onChange(product, select.value));
@@ -487,7 +488,8 @@ function calendarRevisionControl(product, onChange) {
 }
 
 function updateCalendarRevision(product, revision) {
-  if (!calendarRevisionOptions(product).includes(revision)) return;
+  const codes = calendarRevisionOptions(product);
+  if (!codes.includes(revision) && revision !== codes.join(',')) return;
   state.calendarRevisions.set(product.id + '|' + yearEl.value, revision);
   const panel = state.calendarOverview.panels.get(product.id);
   if (allCalendarProducts() && panel) loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
@@ -731,7 +733,7 @@ function rebuildFilters(changed = 'source', update = true, saved = {}) {
   for (const value of distributors) distributorEl.add(new Option(value, value));
   distributorEl.disabled = !earthcare || distributors.length === 0;
   distributorField.hidden = !earthcare;
-  $('#earthcare-revision-help').hidden = $('#earthcare-range-help').hidden = !earthcare;
+  $('#earthcare-pending-help').hidden = $('#earthcare-revision-help').hidden = $('#earthcare-range-help').hidden = !earthcare;
   restoreSelect(distributorEl, earthcare ? (saved.distributor ?? previousDistributor) : '');
   const products = filteredCollections().sort((a, b) => {
     if (sourceEl.value !== 'mtg' && sourceEl.value !== 'iasi' && sourceEl.value !== 'iasi-ng') return 0;
@@ -2127,6 +2129,7 @@ function loadOverviewProductCalendar(panel, product, year) {
   clearYearMetrics(panel.metrics);
   prepareYearMetrics(panel.metrics, product, year);
   showYearSkeleton(panel.grid);
+  if (panel.grid === gridEl) gridEl.dataset.overviewKey = state.calendarOverview.key;
   const params = new URLSearchParams({product: product.id, year, enqueue: '0'});
   appendCalendarRevisionParams(params, product);
   json('/api/year?' + params, {signal: controller.signal}).then(payload => {
@@ -2224,6 +2227,12 @@ function renderOverviewGrid(grid, year, spans, product) {
 function finishCalendarOverview() {
   finishYearFrame(gridEl);
   const overview = state.calendarOverview;
+  if (sourceEl.value === 'earthcare') {
+    const year = Number(yearEl.value);
+    const pending = [...overview.products.values()].filter(p => !overview.shown.has(p.id) &&
+      Object.keys(p.pending_maap_files || {}).some(day => day.startsWith(year + '-')));
+    if (pending.length) renderOverviewBatch(pending.map(p => ({product:p.id})), year);
+  }
   yearFrameEl.hidden = !overview.shown.size;
   const emptyMessage = overview.products.size ? '所选年份暂无日历记录' : '当前筛选暂无产品';
   $('#coverage-status').textContent = overview.shown.size ? '' : emptyMessage;
@@ -2341,6 +2350,16 @@ function prepareYearMetrics(node, product, year) {
   capacity.title = '按 UTC 观测年份统计。已归档为索引文件容量，在途为当前产品和观测年份的下载任务容量。';
   capacity.textContent = '已归档 — · 在途 —';
   node.append(progress, capacity);
+  if (product.pending_maap_files) {
+    const total = Object.entries(product.pending_maap_files).filter(([day]) => day.startsWith(year + '-'))
+      .reduce((n, [,codes]) => n + Object.values(codes).reduce((a,b) => a+b, 0), 0);
+    if (total) {
+      const pending = document.createElement('span');
+      pending.textContent = '全年待校验 ' + total.toLocaleString('zh-CN') + ' 个';
+      pending.title = '该产品所有基线的待校验文件，不计入已归档容量或完整日';
+      node.append(pending);
+    }
+  }
   node.hidden = false;
   if (typeof IntersectionObserver !== 'undefined') {
     yearCapacityObserver ||= new IntersectionObserver(entries => {
@@ -2378,7 +2397,7 @@ function loadVisibleYearCapacity() {
     json('/api/year/capacity?' + new URLSearchParams({product, year}), {signal: controller.signal})
       .then(data => {
         if (!current() || controller.signal.aborted) return;
-        const bytes = revision ? data.revision_bytes?.[revision] : data.archived_bytes;
+        const bytes = revision ? revision.split(',').reduce((sum, code) => sum + data.revision_bytes?.[code], 0) : data.archived_bytes;
         const archivedKnown = Number.isFinite(bytes);
         archivePending = !archivedKnown && data.archive_pending === true;
         const archived = archivedKnown ? formatCapacity(bytes) : archivePending ? '统计中…' : '暂不可用';
@@ -2746,6 +2765,12 @@ function paintCoverageCell(cell, day) {
   });
 }
 
+// Pending files are product-wide inventory, independent of verified coverage.
+function pendingMAAPLabel(product, day) {
+  const counts = product?.pending_maap_files?.[day];
+  return counts ? '待校验（全部基线）' + Object.entries(counts).sort().map(([code,n]) => code + ' ' + n + ' 个').join('、') : '';
+}
+
 function updateCell(day, grid = gridEl) {
   const layout = yearGrids.get(grid);
   const cell = layout?.cells.get(day);
@@ -2757,6 +2782,7 @@ function updateCell(day, grid = gridEl) {
   const item = layout.days.get(day);
   const status = archiveRangeStatus(layout.product, day) || calendarBaseStatus(item);
   cell.className = 'c ' + status + (item?.indexing ? ' indexing' : '');
+  if (layout.product?.pending_maap_files?.[day]) cell.className += ' pending-maap';
   cell.dataset.status = status;
   cell.setAttribute('aria-label', dayTip(day, layout.days, layout.product));
 }
@@ -2764,7 +2790,8 @@ function updateCell(day, grid = gridEl) {
 function dayTip(day, days = state.dayState, product = state.selected) {
   const item = days.get(day);
   const outside = archiveRangeStatus(product, day);
-  if (outside || !item) return `${day}\n${statusLabels[outside] || '待索引'}`;
+  const pending = pendingMAAPLabel(product, day);
+  if (outside || !item) return day + '\n' + (pending || statusLabels[outside] || '待索引');
   const band = days === state.dayState && state.coverage.supported ? state.coverage.band : 0;
   const row = band ? state.coverage.yearDays.get(day)?.[12]?.find(entry => entry[0] === band) : null;
   const officialState = state.coverage.supported ? state.coverage.yearDays.get(day)?.[13] || 0 :
@@ -2773,7 +2800,8 @@ function dayTip(day, days = state.dayState, product = state.selected) {
   const status = band ? coverageStatus(row, officialState, cadence, state.coverage.time === 'hourly', state.coverage.yearDays.get(day)?.[14],
     coverageTotalsHaveLocal(state.coverage.yearDays.get(day)?.[12])) : item.status;
   const lines = [`${day} · ${band ? coverageBandName(band) + ' · ' : ''}${statusLabels[status] || status} · ${state.displayZone}`];
-  if (item.status === 'no_revision') return lines[0];
+  if (pending) lines.push(pending);
+  if (item.status === 'no_revision') return lines.join('\n');
   if (item.indexing) lines.push('官方索引中');
   if (item.download_count) lines.push(`已选待下载时次 ${item.download_count}`);
   if (product?.source_id === 'earthcare' && item.official_file_count != null) lines.push(`已归档文件 ${item.local_ok_count || 0} / ${item.official_file_count}`);
@@ -3421,6 +3449,8 @@ async function openDay(day, schedulePoll = false) {
     ? `${item.slots.length} 个时次 · 官方资产 ${official.asset_count} · 本地文件 ${localFiles}${item.official_gap_count ? ` · 官方缺时次 ${item.official_gap_count}` : ''}`
     : (['outside', 'official_missing', 'no_revision'].includes(status) ? statusLabels[status]
       : item.indexing ? '官方索引中…' : '尚未生成官方索引');
+  const pending = pendingMAAPLabel(state.selected, day);
+  if (pending) $('#detail-summary').textContent += ' · ' + pending;
   renderTimeline(item);
   renderGranules(item.slots || []);
   if (schedulePoll && item.indexing && !official) ensureIndexStream(product, Number(yearEl.value || defaultYear()));
@@ -3575,6 +3605,7 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
           last_day: product.last_day || '',
         },
         archived_revisions: product.archived_revisions || {},
+        pending_maap_files: product.pending_maap_files,
       };
     }));
   }
@@ -4759,8 +4790,9 @@ function downloadProductOptions(product) {
     (!common ? dateField('start', startLabel) + dateField('end', endLabel) : '') +
     (profile.kind === 'scan' ? '<label>时次（' + zone + '）<select data-option-field="mode">' + downloadTimeModes(settings.mode, product) + '</select></label>' +
       (settings.mode === 'custom' ? '<div class="download-custom-times"><span>指定时次（' + zone + '）</span>' + downloadTimePicker(product, settings) + '</div>' : '') : '') +
+    (product.product_key.includes('_MAAP:') && !downloadProcessingBaselines(product).length ? '<span>暂无可确认的基线，暂不能下单</span>' : '') +
     (downloadProcessingBaselines(product).length ? '<label>处理基线<select data-option-field="processing-baseline">' +
-      '<option value="">全部基线</option>' + downloadProcessingBaselines(product).map(value =>
+      '<option value="">可下载基线（最多两版）</option>' + downloadProcessingBaselines(product).map(value =>
         '<option value="' + esc(value) + '"' + (state.downloads.productOptions[product.product_key]?.processingBaseline === value ? ' selected' : '') +
         '>' + esc(value) + '</option>').join('') + '</select></label>' : '') +
     (downloadProcessingVersions(product).length ? '<label>处理版本<select data-option-field="processing-version">' +
@@ -5109,7 +5141,7 @@ async function submitDownload(event) {
       const settings = downloadSettings(product);
       try {
         if (settings.band && !product.bands?.some(band => band.number === settings.band)) throw new Error('波段不可用');
-        if (settings.processingBaseline && !/^[A-Z]{2}$/.test(settings.processingBaseline)) throw new Error('处理基线须为两个大写字母，例如 BA');
+        if (settings.processingBaseline && !downloadProcessingBaselines(product).includes(settings.processingBaseline)) throw new Error('请重新选择可下载的处理基线');
         if (settings.processingVersion && !/^v[A-Z][a-z]$/.test(settings.processingVersion)) throw new Error('处理版本须为 vAb 格式，例如 vCb');
         const granules = [...(state.downloads.productOptions[product.product_key]?.granules?.selected || [])];
         const interval = downloadProductInterval(product, granules.length ? {...settings, mode:'all'} : settings, zone);
@@ -5362,7 +5394,7 @@ function downloadTaskDetails(task) {
       const scenes = Object.entries(item.selection?.scenes || {}).map(([day, times]) =>
         times.map(time => downloadTimestamp(day + 'T' + time + ':00Z', state.downloads.displayZone)).join(' / ')).join('；');
       const earthcareDetails = [channel, item.selection?.related_collections ? '同产品各集合' : earthcareCollectionLabel(product),
-        item.selection?.processing_baseline ? '处理基线 ' + item.selection.processing_baseline : '',
+        item.selection?.processing_baseline ? '处理基线 ' + item.selection.processing_baseline : item.selection?.allowed_baselines?.length ? '处理基线 ' + item.selection.allowed_baselines.join('、') : '',
         item.selection?.processing_version ? '处理版本 ' + item.selection.processing_version : ''].filter(Boolean);
       return '<div class="download-queue-child"><div class="download-task-product"><strong>' + esc(name) + '</strong>' +
         (item.product_name && item.product_name !== name ? '<span>' + esc(item.product_name) + '</span>' : '') +

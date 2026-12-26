@@ -295,6 +295,7 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 			granule, ok := featureGranule(feature, key)
 			if !ok || !granule.End.After(q.Start) || !granule.Start.Before(q.End) ||
 				(q.ProcessingBaseline != "" && processingBaseline(granule) != q.ProcessingBaseline) ||
+				(len(q.AllowedBaselines) > 0 && !slices.Contains(q.AllowedBaselines, processingBaseline(granule))) ||
 				(q.ProcessingVersion != "" && granule.Metadata["processing_version"] != q.ProcessingVersion) {
 				continue
 			}

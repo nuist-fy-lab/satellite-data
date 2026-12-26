@@ -59,6 +59,17 @@ func TestRelatedCollectionsPreserveProcessingBaselineAndShareIdenticalAssets(t *
 		!strings.HasPrefix(result[0].ID, "earthcare:ECA_EXBC_") {
 		t.Fatalf("unexpected search result: %+v %v", result, err)
 	}
+	query := model.Query{CollectionID: key(second), Start: start, End: start.Add(time.Hour), RelatedCollections: true, AllowedBaselines: []string{"BC", "BD"}}
+	result, err = p.Search(t.Context(), query)
+	if err != nil || len(result) != 1 || processingBaseline(result[0]) != "BC" {
+		t.Fatalf("latest two: %+v %v", result, err)
+	}
+	query.AllowedBaselines = nil
+	result, err = p.Search(t.Context(), query)
+	if err != nil || len(result) != 2 {
+		t.Fatalf("historic index must still see BA: %+v %v", result, err)
+	}
+
 }
 
 func TestScienceAssetsPrefersIndividualDataFiles(t *testing.T) {

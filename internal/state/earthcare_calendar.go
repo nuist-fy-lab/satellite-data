@@ -9,8 +9,8 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
 )
 
-// YearForRevision calculates a product calendar for one MAAP baseline or one
-// JAXA G-Portal processing version. The two namespaces are never combined.
+// YearForRevision calculates a product calendar for selected MAAP baselines or
+// JAXA G-Portal processing versions. The two namespaces are never combined.
 func (s *Store) YearForRevision(ctx context.Context, product, baseline, version string, year int) (YearResponse, error) {
 	if year < 1970 || year > 2100 {
 		return YearResponse{}, errors.New("invalid EarthCARE revision calendar")
@@ -55,7 +55,7 @@ func (s *Store) YearForRevision(ctx context.Context, product, baseline, version 
         SELECT d.day,0,0,0,0,0,CASE WHEN d.state='present' THEN 'no_revision' ELSE 'official_missing' END
         FROM official_days d WHERE d.product_key=? AND d.day>=? AND d.day<?
         AND d.state IN ('present','official_missing') AND NOT EXISTS (SELECT 1 FROM matched m WHERE m.day=d.day)
-        ORDER BY 1`, product, start, end, revisionArgs[0], product, start, end)
+        ORDER BY 1`, append(append([]any{product, start, end}, revisionArgs...), product, start, end)...)
 	if err != nil {
 		return YearResponse{}, err
 	}

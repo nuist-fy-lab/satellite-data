@@ -203,7 +203,7 @@ func main() {
 	coordinator.ConfigureERA5Daily(centralService.DailyArchive)
 	coordinator.Run(ctx)
 	go func() {
-		if err := archiveevent.Run(ctx, runtimeConfig.ArchiveEventSocket, archiveIndexer.RecordArchiveEvent); err != nil && ctx.Err() == nil {
+		if err := archiveevent.Run(ctx, runtimeConfig.ArchiveEventSocket, archiveIndexer.RecordArchiveEvent, archiveIndexer.MAAPAudit); err != nil && ctx.Err() == nil {
 			slog.Error("archive event listener stopped", "error", err)
 			stop()
 		}

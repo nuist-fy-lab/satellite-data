@@ -35,6 +35,14 @@ func TestEarthCAREYearForBaselineDoesNotMixBaselines(t *testing.T) {
 	if _, err := s.writer.ExecContext(ctx, `INSERT INTO local_slots(product_key,slot_ts,path,filename,size,mtime_ns,state,updated_at) VALUES(?,?,?,?,?,?,?,?)`, product, day.Format(time.RFC3339), path, "bc.h5", 10, 1, "ok", day.Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
+	both, err := s.YearForBaseline(ctx, product, "BD,BC", 2025)
+	if err != nil || len(both.Days) != 1 || both.Days[0].LocalOKCount != 1 || both.Days[0].OfficialCount != 2 || both.Days[0].Status != "partial" {
+		t.Fatalf("combined calendar: %+v, %v", both, err)
+	}
+	detail, err := s.DayForBaseline(ctx, product, "2025-02-02", "BD,BC")
+	if err != nil || len(detail.Slots) != 1 || len(detail.Slots[0].Official) != 2 || len(detail.Slots[0].Local) != 1 {
+		t.Fatalf("combined day: %+v %v", detail, err)
+	}
 	for _, baseline := range []string{"BC", "BD"} {
 		got, err := s.YearForBaseline(ctx, product, baseline, 2025)
 		if err != nil || len(got.Days) != 1 {
@@ -141,5 +149,24 @@ func TestEarthCAREArchiveQueuesOnlyMatchingDistributor(t *testing.T) {
 		if err := s.db.QueryRowContext(ctx, "SELECT day FROM official_work WHERE product_key=?", key).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s: %s, %v", key, got, err)
 		}
+	}
+}
+
+func TestPendingMAAPInventoryIsNotVerifiedCoverage(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "inventory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const item = "ECA_JXBB_AC__CLP_2B_20251025T173202Z_20251027T094617Z_08010A"
+	for _, date := range []string{"25", "26"} {
+		path := "/archive/EarthCARE/MAAP/Synergy/L2B/AC__CLP_2B/BB/2025/10/" + date + "/" + item + "/" + item + ".h5"
+		if _, err := s.writer.ExecContext(t.Context(), `INSERT INTO local_files(path,filename,size,mtime_ns,state,updated_at) VALUES(?,?,10,1,'unverified','')`, path, item+".h5"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending, err := s.PendingMAAPFiles(t.Context())
+	if err != nil || len(pending["AC__CLP_2B"]) != 1 || pending["AC__CLP_2B"]["2025-10-25"]["BB"] != 1 {
+		t.Fatalf("inventory %+v, %v", pending, err)
 	}
 }

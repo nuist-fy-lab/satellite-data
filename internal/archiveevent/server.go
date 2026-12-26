@@ -27,7 +27,7 @@ type Event struct {
 	AdoptedLocal bool   `json:"adopted_local,omitempty"`
 }
 
-func Run(ctx context.Context, socket string, record func(context.Context, Event) error) error {
+func Run(ctx context.Context, socket string, record func(context.Context, Event) error, audit http.HandlerFunc) error {
 	socket = strings.TrimSpace(socket)
 	if socket == "" {
 		return nil
@@ -42,6 +42,9 @@ func Run(ctx context.Context, socket string, record func(context.Context, Event)
 	defer listener.Close()
 	defer os.Remove(socket)
 	mux := http.NewServeMux()
+	if audit != nil {
+		mux.HandleFunc("/maap-audit", audit)
+	}
 	handle := func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		var event Event

@@ -14,40 +14,33 @@ type earthcareProcessingVersionSummary map[string][]string
 var earthcareBaselineCode = regexp.MustCompile(`^[A-Z]{2}$`)
 var earthcareProcessingVersionCode = regexp.MustCompile(`^v[A-Z][a-z]$`)
 
-// earthCAREBaselinePredicate matches the MAAP processing baseline encoded in
-// the official item ID. G-Portal's vAb value is a product version and has a
-// separate predicate below.
-func earthCAREBaselinePredicate(alias string) string {
-	return `((substr(` + alias + `.granule_id,1,15) IN ('earthcare:ECA_E','earthcare:ECA_J')
-		AND substr(` + alias + `.granule_id,19,1)='_'
-		AND substr(` + alias + `.granule_id,17,2)=?))`
-}
-
-func earthCAREProcessingVersionPredicate(alias string) string {
-	return `(substr(` + alias + `.granule_id,1,18)='earthcare:gportal:'
-		AND substr(` + alias + `.granule_id,length(` + alias + `.granule_id)-3,2)='_v'
-		AND substr(` + alias + `.granule_id,length(` + alias + `.granule_id)-2,3)=?)`
-}
-
+// Calendar reads can request the union of a year's archived revisions.
+// Keep download selection validation separate and single-valued.
 func earthCARERevisionFilter(alias, baseline, version string) (string, []any, error) {
 	baseline = strings.ToUpper(strings.TrimSpace(baseline))
 	version = strings.TrimSpace(version)
-	switch {
-	case baseline != "" && version != "":
-		return "", nil, errors.New("processing baseline and processing version cannot be combined")
-	case baseline != "":
-		if !earthcareBaselineCode.MatchString(baseline) {
-			return "", nil, errors.New("invalid EarthCARE processing baseline")
-		}
-		return earthCAREBaselinePredicate(alias), []any{baseline}, nil
-	case version != "":
-		if !earthcareProcessingVersionCode.MatchString(version) {
-			return "", nil, errors.New("invalid EarthCARE processing version")
-		}
-		return earthCAREProcessingVersionPredicate(alias), []any{version}, nil
-	default:
-		return "", nil, errors.New("missing EarthCARE processing revision")
+	if (baseline == "") == (version == "") {
+		return "", nil, errors.New("expected one EarthCARE revision dimension")
 	}
+	id := alias + ".granule_id"
+	raw, valid := baseline, earthcareBaselineCode
+	predicate := "substr(" + id + ",1,15) IN ('earthcare:ECA_E','earthcare:ECA_J') AND substr(" + id + ",19,1)='_' AND substr(" + id + ",17,2)"
+	if version != "" {
+		raw, valid = version, earthcareProcessingVersionCode
+		predicate = "substr(" + id + ",1,18)='earthcare:gportal:' AND substr(" + id + ",length(" + id + ")-3,2)='_v' AND substr(" + id + ",length(" + id + ")-2,3)"
+	}
+	codes := strings.Split(raw, ",")
+	if len(codes) > 26*26 {
+		return "", nil, errors.New("too many EarthCARE revisions")
+	}
+	args := make([]any, len(codes))
+	for i, code := range codes {
+		if !valid.MatchString(code) {
+			return "", nil, errors.New("invalid EarthCARE processing revision")
+		}
+		args[i] = code
+	}
+	return "(" + predicate + " IN (" + strings.Repeat("?,", len(args)-1) + "?))", args, nil
 }
 
 // RefreshEarthCAREBaselines reads indexed granule IDs in the background. The

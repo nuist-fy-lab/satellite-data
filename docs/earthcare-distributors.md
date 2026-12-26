@@ -19,6 +19,14 @@
 
 当前索引将 JAXA 文件名中的 `vAb` 保存为“处理版本”，将 MAAP 的 `BA` 等值保存为“处理基线”。JAXA `File_Class.DD` 位于 HDF5 文件头，G-Portal CSW 记录不返回该字段，现有目录索引暂不把它补写成基线。读取 JAXA 文件头后应以独立字段保存，不能复用 `processing_version`。
 
+## 年历与新订单
+
+年历默认合并当年已归档的处理基线或产品版本，可切换到单个基线或版本。MAAP 标准目录中尚未校验的文件按观测日期单列，紫框和全年待校验数涵盖该产品全部基线。待校验文件不计入已归档容量或完整日。
+
+MAAP 新订单限定为每种产品最近两个可用处理基线。下单时可指定其中一个，留空则保留两者，后续按日期分批检索沿用下单时的范围。访问集合和观测日期仍决定实际可下载的文件。历史订单、年历、官方索引和 G-Portal 不受此限制。
+
+基线依据 [ESA 时间线](https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html) 的 Available Baselines。项目在 `internal/state/maap_download.go` 保留截至 2026-12-16 的快照，并用同一产品各 MAAP 集合新索引到的更高代码更新选择。时间线未列出的产品使用官方索引中最近两个不同代码。两处均无记录时暂不接受订单。官方撤回基线时需同步更新快照。
+
 ## 凭据与归档
 
 在 G-Portal 注册账号后，从 **User account services** 生成密钥对并下载私钥。生成时 G-Portal 同步注册对应公钥。进入系统 **数据访问 → 凭据**，新增 **JAXA G-Portal SSH 凭据**，填写 G-Portal 用户名、上传无口令私钥，再绑定到 **EarthCARE** 访问配置。MAAP 的现有 Token 继续绑定到独立的 EarthCARE 访问配置。 [JAXA 公钥认证公告](https://www.gportal.jaxa.jp/notice/notice/view/1502?lang=en) · [MAAP Token 入口](https://portal.maap.eo.esa.int/ini/services/auth/token/90dToken.php)

@@ -81,7 +81,7 @@ func (s *Store) EnqueueDownloadGroup(ctx context.Context, owner string, start, e
 		if from.IsZero() || until.IsZero() || !until.After(from) {
 			return DownloadGroup{}, false, errors.New("each product requires a valid time range")
 		}
-		selection, err := spec.Selection.Normalize(spec.Source, spec.Collection)
+		selection, err := s.DownloadSelection(spec.Source, spec.Collection, spec.Selection)
 		if err != nil {
 			return DownloadGroup{}, false, err
 		}

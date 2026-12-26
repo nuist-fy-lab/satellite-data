@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 )
@@ -108,5 +109,32 @@ func TestArchiveCheckReusesProofOnlyAfterHashingLocalFile(t *testing.T) {
 	var integrity *IntegrityError
 	if result, err := ReconcileArchive(t.Context(), task, archive, check); !errors.As(err, &integrity) || result.Path != "" {
 		t.Fatalf("stale proof approved changed bytes: %+v err=%v", result, err)
+	}
+}
+
+func TestMAAPReadRejectsStaleInventoryAndHonorsCancellation(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "EarthCARE", "MAAP")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "sample.HDR")
+	if err := os.WriteFile(path, []byte("<header/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtime := info.ModTime().UnixNano()
+	for _, p := range []string{path, filepath.Join(root, "outside.HDR")} {
+		if _, err := AuditMAAP(t.Context(), root, p, info.Size(), mtime+1, 8<<20); err == nil {
+			t.Fatal("stale inventory accepted")
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := AuditMAAP(ctx, root, path, info.Size(), mtime, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("limited read ignored cancellation: %v", err)
 	}
 }

@@ -173,6 +173,20 @@ func TestDownloadSnapshotMatrixAudit(t *testing.T) {
 			t.Fatalf("%s: %v", source, err)
 		}
 	}
+	// This CSV only records products. Seed an observed edition for MAAP
+	// auxiliary products absent from the ESA processor timeline.
+	observed := time.Date(2024, 10, 1, 0, 0, 0, 0, time.UTC)
+	for _, product := range bySource["earthcare"] {
+		if strings.Contains(product.ProductKey, "_MAAP:") && len(s.MAAPDownloadBaselines(product.ProductKey)) == 0 {
+			batch := state.WorkBatch{Product: product.ProductKey, Days: []string{observed.Format(time.DateOnly)}}
+			if err := s.SaveOfficialBatch(t.Context(), batch, []model.Granule{{ID: "earthcare:ECA_EXAA_" + product.DataType + "_fixture", Start: observed}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := s.RefreshEarthCAREBaselines(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	registry, err := app.NewRegistry()
 	if err != nil {
 		t.Fatal(err)

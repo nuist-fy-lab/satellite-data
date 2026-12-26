@@ -125,7 +125,7 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 	}
 	for _, item := range payload.Products {
 		switch item.ProductKey {
-		case earthcareOpen:
+		case earthcareOpen, earthcareCommissioning, earthcareCalVal:
 			if !reflect.DeepEqual(item.ProcessingBaselines, []string{"BC", "BD"}) {
 				t.Fatalf("ESA indexed processing versions: %+v", item.ProcessingBaselines)
 			}

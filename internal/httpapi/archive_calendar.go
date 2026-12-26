@@ -42,7 +42,8 @@ func calendarFamily(source string) string {
 
 type calendarCatalogProduct struct {
 	model.Product
-	ArchivedRevisions map[string][]string `json:"archived_revisions,omitempty"`
+	PendingFiles      map[string]map[string]int `json:"pending_maap_files,omitempty"`
+	ArchivedRevisions map[string][]string       `json:"archived_revisions,omitempty"`
 }
 
 func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family string) {
@@ -80,8 +81,12 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 		return
 	}
 	var revisions map[string]map[string][]string
+	var pending map[string]map[string]map[string]int
 	if family == "earthcare" {
 		revisions, err = s.store.ArchivedEarthCARERevisions(r.Context())
+		if err == nil {
+			pending, err = s.store.PendingMAAPFiles(r.Context())
+		}
 		if err != nil {
 			stream.failure("archive revisions unavailable")
 			return
@@ -89,6 +94,9 @@ func (s *Server) calendarCatalog(w http.ResponseWriter, r *http.Request, family 
 	}
 	for i, item := range products {
 		calendarItem := calendarCatalogProduct{Product: provider.NormalizeProduct(item), ArchivedRevisions: revisions[item.ProductKey]}
+		if strings.Contains(item.ProductKey, "_MAAP:") {
+			calendarItem.PendingFiles = pending[item.DataType]
+		}
 		if stream.encode(calendarItem) != nil || ((i+1)%24 == 0 && stream.flush() != nil) {
 			return
 		}

@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,10 +152,12 @@ func (s *Store) calendarDownloadIntents(ctx context.Context, scope string, args 
 		if err := json.Unmarshal([]byte(encoded), &selection); err != nil {
 			return nil, err
 		}
-		if baseline != "" && strings.ToUpper(selection.ProcessingBaseline) != baseline {
+		if baseline != "" && !slices.ContainsFunc(strings.Split(baseline, ","), func(code string) bool {
+			return code == selection.ProcessingBaseline || slices.Contains(selection.AllowedBaselines, code)
+		}) {
 			continue
 		}
-		if version != "" && strings.TrimSpace(selection.ProcessingVersion) != version {
+		if version != "" && !slices.Contains(strings.Split(version, ","), strings.TrimSpace(selection.ProcessingVersion)) {
 			continue
 		}
 		// Granule IDs have no reliable time mapping in the request record.

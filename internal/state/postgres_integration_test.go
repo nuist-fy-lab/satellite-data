@@ -215,4 +215,5 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 		product.ProductKey).Scan(&indexed); err != nil || indexed != len(assets) {
 		t.Fatalf("repeated index refresh lost or duplicated assets: %d %v", indexed, err)
 	}
+	t.Run("MAAP inventory proof", func(t *testing.T) { checkMAAPAudit(t, s) })
 }

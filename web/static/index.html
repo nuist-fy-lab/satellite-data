@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=58">
+  <link rel="stylesheet" href="/styles.css?v=59">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -81,6 +81,7 @@
                 <span><i class="c error"></i>错误：校验或索引异常</span>
                 <span><i class="c unknown"></i>待索引：尚未索引官方目录</span>
                 <span id="earthcare-revision-help" hidden><i class="c no_revision"></i>已索引，当日无所选基线或版本</span>
+                <span id="earthcare-pending-help" hidden><i class="c pending-maap"></i>紫框：本地有待校验文件（全部基线）</span>
                 <span id="earthcare-range-help" hidden><i class="c outside"></i>产品归档日期范围外</span>
                 <span><i class="c unknown indexing"></i>索引/重算中：保留原色并叠加呼吸动效</span>
               </div>
@@ -652,6 +653,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=82"></script>
+  <script type="module" src="/app.js?v=83"></script>
 </body>
 </html>
