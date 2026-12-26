@@ -47,6 +47,28 @@ func (n *Notifier) Run(ctx context.Context) {
 	reconcile.Wait()
 }
 
+func eventForTask(task model.Task, reconciled bool) Event {
+	event := Event{
+		TaskID: task.ID, SourceID: task.SourceID, CollectionID: task.CollectionID,
+		GranuleID: task.GranuleID, Filename: task.Name, ArchivePath: task.ArchivePath,
+		Size: task.ObservedSize, SHA256: task.SHA256,
+	}
+	if task.SourceID == "earthcare" && task.SHA256 != "" {
+		proof := archivepublish.LocalProof(task.ArchivePath)
+		if proof != nil && proof.Version.Size == task.ObservedSize && proof.SHA256 == task.SHA256 {
+			event.Proof = proof
+		}
+	}
+	// A download with an exact catalogue size can use the same indexed
+	// identity check as a reconciliation. Leave older or rounded-size
+	// metadata on the existing provider lookup path.
+	if reconciled || (task.SourceID == "earthcare" && task.AssetID != "" && task.Size > 0 && task.ObservedSize == task.Size) {
+		event.AssetID, event.ReferenceURL = task.AssetID, task.URL
+		event.AdoptedLocal = reconciled && task.OfficialChecksumStatus == model.ArchiveAdoptedLocal
+	}
+	return event
+}
+
 func (n *Notifier) run(ctx context.Context, client *http.Client, reconciled bool) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
@@ -56,27 +78,17 @@ func (n *Notifier) run(ctx context.Context, client *http.Client, reconciled bool
 		pendingEvents = n.store.PendingReconciledArchiveEvents
 		wake = n.reconcileWake
 	}
+	const batchSize = 16
 	for {
-		pending, err := pendingEvents(ctx, 16)
+		pending, err := pendingEvents(ctx, batchSize)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("load pending archive notifications", "error", err)
 		}
-		for _, task := range pending {
-			event := Event{
-				TaskID: task.ID, SourceID: task.SourceID, CollectionID: task.CollectionID,
-				GranuleID: task.GranuleID, Filename: task.Name, ArchivePath: task.ArchivePath,
-				Size: task.ObservedSize, SHA256: task.SHA256,
-			}
-			if task.SourceID == "earthcare" && task.SHA256 != "" {
-				proof := archivepublish.LocalProof(task.ArchivePath)
-				if proof != nil && proof.Version.Size == task.ObservedSize && proof.SHA256 == task.SHA256 {
-					event.Proof = proof
-				}
-			}
-			if reconciled {
-				event.AssetID, event.ReferenceURL = task.AssetID, task.URL
-				event.AdoptedLocal = task.OfficialChecksumStatus == model.ArchiveAdoptedLocal
-			}
+		for i, task := range pending {
+			event := eventForTask(task, reconciled)
+			// Keep ordinary downloads visible promptly once the backlog
+			// drains. Full batches share the periodic inventory scan.
+			event.RefreshInventory = !reconciled && event.ReferenceURL != "" && len(pending) < batchSize && i == len(pending)-1
 			receiver := "http://unix/archive-event"
 			if event.AdoptedLocal {
 				receiver = "http://unix/earthcare-local-archive"
@@ -111,7 +123,7 @@ func (n *Notifier) run(ctx context.Context, client *http.Client, reconciled bool
 				slog.Warn("acknowledge archive verification", "task", task.ID, "error", err)
 			}
 		}
-		if reconciled && err == nil && len(pending) == 16 && ctx.Err() == nil {
+		if reconciled && err == nil && len(pending) == batchSize && ctx.Err() == nil {
 			continue
 		}
 		select {

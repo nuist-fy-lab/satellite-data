@@ -16,18 +16,19 @@ import (
 )
 
 type Event struct {
-	Proof        *archivepublish.DigestProof `json:"local_proof,omitempty"`
-	TaskID       int64                       `json:"task_id"`
-	SourceID     string                      `json:"source_id"`
-	CollectionID string                      `json:"collection_id"`
-	GranuleID    string                      `json:"granule_id"`
-	Filename     string                      `json:"filename"`
-	ArchivePath  string                      `json:"archive_path"`
-	Size         int64                       `json:"size"`
-	SHA256       string                      `json:"sha256"`
-	AssetID      string                      `json:"asset_id,omitempty"`
-	ReferenceURL string                      `json:"reference_url,omitempty"`
-	AdoptedLocal bool                        `json:"adopted_local,omitempty"`
+	RefreshInventory bool                        `json:"refresh_inventory,omitempty"`
+	Proof            *archivepublish.DigestProof `json:"local_proof,omitempty"`
+	TaskID           int64                       `json:"task_id"`
+	SourceID         string                      `json:"source_id"`
+	CollectionID     string                      `json:"collection_id"`
+	GranuleID        string                      `json:"granule_id"`
+	Filename         string                      `json:"filename"`
+	ArchivePath      string                      `json:"archive_path"`
+	Size             int64                       `json:"size"`
+	SHA256           string                      `json:"sha256"`
+	AssetID          string                      `json:"asset_id,omitempty"`
+	ReferenceURL     string                      `json:"reference_url,omitempty"`
+	AdoptedLocal     bool                        `json:"adopted_local,omitempty"`
 }
 
 func Run(ctx context.Context, socket string, record func(context.Context, Event) error, audit http.HandlerFunc) error {

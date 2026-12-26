@@ -36,6 +36,7 @@ type Indexer struct {
 	catalogWrite    sync.Mutex
 	localWake       chan struct{}
 	officialRuntime officialConfigRuntime
+	archiveDays     archiveDayCache
 }
 
 var earthCAREDate = regexp.MustCompile(`_(\d{8})T(?:\d{6}Z|\d{4}_)`)
@@ -168,9 +169,10 @@ func (i *Indexer) RecordArchiveEvent(ctx context.Context, event archiveevent.Eve
 		event.SourceID, event.CollectionID, event.GranuleID, assetID); err != nil {
 		return err
 	}
-	// A reconciliation batch may validate thousands of files already present
-	// in the inventory. The periodic scan publishes those proofs together.
-	if event.ReferenceURL == "" {
+	// A backlog can contain thousands of exact EarthCARE references.
+	// Publish those together on the periodic scan instead of waking it
+	// once per file.
+	if event.ReferenceURL == "" || event.RefreshInventory {
 		i.TriggerLocalScan()
 	}
 	return nil
@@ -203,21 +205,14 @@ func (i *Indexer) verifyOfficialCorrespondence(ctx context.Context, event archiv
 		if err != nil {
 			return "", err
 		}
-		queryCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
-		defer cancel()
-		granules, err := provider.Search(queryCtx, model.Query{CollectionID: event.CollectionID, Start: day, End: day.AddDate(0, 0, 1)})
+		assets, err := i.archiveDays.lookup(ctx, provider, event.CollectionID, day)
 		if err != nil {
 			return "", fmt.Errorf("official EarthCARE catalogue lookup: %w", err)
 		}
-		for _, granule := range granules {
-			if granule.ID != event.GranuleID {
-				continue
-			}
-			for _, asset := range granule.Assets {
-				if asset.Name == event.Filename && (event.ReferenceURL == "" ||
-					(asset.URL == event.ReferenceURL && asset.ID == event.AssetID && asset.Size == event.Size)) {
-					return asset.ID, nil
-				}
+		for _, asset := range assets[event.GranuleID] {
+			if asset.Name == event.Filename && (event.ReferenceURL == "" ||
+				(asset.URL == event.ReferenceURL && asset.ID == event.AssetID && asset.Size == event.Size)) {
+				return asset.ID, nil
 			}
 		}
 		return "", errors.New("archive file has no matching official EarthCARE collection/item/asset")
