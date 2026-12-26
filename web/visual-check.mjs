@@ -196,10 +196,13 @@ window.downloadFilterLayoutFixture = function() {
     refreshDownloadFilters();
     const grid=document.querySelector('.download-product-filters');
     const extra=grid.querySelector('.dl-extra');
-    const initial=[...grid.querySelectorAll('.download-filter-field')].filter(n=>n.offsetWidth).length;
-    extra.open=true;
+    const visibleFields=()=>[...grid.querySelectorAll('.download-filter-field')].filter(n=>n.offsetWidth && n.offsetHeight);
+    const collapsed=!extra.open;
+    const initial=visibleFields().length;
+    const toggle=extra.querySelector('summary');
+    toggle.click();
     const columns=getComputedStyle(grid).gridTemplateColumns.split(' ').length;
-    const fields=[...grid.querySelectorAll('.download-filter-field')];
+    const fields=visibleFields();
     const rows=new Map();
     fields.forEach(field=>{
       const rect=field.getBoundingClientRect();
@@ -207,7 +210,10 @@ window.downloadFilterLayoutFixture = function() {
       if(!rows.has(key))rows.set(key,[]);
       rows.get(key).push({width:rect.width,left:rect.left});
     });
-    return {initial,width:grid.getBoundingClientRect().width,columns,count:fields.length,
+    const expanded=extra.open;
+    toggle.click();
+    return {initial,collapsed,expanded,closedAgain:!extra.open && visibleFields().length===initial,
+      width:grid.getBoundingClientRect().width,columns,count:fields.length,
       rows:[...rows.values()].map(items=>({count:items.length,
         equal:items.every(item=>Math.abs(item.width-items[0].width)<1)})),
       labels:fields.map(field=>field.firstElementChild?.textContent)};
@@ -927,7 +933,8 @@ try {
         const filterLayout=await driver.executeScript('return window.downloadFilterLayoutFixture()');
         const expectedColumns=filterLayout.width<=290?1:filterLayout.width<=480?2:filterLayout.width<=780?3:5;
         assert.equal(filterLayout.columns,expectedColumns,'responsive product facets: '+JSON.stringify(filterLayout));
-        assert.equal(filterLayout.initial,5);
+        assert.ok(filterLayout.collapsed && filterLayout.expanded && filterLayout.closedAgain,JSON.stringify(filterLayout));
+        assert.equal(filterLayout.initial,5,JSON.stringify(filterLayout));
         assert.equal(filterLayout.count,10,'ten product facets required: '+JSON.stringify(filterLayout));
         assert.ok(filterLayout.rows.every(row=>row.equal),'facet columns have uneven widths: '+JSON.stringify(filterLayout));
         if (filterLayout.columns===5) {

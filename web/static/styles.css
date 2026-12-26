@@ -1020,6 +1020,7 @@ button.year-product-heading:hover{color:var(--info-fg)}
 #dl-selected-count{white-space:nowrap;padding:3px 9px;font-size:12px}
 #dl-filters{margin-bottom:14px}
 .dl-extra{grid-column:1/-1;min-width:0}
+.dl-extra:not([open])>.download-product-filters{display:none}
 .dl-extra>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--info-fg);padding:5px 0;overflow-wrap:anywhere}
 .dl-extra>summary span{font-weight:400;color:var(--muted);margin-left:10px;font-size:12px}
 .dl-extra[open]>summary{margin-bottom:8px}
