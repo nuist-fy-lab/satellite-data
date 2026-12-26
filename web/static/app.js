@@ -4193,6 +4193,112 @@ function downloadProcessingVersions(product) {
   return product.source_id === 'earthcare' && earthcareDistributor(product) === 'JAXA G-Portal' ? product.processing_versions || [] : [];
 }
 
+function maapTrigger(key, label) {
+  return '<button type="button" class="maap-trigger" aria-haspopup="dialog" aria-controls="maap-picker" data-maap-key="' +
+    esc(key) + '" aria-label="' + esc((key ? key.split(':').at(-1) + ' ' : '') + '处理基线 ' + label) + '"' +
+    (key ? '' : ' id="dl-earthcare-processing_baseline" data-download-filter="processing_baseline"') +
+    '><span>' + (key ? '处理基线' : 'MAAP') + '</span><b>' + esc(label) + '</b></button>';
+}
+
+function maapChoiceList(products, feed, value, individual, query = '') {
+  const types = new Map(products.map(p => [p.product_key.split(':').at(-1), p]));
+  const matches = new Map();
+  const search = query.trim().toUpperCase();
+  for (const [type, product] of types) {
+    const choices = feed?.products?.[type] ?? downloadProcessingBaselines(product).map(code => ({code}));
+    for (const choice of choices) {
+      if (search && !type.includes(search) && !choice.code.includes(search)) continue;
+      if (!matches.has(choice.code)) matches.set(choice.code, []);
+      matches.get(choice.code).push({...choice, type});
+    }
+  }
+  const row = (code, title, detail, tag = '') =>
+    '<button type="button" class="maap-choice" data-maap-code="' + esc(code) + '" aria-pressed="' + (code === value) +
+    '"><span class="maap-code">' + esc(title) + '</span><span class="maap-copy">' + esc(detail) + '</span>' +
+    (tag ? '<small>' + esc(tag) + '</small>' : '') + '<i aria-hidden="true"></i></button>';
+  if (!matches.size) return '<p class="maap-empty">' + (search ? '没有匹配的产品或基线' : '此产品暂无可下载的基线') + '</p>';
+  const entries = [...matches].reverse();
+  if (types.size > 1) entries.sort(([a], [b]) => b.localeCompare(a));
+  const all = query ? '' : row('', individual ? '自动' : '全部', individual ?
+    '包含最近两版中可下载的文件' : '不限基线，每种产品最多两版');
+  return all + entries.map(([code, group], i) => {
+    const item = group[0];
+    const single = types.size === 1;
+    const dates = item.deployment ? '部署 ' + item.deployment + ' · 适用自 ' + item.valid_from : '';
+    const names = group.map(r => r.type).sort();
+    const detail = single ? dates || item.type : group.length === 1 ? [item.type, dates].filter(Boolean).join(' · ') :
+      names.slice(0, 4).join('、') + (names.length > 4 ? ' 等' : '');
+    return row(code, code, detail, single ? (!i && !search ? '最新' : '') : group.length + ' 种');
+  }).join('');
+}
+
+let maapFeed, maapRequest;
+function openMAAPPicker(trigger) {
+  const dialog = $('#maap-picker'), list = $('#maap-choices'), input = $('#maap-search');
+  const key = trigger.dataset.maapKey;
+  const products = (key ? state.downloads.catalog.filter(p => p.product_key === key) : filteredDownloadProducts(true))
+    .filter(p => p.product_key?.includes('_MAAP:') && p.source_id === 'earthcare');
+  const types = new Set(products.map(p => p.product_key.split(':').at(-1)));
+  const value = key ? state.downloads.productOptions[key]?.processingBaseline || '' : selectedDownloadBaseline();
+  $('#maap-title').textContent = key ? '选择处理基线' : '按处理基线筛选';
+  $('#maap-context').textContent = (types.size === 1 ? [...types][0] : types.size + ' 种产品') +
+    (key ? ' · 实际供数以所选日期和集合为准' : ' · 选定基线会应用到匹配的已选产品');
+  input.value = '';
+  input.hidden = types.size <= 1;
+  const render = () => {
+    const focused = document.activeElement?.dataset?.maapCode;
+    list.innerHTML = maapChoiceList(products, maapFeed, value, !!key, input.value);
+    if (focused != null) (list.querySelector('[data-maap-code="' + focused + '"]') || $('#maap-close')).focus({preventScroll:true});
+    const synced = maapFeed?.checked_at;
+    const official = [...types].filter(t => maapFeed?.products?.[t]).length;
+    $('#maap-sync').textContent = synced && official ? (maapFeed.stale ? '上次同步 ' : '已同步 ') +
+      new Date(synced).toLocaleString('zh-CN', {hour12:false}) + (official < types.size ? ' · 含索引补充' : '') : '使用目录快照';
+  };
+  input.oninput = () => { render(); list.scrollTop = 0; };
+  list.onclick = event => {
+    const option = event.target.closest('[data-maap-code]');
+    if (!option) return;
+    dialog.close();
+    if (key) changeDownloadProductOption(key, 'processing-baseline', option.dataset.maapCode);
+    else changeDownloadBaseline(option.dataset.maapCode);
+    const updated = [...document.querySelectorAll('[data-maap-key]')].find(node => node.dataset.maapKey === key);
+    updated?.focus({preventScroll:true});
+  };
+  const controller = new AbortController();
+  maapRequest?.abort();
+  maapRequest = controller;
+  dialog.onclose = () => { if (!dialog.open) controller.abort(); };
+  $('#maap-close').onclick = () => dialog.close();
+  dialog.onclick = event => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+  };
+  render();
+  list.scrollTop = 0;
+  dialog.showModal();
+  const selected = list.querySelector('[aria-pressed="true"]');
+  (selected || $('#maap-close')).focus({preventScroll:true});
+  selected?.scrollIntoView({block:'nearest'});
+  json('/api/v1/downloads/maap-baselines', {signal:controller.signal}).then(feed => {
+    if (!dialog.open || controller.signal.aborted || !feed?.products) return;
+    maapFeed = feed;
+    let changed = false;
+    for (const product of state.downloads.catalog) {
+      if (!product.product_key?.includes('_MAAP:')) continue;
+      const choices = feed.products[product.product_key.split(':').at(-1)];
+      if (!choices) continue;
+      const codes = choices.map(r => r.code);
+      if (codes.join() !== downloadProcessingBaselines(product).join()) {
+        product.processing_baselines = codes;
+        changed = true;
+      }
+    }
+    if (changed) refreshDownloadFilters();
+    render();
+  }).catch(() => { if (!controller.signal.aborted) $('#maap-sync').textContent = '同步暂不可用 · 使用缓存'; });
+}
+
 function selectedDownloadBaseline() {
   return state.downloads.filters.processing_baseline?.values().next().value || '';
 }
@@ -4240,9 +4346,10 @@ function closeDownloadFilters(except = null) {
   for (const filter of document.querySelectorAll('.download-filter[open]')) if (filter !== except) filter.open = false;
 }
 
-function filteredDownloadProducts() {
+function filteredDownloadProducts(ignoreBaseline = false) {
   const search = ($('#dl-search').value || '').trim().toLowerCase();
   return state.downloads.catalog.filter(product => dlStages.every(([id, , field]) => {
+    if (ignoreBaseline && id === 'processing_baseline') return true;
     const selected = state.downloads.filters[id];
     return !selected?.size || downloadFilterValues(id, product, field).some(value => selected.has(value));
   }) && (!search || [product.satellite, product.instrument, product.data_type, product.display_name,
@@ -4269,6 +4376,10 @@ function refreshDownloadFilters() {
     state.downloads.filters[id] = selected;
     if (id === 'processing_baseline' || id === 'processing_version') {
       if (!values.length && !items.some(product => product.source_id === 'earthcare')) continue;
+      if (id === 'processing_baseline' && values.length) {
+        controls.push('<div class="download-filter-field"><span>处理基线</span>' + maapTrigger('', selectedDownloadBaseline() || '全部') + '</div>');
+        continue;
+      }
       controls.push('<label class="download-filter-field">' + name +
         '<select id="dl-earthcare-' + id + '" data-download-filter="' + id + '"' + (values.length ? '' : ' disabled') + '>' +
         '<option value="">' + (values.length ? '全部' : '暂无已索引版本') + '</option>' +
@@ -4381,6 +4492,7 @@ function downloadProductRow(product, selected = false, grouped = false) {
   const description = downloadProductCopy(fields, name, earthcareCollection(product) || product.official_id || name);
   if (selected) return '<div class="download-selected-item"><div class="download-selected-product">' + description +
     '<button type="button" data-download-remove="' + esc(product.product_key) + '" aria-label="移除 ' + esc(heading) + '">×</button></div>' +
+    (downloadProcessingBaselines(product).length ? maapTrigger(product.product_key, settings.processingBaseline || '自动 · 最近两版') : '') +
     downloadProductOptions(product) + '</div>';
   return '<label class="download-product-row"><input type="checkbox" data-download-product="' + esc(product.product_key) + '"' +
     (state.downloads.selectedProducts.has(product.product_key) ? ' checked' : '') + '>' + description + '</label>';
@@ -4784,17 +4896,13 @@ function downloadProductOptions(product) {
       (type === 'number' ? ' min="1900" max="9998" step="1"' : type === 'datetime-local' ? ' step="1"' : '') + disabled + '></label>';
   };
   return '<details class="download-product-options" data-download-options="' + esc(product.product_key) + '">' +
-    '<summary><span class="download-options-heading">' + (product.bands?.length ? '时间与波段' : product.source_id === 'earthcare' ? '时间与处理版本' : '时间设置') + '</span><span class="download-options-summary">' + esc(summary) + '</span>' +
+    '<summary><span class="download-options-heading">' + (product.bands?.length ? '时间与波段' : downloadProcessingVersions(product).length ? '时间与处理版本' : '时间设置') + '</span><span class="download-options-summary">' + esc(summary) + '</span>' +
     '<span class="download-options-toggle"><span class="download-options-expand">展开设置⌄</span><span class="download-options-collapse">收起设置⌃</span></span></summary><div class="download-option-fields">' +
     '<label class="download-option-inherit"><input type="checkbox" data-option-field="inherit"' + (common ? ' checked' : '') + '>使用统一日期</label>' +
     (!common ? dateField('start', startLabel) + dateField('end', endLabel) : '') +
     (profile.kind === 'scan' ? '<label>时次（' + zone + '）<select data-option-field="mode">' + downloadTimeModes(settings.mode, product) + '</select></label>' +
       (settings.mode === 'custom' ? '<div class="download-custom-times"><span>指定时次（' + zone + '）</span>' + downloadTimePicker(product, settings) + '</div>' : '') : '') +
     (product.product_key.includes('_MAAP:') && !downloadProcessingBaselines(product).length ? '<span>暂无可确认的基线，暂不能下单</span>' : '') +
-    (downloadProcessingBaselines(product).length ? '<label>处理基线<select data-option-field="processing-baseline">' +
-      '<option value="">可下载基线（最多两版）</option>' + downloadProcessingBaselines(product).map(value =>
-        '<option value="' + esc(value) + '"' + (state.downloads.productOptions[product.product_key]?.processingBaseline === value ? ' selected' : '') +
-        '>' + esc(value) + '</option>').join('') + '</select></label>' : '') +
     (downloadProcessingVersions(product).length ? '<label>处理版本<select data-option-field="processing-version">' +
       '<option value="">全部版本</option>' + downloadProcessingVersions(product).map(value =>
         '<option value="' + esc(value) + '"' + (state.downloads.productOptions[product.product_key]?.processingVersion === value ? ' selected' : '') +
@@ -6981,13 +7089,13 @@ function bind() {
     loadDownloads(true, true);
   });
   $('#dl-timezone').addEventListener('change', event => setDownloadTimezone(event.target.value));
+  $('#download-submit-form').addEventListener('click', event => {
+    const trigger = event.target.closest('[data-maap-key]');
+    if (trigger) openMAAPPicker(trigger);
+  });
   $('#dl-filters').addEventListener('change', event => {
     const id = event.target.dataset.downloadFilter;
     if (!dlStages.some(([field]) => field === id)) return;
-    if (id === 'processing_baseline') {
-      changeDownloadBaseline(event.target.value);
-      return;
-    }
     if (id === 'processing_version') {
       changeDownloadVersion(event.target.value);
       return;

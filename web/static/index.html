@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=59">
+  <link rel="stylesheet" href="/styles.css?v=60">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -418,6 +418,16 @@
           <div class="download-submit-actions"><span id="dl-submit-status" role="status"></span><button id="dl-submit" type="submit">预览下载任务</button></div>
         </form>
         <div id="dl-submit-result" class="download-submit-result hidden" role="status"></div>
+        <dialog id="maap-picker" class="maap-picker" aria-labelledby="maap-title" aria-describedby="maap-context" closedby="any">
+          <header>
+            <div><span class="maap-kicker">EARTHCARE · ESA MAAP</span><h2 id="maap-title">选择处理基线</h2></div>
+            <button type="button" id="maap-close" aria-label="关闭基线选择器">×</button>
+          </header>
+          <p id="maap-context"></p>
+          <input id="maap-search" type="search" autocomplete="off" placeholder="搜索产品代码或基线" aria-label="搜索产品代码或基线">
+          <div id="maap-choices" role="group" aria-label="可选处理基线"></div>
+          <footer><span id="maap-sync" role="status"></span><a href="https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html" target="_blank" rel="noopener noreferrer">官方时间线 ↗</a></footer>
+        </dialog>
         <dialog id="download-confirm" class="download-confirm-dialog" closedby="any" aria-labelledby="download-confirm-title">
           <header><h2 id="download-confirm-title">确认下载任务</h2><button id="dl-confirm-close" type="button" aria-label="关闭确认窗口">×</button></header>
           <div id="dl-confirm-estimate" class="download-confirm-estimate" role="status"></div>
@@ -653,6 +663,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=83"></script>
+  <script type="module" src="/app.js?v=84"></script>
 </body>
 </html>

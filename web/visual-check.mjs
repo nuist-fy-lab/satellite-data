@@ -224,6 +224,14 @@ window.earthcareFilterLayoutFixture = function() {
   state.downloads.filters = {source:new Set(['earthcare'])};
   try {
     refreshDownloadFilters();
+    $('#dl-earthcare-processing_baseline').click();
+    const dialog = $('#maap-picker');
+    const popup = {
+      open:dialog.open, codes:[...dialog.querySelectorAll('[data-maap-code]')].map(el=>el.dataset.maapCode),
+      fits:dialog.offsetWidth<=innerWidth+1 && dialog.scrollWidth<=dialog.clientWidth+1 &&
+        $('#maap-choices').scrollWidth<=$('#maap-choices').clientWidth+1
+    };
+    $('#maap-close').click();
     const input = $('#dl-earthcare-processing_version');
     const holder = $('#dl-filters');
     const box = input.getBoundingClientRect();
@@ -236,7 +244,7 @@ window.earthcareFilterLayoutFixture = function() {
     version.value = 'vCb';
     version.dispatchEvent(new Event('change', {bubbles:true}));
     return {width:box.width,right:box.right,viewport:innerWidth,
-      focused:focus, version:$('#dl-earthcare-processing_version').value,
+      popup, focused:focus, version:$('#dl-earthcare-processing_version').value,
       labels:[...holder.querySelectorAll('.download-filter-field')].map(field=>field.firstElementChild.textContent),
       products:filteredDownloadProducts().map(value=>value.product_key)};
   } finally {
@@ -918,6 +926,7 @@ try {
         const earthcareFilters=await driver.executeScript('return window.earthcareFilterLayoutFixture()');
         assert.ok(earthcareFilters.width > 0 && earthcareFilters.right <= earthcareFilters.viewport, JSON.stringify(earthcareFilters));
         assert.ok(['分发渠道','访问集合'].every(label=>earthcareFilters.labels.includes(label)), JSON.stringify(earthcareFilters));
+        assert.deepEqual(earthcareFilters.popup,{open:true,codes:['','BD'],fits:true});
         assert.equal(earthcareFilters.focused,'JAXA G-Portal');
         assert.equal(earthcareFilters.version,'vCb');
         assert.deepEqual(earthcareFilters.products,['earthcare:GPortal:AC__TC__2B']);

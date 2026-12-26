@@ -104,6 +104,10 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 	mux.HandleFunc("GET /api/v1/downloads", s.downloads)
 	mux.HandleFunc("GET /api/v1/downloads/updates", s.downloadUpdates)
 	mux.HandleFunc("GET /api/v1/downloads/catalog", s.downloadCatalog)
+	mux.HandleFunc("GET /api/v1/downloads/maap-baselines", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, s.store.MAAPTimeline.Snapshot())
+	})
 	mux.HandleFunc("GET /api/v1/downloads/available-times", s.availableTimes)
 	mux.HandleFunc("GET /api/v1/downloads/{id}", s.download)
 	mux.HandleFunc("GET /api/v1/downloader/providers", s.downloaderProviders)

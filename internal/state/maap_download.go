@@ -63,11 +63,20 @@ func maapType(key string) string {
 }
 
 // Combine all access collections, but never use G-Portal product versions.
-// A newer indexed release advances the window even before the next snapshot.
+// Prefer the live timeline. Supplement the bundled fallback with newer indexed codes.
 func (s *Store) MAAPDownloadBaselines(key string) []string {
 	typ := maapType(key)
 	if typ == "" {
 		return nil
+	}
+	if live := s.MAAPTimeline.Snapshot(); live != nil {
+		if revisions, ok := live.Products[typ]; ok {
+			codes := make([]string, len(revisions))
+			for i, r := range revisions {
+				codes[i] = r.Code
+			}
+			return codes
+		}
 	}
 	codes := slices.Clone(maapTimeline[typ])
 	if summary := s.earthcareBaselines.Load(); summary != nil {

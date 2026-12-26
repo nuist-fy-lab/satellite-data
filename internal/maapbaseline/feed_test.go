@@ -1,0 +1,74 @@
+package maapbaseline
+
+import (
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestTimeline(t *testing.T) {
+	data := `Plotly.newPlot("id",[
+ {"legendgrouptitle":{"text":"Available Baselines"},"base":["2026-01-01T00:00:00.000000","2026-02-01T00:00:00","2025-03-01T00:00:00","2026-03-01T00:00:00"],"customdata":[
+ ["ACM_CAP_2B; AC__TC__2B","11","BD","2024-07-25T00:00:00"],
+ ["ACM_CAP_2B; AC__TC__2B","12","BC","2026-02-01T00:00:00"],
+ ["ACM_CAP_2B","10","BA","2025-03-01T00:00:00"],
+ ["ACM_CAP_2B","12","BC","2026-02-01T00:00:00"]]},
+ {"legendgrouptitle":{"text":"Unavailable Baselines"},"base":["2026-04-01T00:00:00"],"customdata":[["ACM_CAP_2B","13","CA","2026-04-01T00:00:00"]]}
+ ],{})`
+	got, err := parse([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, product := range []string{"ACM_CAP_2B", "AC__TC__2B"} {
+		rs := got[product]
+		if len(rs) != 2 || rs[0].Code != "BD" || rs[0].ValidFrom != "2024-07-25" || rs[1].Code != "BC" {
+			t.Fatal(rs)
+		}
+	}
+	if got["ACM_CAP_2B"][1].Deployment != "2026-03-01" {
+		t.Fatal("duplicate selected")
+	}
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (t transport) RoundTrip(r *http.Request) (*http.Response, error) { return t(r) }
+func TestConditionalAndInvalidResponse(t *testing.T) {
+	var f Feed
+	f.current.Store(&Snapshot{Products: map[string][]Revision{"ACM_CAP_2B": {{Code: "BD"}}}, Stale: true})
+	v := validator{etag: "tag"}
+	status := 304
+	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != URL || r.Header.Get("If-None-Match") != "tag" {
+			t.Fatal("invalid request")
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("Plotly.newPlot('id',[],{})"))}, nil
+	})}
+	if err := f.refresh(t.Context(), client, &v); err != nil || f.Snapshot().Stale || f.Snapshot().CheckedAt.IsZero() {
+		t.Fatal("304 not applied", err)
+	}
+	before := f.Snapshot()
+	status = 200
+	if err := f.refresh(t.Context(), client, &v); err == nil || f.Snapshot() != before {
+		t.Fatal("invalid data replaced snapshot")
+	}
+}
+
+func TestOfficialFile(t *testing.T) {
+	file := os.Getenv("MAAP_TIMELINE_FIXTURE")
+	if file == "" {
+		t.Skip("optional full-size ESA chart fixture")
+	}
+	var f Feed
+	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		body, err := os.Open(file)
+		return &http.Response{StatusCode: 200, Body: body, Header: http.Header{}}, err
+	})}
+	if err := f.refresh(t.Context(), client, &validator{}); err != nil {
+		t.Fatal(err)
+	}
+	snap := f.Snapshot()
+	t.Log(len(snap.Products), snap.Products["ACM_CAP_2B"], snap.Products["CPR_NOM_1B"])
+}

@@ -84,7 +84,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.match(filters, /分发渠道.*ESA MAAP.*JAXA G-Portal/);
   assert.match(filters, /访问集合.*16042001.*Cal\/Val · EarthCAREL2InstChecked_MAAP/);
   assert.match(filters, /目录版本.*value="2\.0".*value="4\.0"/);
-  assert.match(filters, /处理基线<select[^>]*>.*value="BD".*value="CB"/);
+  assert.match(filters, /处理基线<\/span><button[^>]*aria-haspopup="dialog"[^>]*data-maap-key=""/);
   assert.match(filters, /处理版本<select[^>]*>.*value="vCb"/);
   h.context.selectDownloadProduct(open, true);
   h.run("state.downloads.filters.version=new Set(['2.0']);");
@@ -106,7 +106,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [open]);
   assert.equal(h.run('state.downloads.productOptions[state.downloads.catalog[1].product_key].processingBaseline'), 'CB');
   h.context.changeDownloadBaseline('');
-  assert.match(h.element('#dl-selected-products').innerHTML, /<select data-option-field="processing-baseline">.*value="CB" selected/);
+  assert.match(h.element('#dl-selected-products').innerHTML, /data-maap-key="earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B"[^>]*>.*<b>CB<\/b>/);
   h.element('#dl-start').value = h.element('#dl-end').value = '2026-01-01';
   await h.context.submitDownload({preventDefault() {}});
   const options = h.run(`state.downloads.confirmation.payload.options['${calval}']`);
@@ -721,4 +721,34 @@ test('download egress separates proxy protocols from per-source throughput and r
     smoothed_mbps:12, healthy:true, slots:3}];
   assert.deepEqual(Array.from(h.context.egressProxyPaths({paths}), row => [row.label, row.active, row.status]),
     [['vwan7 · Hysteria2', 2, '轮询份额 3/6']]);
+});
+
+test('MAAP dialog refreshes the product window and pins an explicit choice', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'ACM_CAP_2B', processing_baselines:['BA','BC'],time_profile:{kind:'observation'}};
+  const feed = {checked_at:'2026-12-26T04:00:00Z',products:{ACM_CAP_2B:[
+    {code:'BC',deployment:'2025-11-18',valid_from:'2025-11-18'},
+    {code:'BD',deployment:'2026-11-25',valid_from:'2024-07-25'}]}};
+  h.context.fetch = async url => {
+    assert.equal(url,'/api/v1/downloads/maap-baselines');
+    return {ok:true,json:async()=>feed};
+  };
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  const list=h.element('#maap-choices');
+  list.querySelector=()=>null;
+  h.element('#maap-close').focus=()=>{};
+  h.context.openMAAPPicker({dataset:{maapKey:key}});
+  assert.equal(h.element('#maap-picker').open,true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(list.innerHTML,/data-maap-code="BD".*部署 2026-11-25 · 适用自 2024-07-25.*最新.*data-maap-code="BC"/);
+  assert.doesNotMatch(list.innerHTML,/data-maap-code="BA"/);
+  list.onclick({target:{closest:()=>({dataset:{maapCode:'BD'}})}});
+  assert.equal(h.element('#maap-picker').open,false);
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].processingBaseline`),'BD');
+  const alias = {...product,product_key:key.replace('Validated','InstChecked')};
+  const choices=h.context.maapChoiceList([product,alias],feed,'BC',false,'acm');
+  assert.equal((choices.match(/data-maap-code="BC"/g)||[]).length,1);
+  assert.match(choices,/data-maap-code="BC" aria-pressed="true"/);
+  assert.match(h.context.maapChoiceList([product],feed,'',true,'xyz'),/没有匹配/);
 });

@@ -22,6 +22,7 @@ import (
 	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
 	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
+	"github.com/nuist-fy-lab/satellite-data/internal/maapbaseline"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	_ "github.com/nuist-fy-lab/satellite-data/internal/pgcompat"
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
@@ -274,6 +275,7 @@ type Store struct {
 	postgres             bool
 	archiveScanTempSpace string
 	capacityProfiles     atomic.Pointer[capacityProfiles]
+	MAAPTimeline         maapbaseline.Feed
 	earthcareBaselines   atomic.Pointer[earthcareBaselineSummary]
 	earthcareVersions    atomic.Pointer[earthcareProcessingVersionSummary]
 	coverageMu           sync.Mutex
