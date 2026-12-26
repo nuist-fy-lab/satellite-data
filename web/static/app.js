@@ -2081,6 +2081,15 @@ function overviewStreamParams(sources, year, earthcare) {
   const params = new URLSearchParams({sources: sources.join(','), year});
   if (!earthcare) return params;
   params.set('detail', '1');
+  const versionScoped = versionEl.value
+    ? state.collections.filter(item => productVersion(item) === versionEl.value)
+    : state.collections;
+  const only = calendarVisibleCollections(versionScoped)
+    .filter(hasCalendarRevision)
+    .map(item => item.id)
+    .sort()
+    .slice(0, 32);
+  for (const id of only) params.append('only', id);
   const revEntries = [];
   for (const product of state.collections) {
     const codes = calendarRevisionOptions(product);
@@ -2133,6 +2142,31 @@ function watchOverview(key, filter, year, candidates, refresh) {
     for (const panel of patch.panels || []) {
       const oldRow = rowsByProduct.get(panel.product);
       if (earthcare) {
+        if (!panel.days && (panel.spans !== undefined || panel.pending)) {
+          const product = overview.products.get(panel.product) || state.collections.find(item => item.id === panel.product);
+          if (panel.revisions !== undefined && product) {
+            product.archived_revisions = {...(product.archived_revisions || {}), [year]: panel.revisions};
+          }
+          if (panel.pending_maap !== undefined && product) {
+            const oldPending = product.pending_maap_files || {};
+            const nextPending = {};
+            for (const [day, counts] of Object.entries(oldPending)) {
+              if (!day.startsWith(year + '-')) nextPending[day] = counts;
+            }
+            Object.assign(nextPending, panel.pending_maap);
+            product.pending_maap_files = nextPending;
+          }
+          const merged = {
+            product: panel.product,
+            spans: panel.spans ?? oldRow?.spans,
+            pending: Boolean(panel.pending || !oldRow?.daysMap),
+            ...(oldRow?.daysMap ? {daysMap: oldRow.daysMap} : {}),
+            capacity: panel.capacity ?? oldRow?.capacity,
+          };
+          rowsByProduct.set(panel.product, merged);
+          changedInfo.set(panel.product, {row: merged, spansChanged: panel.spans !== undefined, capacityChanged: Boolean(panel.capacity)});
+          continue;
+        }
         const changedDays = new Set();
         let daysChanged = false;
         let daysMap;
@@ -2205,7 +2239,7 @@ function watchOverview(key, filter, year, candidates, refresh) {
         const product = overview.products.get(id);
         panel.row = info.row;
         if (earthcare) {
-          if (info.daysChanged) {
+          if (info.row.daysMap && info.daysChanged) {
             if (!yearGrids.has(panel.grid) || yearGrids.get(panel.grid).overview) {
               renderYearGrid(panel.grid, info.row.daysMap, year, day => queryCalendarDay(product, day), false, product);
             } else {
@@ -2213,6 +2247,9 @@ function watchOverview(key, filter, year, candidates, refresh) {
               for (const day of info.changedDays) updateCell(day, panel.grid);
             }
             renderYearCoverage(panel.metrics, info.row.daysMap);
+          } else if (info.row.pending && info.spansChanged && info.row.spans) {
+            renderYearCoverage(panel.metrics, info.row.spans);
+            renderOverviewGrid(panel.grid, year, info.row.spans, product);
           }
           if (info.capacityChanged) applyYearCapacity(panel.metrics, info.row.capacity);
         } else {
@@ -2467,6 +2504,12 @@ function renderOverviewBatch(rows, year) {
         renderYearGrid(panel.grid, row.daysMap, year, day => queryCalendarDay(product, day), false, product);
         renderYearCoverage(panel.metrics, row.daysMap);
         if (row.capacity) applyYearCapacity(panel.metrics, row.capacity);
+      } else if (row.pending) {
+        if (row.spans?.length) {
+          renderYearCoverage(panel.metrics, row.spans);
+          renderOverviewGrid(panel.grid, year, row.spans, product);
+        }
+        if (row.capacity) applyYearCapacity(panel.metrics, row.capacity);
       } else {
         loadOverviewProductCalendar(panel, product, year);
       }
@@ -2555,6 +2598,7 @@ function renderYearGrid(grid, days, year, open, coverage = false, product = null
   if (layout?.year !== year || layout.coverage !== coverage || layout.overview) {
     layout = {year, coverage, product, cells: new Map()};
     yearGrids.set(grid, layout);
+    grid.classList.remove('calendar-overview-grid');
     const fragment = document.createDocumentFragment();
     const start = new Date(Date.UTC(year, 0, 1));
     for (let i = 0; i < start.getUTCDay(); i++) {

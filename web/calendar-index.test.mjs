@@ -904,27 +904,44 @@ test('EarthCARE all-products detail stream renders without /api/year or capacity
   metrics.isConnected=true;
   const p1='earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B';
   const p2='earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B';
+  const p2Old='earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
   h.run(`state.sources=[{id:'earthcare'}]; sourceEl.value='earthcare'; yearEl.value='2025';
     applyCatalog([
       {product_key:'${p1}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'ACM_CAP_2B',version:'2.0',local_covered:true,archived_revisions:{2025:['BA','BB']}},
       {product_key:'${p2}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',version:'4.0',local_covered:true,archived_revisions:{2025:['BC','BD']}},
+      {product_key:'${p2Old}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',version:'2.0',local_covered:true,archived_revisions:{2025:['BA']}},
     ],'earthcare',{family:'earthcare',product:ALL_PRODUCTS,year:'2025'});`);
   await new Promise(setImmediate);
   assert.equal(h.requests.length,0);
   assert.equal(h.streams.length,1);
   assert.match(h.streams[0].url,/detail=1/);
+  const streamParams=new URL('https://example.test'+h.streams[0].url).searchParams;
+  assert.deepEqual(streamParams.getAll('only').sort(),[p1,p2].sort());
+  assert.equal(streamParams.getAll('only').includes(p2Old),false);
+  // First paint accepts a fast overview placeholder (spans + pending + capacity, no days) with zero HTTP calls.
   h.streams[0].emit('calendar',{reset:true,panels:[
-    {product:p1,revisions:['BB','BA'],days:{'2025-01-01':{day:'2025-01-01',status:'complete'},'2025-01-02':{day:'2025-01-02',status:'missing'}},capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
+    {product:p1,revisions:['BB','BA'],spans:[[0,1,1]],pending:1,capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
     {product:p2,revisions:['BD','BC'],days:{'2025-01-01':{day:'2025-01-01',status:'complete'}},capacity:{revision_bytes:{BD:5000,BC:1000},in_flight_bytes:0}},
+  ]},'ec-0');
+  await new Promise(setImmediate);
+  assert.equal(h.requests.length,0);
+  assert.equal(grid.classList.contains('calendar-overview-grid'),true);
+  assert.equal(grid.querySelector('[data-day="2025-01-01"]').className,'c complete');
+  assert.equal(metrics.children[1].textContent,'已归档 5 kB · 全年在途 0 B');
+  const p2Panel=h.element('#satellite-year-calendars').children[0];
+  const p2Day1=p2Panel.children[1].children[0].children[1].querySelector('[data-day="2025-01-01"]');
+  // Upgrade p1 placeholder to full detailed panel in place without recreating p2.
+  h.streams[0].emit('calendar',{panels:[
+    {product:p1,revisions:['BB','BA'],days:{'2025-01-01':{day:'2025-01-01',status:'complete'},'2025-01-02':{day:'2025-01-02',status:'missing'}},capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
   ]},'ec-1');
   await new Promise(setImmediate);
   assert.equal(h.requests.length,0);
+  assert.equal(grid.classList.contains('calendar-overview-grid'),false);
   const day1=grid.querySelector('[data-day="2025-01-01"]'), day2=grid.querySelector('[data-day="2025-01-02"]');
   assert.equal(day1.className,'c complete');
   assert.equal(day2.className,'c missing');
   assert.equal(metrics.children[1].textContent,'已归档 5 kB · 全年在途 0 B');
-  const p2Panel=h.element('#satellite-year-calendars').children[0];
-  const p2Day1=p2Panel.children[1].children[0].children[1].querySelector('[data-day="2025-01-01"]');
+  assert.equal(p2Panel.children[1].children[0].children[1].querySelector('[data-day="2025-01-01"]'),p2Day1);
   // Leave and return resumes with cursor without HTTP fetches.
   h.context.stopIndexStream();
   h.context.loadYear();

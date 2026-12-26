@@ -117,6 +117,18 @@ func TestCalendarDayDelta(t *testing.T) {
 	if pEC.Reset || len(pEC.Panels) != 1 || pEC.Panels[0].Revisions == nil || len(*pEC.Panels[0].Revisions) != 0 || pEC.Panels[0].PendingMAAP == nil || len(*pEC.Panels[0].PendingMAAP) != 0 {
 		t.Fatalf("expected explicit clear for revisions/pending_maap, got %+v", pEC.Panels)
 	}
+
+	// Upgrading from placeholder (detailed:false, Pending:1, Spans) to ready detailed panel emits full days payload.
+	oldPlaceholder := &calendarView{panels: map[string]*calendarPanel{
+		"ec": {Product: "ec", detailed: false, Pending: 1, Spans: [][3]int{{0, 1, 1}}, Revisions: &revs},
+	}}
+	readyDetailed := &calendarView{panels: map[string]*calendarPanel{
+		"ec": {Product: "ec", detailed: true, Days: map[string]json.RawMessage{"2025-01-01": json.RawMessage(`{"day":"2025-01-01","status":"complete"}`)}, Revisions: &revs},
+	}}
+	pUpgrade := readyDetailed.diff(oldPlaceholder)
+	if pUpgrade.Reset || len(pUpgrade.Panels) != 1 || pUpgrade.Panels[0].Pending != 0 || len(pUpgrade.Panels[0].Spans) != 0 || len(pUpgrade.Panels[0].Days) != 1 {
+		t.Fatalf("expected full detailed panel on placeholder upgrade, got %+v", pUpgrade.Panels)
+	}
 }
 
 func TestCalendarStreamCapacityOnlyDelta(t *testing.T) {
@@ -248,6 +260,42 @@ func TestCalendarStreamEarthCAREDetailAndRevisionOverride(t *testing.T) {
 	if pDelta.Reset || len(pDelta.Panels) != 1 || len(pDelta.Panels[0].Days) != 1 || len(pDelta.Panels[0].Days["2025-03-01"]) == 0 {
 		t.Fatalf("expected single-day earthcare delta, got %+v", pDelta)
 	}
+
+	// Scoping with only= computes detailed days only for selected products; other revision products stay overview-only.
+	const otherKey = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
+	if err := db.UpsertProducts(t.Context(), "earthcare", []model.Product{
+		{ProductKey: ecKey, SourceID: "earthcare", DataType: "AC__TC__2B"},
+		{ProductKey: otherKey, SourceID: "earthcare", DataType: "AC__TC__2B"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gOther := model.Granule{ID: "earthcare:ECA_EXBA_AC__TC__2B_20250303T100000Z_00003A", Start: time.Date(2025, 3, 3, 10, 0, 0, 0, time.UTC), Assets: []model.Asset{{Name: "ba.h5", Size: 300}}}
+	if err := db.SaveOfficialBatch(t.Context(), state.WorkBatch{Product: otherKey, Days: []string{"2025-03-03"}}, []model.Granule{gOther}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordVerifiedArchiveFile(t.Context(), "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BA/2025/03/03/ba.h5", 300, 3, "cc", "earthcare", otherKey, gOther.ID, "ba.h5"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ReplaceLocalFiles(t.Context(), []state.LocalFile{
+		{Path: "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BC/2025/03/01/bc.h5", Filename: "bc.h5", Size: 100, MtimeNS: 1, State: "ok"},
+		{Path: "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BD/2025/03/02/bd.h5", Filename: "bd.h5", Size: 200, MtimeNS: 2, State: "ok"},
+		{Path: "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BA/2025/03/03/ba.h5", Filename: "ba.h5", Size: 300, MtimeNS: 3, State: "ok"},
+	}, "ec-2"); err != nil {
+		t.Fatal(err)
+	}
+	scoped := scope + "&only=" + url.QueryEscape(ecKey)
+	_, pScoped := readCalendarEvent(t, server.URL, scoped, "", "", "")
+	if !pScoped.Reset || len(pScoped.Panels) != 2 {
+		t.Fatalf("expected 2 panels in scoped earthcare detail, got %+v", pScoped.Panels)
+	}
+	for _, panel := range pScoped.Panels {
+		if panel.Product == ecKey && len(panel.Days) == 0 {
+			t.Fatalf("expected detailed days for scoped product %s, got %+v", ecKey, panel)
+		}
+		if panel.Product == otherKey && (len(panel.Days) != 0 || panel.Pending != 0) {
+			t.Fatalf("expected overview-only non-pending panel for unscoped product %s, got %+v", otherKey, panel)
+		}
+	}
 }
 
 func TestCalendarStreamBandsAndValidationAndAuth(t *testing.T) {
@@ -300,6 +348,9 @@ func TestCalendarStreamBandsAndValidationAndAuth(t *testing.T) {
 		"year=2025&sources=earthcare&detail=1&rev=invalid",
 		"year=2025&sources=earthcare&detail=1&rev=goes18:ABI-L1b-RadC=BC",
 		"year=2025&sources=goes18&rev=earthcare:X=BC",
+		"year=2025&sources=goes18&only=earthcare:X",
+		"year=2025&sources=earthcare&detail=1&only=goes18:ABI-L1b-RadC",
+		"year=2025&sources=earthcare&detail=1&only=earthcare:missing",
 		"year=2025&product=earthcare:X&processing_baseline=BC&processing_version=vCb",
 	} {
 		req, _ := http.NewRequest("GET", server.URL+"/api/calendar/stream?"+bad, nil)

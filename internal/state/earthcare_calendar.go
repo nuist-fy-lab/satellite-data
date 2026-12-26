@@ -20,42 +20,67 @@ func (s *Store) YearForRevision(ctx context.Context, product, baseline, version 
 	} else if source != "earthcare" {
 		return YearResponse{}, errors.New("processing revisions are supported for EarthCARE")
 	}
-	predicate, revisionArgs, err := earthCARERevisionFilter("a", baseline, version)
+	alias := "a"
+	officialSource := "official_assets a"
+	if s.postgres {
+		alias = "k"
+		officialSource = "pg_official_granule_keys k JOIN pg_official_asset_details a ON a.granule_key=k.id"
+	}
+	predicate, revisionArgs, err := earthCARERevisionFilter(alias, baseline, version)
 	if err != nil {
 		return YearResponse{}, err
 	}
 	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 	end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
+	args := make([]any, 0, 9+len(revisionArgs))
+	args = append(args, product, start, end, product, start, end)
+	args = append(args, revisionArgs...)
+	args = append(args, product, start, end)
 	rows, err := s.db.QueryContext(ctx, `
-		WITH matched AS (SELECT substr(a.slot_ts,1,10) AS day, count(DISTINCT a.granule_id), count(*),
-		       sum(CASE WHEN EXISTS (
-				SELECT 1 FROM local_slots l
-				WHERE l.product_key=a.product_key AND l.slot_ts=a.slot_ts AND l.filename=a.filename AND l.state='ok'
-				  AND (EXISTS (SELECT 1 FROM verified_archive_files v
-					WHERE v.path=l.path AND v.source_id='earthcare'
-					  AND v.size=l.size AND v.mtime_ns=l.mtime_ns AND v.official_item=a.granule_id
-					)
-					OR EXISTS (SELECT 1 FROM earthcare_local_archive_files e
-					WHERE e.path=l.path AND e.size=l.size AND e.mtime_ns=l.mtime_ns
-					  AND e.official_item=a.granule_id))
-			) THEN 1 ELSE 0 END),
-		       sum(CASE WHEN EXISTS (
-				SELECT 1 FROM local_slots l
-				WHERE l.product_key=a.product_key AND l.slot_ts=a.slot_ts AND l.filename=a.filename AND l.state='error'
-			) THEN 1 ELSE 0 END),
-		       sum(CASE WHEN EXISTS (
-				SELECT 1 FROM local_slots l
-				WHERE l.product_key=a.product_key AND l.slot_ts=a.slot_ts AND l.filename=a.filename AND l.state='processing'
-			) THEN 1 ELSE 0 END)
-		FROM official_assets a
-		WHERE a.product_key=? AND a.slot_ts>=? AND a.slot_ts<? AND `+predicate+`
-		GROUP BY substr(a.slot_ts,1,10))
+		WITH local_rows AS (
+			SELECT l.slot_ts, l.filename, l.state,
+			       CASE WHEN l.state='ok' THEN COALESCE(
+			           (SELECT v.official_item FROM verified_archive_files v
+			            WHERE v.path=l.path AND v.source_id='earthcare'
+			              AND v.size=l.size AND v.mtime_ns=l.mtime_ns),
+			           (SELECT e.official_item FROM earthcare_local_archive_files e
+			            WHERE e.path=l.path AND e.size=l.size AND e.mtime_ns=l.mtime_ns)
+			       ) END AS ok_item
+			FROM local_slots l
+			WHERE l.product_key=? AND l.slot_ts>=? AND l.slot_ts<? AND l.state IN ('ok','error','processing')
+		),
+		local_ok AS (
+			SELECT DISTINCT slot_ts, filename, ok_item AS granule_id
+			FROM local_rows
+			WHERE ok_item IS NOT NULL
+		),
+		local_st AS (
+			SELECT slot_ts, filename,
+			       max(CASE WHEN state='error' THEN 1 ELSE 0 END) AS is_err,
+			       max(CASE WHEN state='processing' THEN 1 ELSE 0 END) AS is_proc
+			FROM local_rows
+			WHERE state IN ('error','processing')
+			GROUP BY slot_ts, filename
+		),
+		matched AS (
+			SELECT substr(`+alias+`.slot_ts,1,10) AS day,
+			       count(DISTINCT `+alias+`.granule_id),
+			       count(*),
+			       sum(CASE WHEN ok.granule_id IS NOT NULL THEN 1 ELSE 0 END),
+			       sum(CASE WHEN COALESCE(st.is_err,0)=1 THEN 1 ELSE 0 END),
+			       sum(CASE WHEN COALESCE(st.is_proc,0)=1 THEN 1 ELSE 0 END)
+			FROM `+officialSource+`
+			LEFT JOIN local_ok ok ON ok.slot_ts=`+alias+`.slot_ts AND ok.filename=a.filename AND ok.granule_id=`+alias+`.granule_id
+			LEFT JOIN local_st st ON st.slot_ts=`+alias+`.slot_ts AND st.filename=a.filename
+			WHERE `+alias+`.product_key=? AND `+alias+`.slot_ts>=? AND `+alias+`.slot_ts<? AND `+predicate+`
+			GROUP BY substr(`+alias+`.slot_ts,1,10)
+		)
         SELECT *,'' FROM matched
         UNION ALL
         SELECT d.day,0,0,0,0,0,CASE WHEN d.state='present' THEN 'no_revision' ELSE 'official_missing' END
         FROM official_days d WHERE d.product_key=? AND d.day>=? AND d.day<?
         AND d.state IN ('present','official_missing') AND NOT EXISTS (SELECT 1 FROM matched m WHERE m.day=d.day)
-        ORDER BY 1`, append(append([]any{product, start, end}, revisionArgs...), product, start, end)...)
+        ORDER BY 1`, args...)
 	if err != nil {
 		return YearResponse{}, err
 	}

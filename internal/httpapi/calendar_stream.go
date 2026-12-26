@@ -52,6 +52,20 @@ type calendarPatch struct {
 	Removed []string         `json:"removed,omitempty"`
 }
 
+type warmPanelEntry struct {
+	stamp string
+	gen   uint64
+	panel *calendarPanel
+}
+
+type warmJob struct {
+	key       string
+	stamp     string
+	rev       string
+	availRevs []string
+	pending   map[string]map[string]int
+}
+
 type calendarFeed struct {
 	sync.Mutex
 	subscribers         int
@@ -59,6 +73,12 @@ type calendarFeed struct {
 	checked, reconciled time.Time
 	stamps              map[string]string
 	history             []*calendarView
+	warmMu              sync.Mutex
+	warmActive          bool
+	warmGen             uint64
+	warmPanels          map[string]warmPanelEntry
+	warmDone            chan struct{}
+	pendingWarm         map[string]uint64
 }
 
 type calendarCache struct {
@@ -171,19 +191,38 @@ func (v *calendarView) diff(old *calendarView) calendarPatch {
 		if before == panel {
 			continue
 		}
-		if before == nil {
+		if before == nil || before.detailed != panel.detailed {
 			p.Panels = append(p.Panels, panel)
 			continue
 		}
 		if !panel.detailed {
 			spansChanged := !slices.Equal(before.Spans, panel.Spans)
 			capChanged := !capacityEqual(before.Capacity, panel.Capacity)
-			if !spansChanged && !capChanged {
+			pendingChanged := before.Pending != panel.Pending
+			revsChanged := !stringSlicePtrEqual(before.Revisions, panel.Revisions)
+			pendingMAAPChanged := !pendingMAAPEqual(before.PendingMAAP, panel.PendingMAAP)
+			if !spansChanged && !capChanged && !pendingChanged && !revsChanged && !pendingMAAPChanged {
 				continue
 			}
-			delta := &calendarPanel{Product: panel.Product}
+			delta := &calendarPanel{Product: panel.Product, Pending: panel.Pending}
 			if spansChanged {
 				delta.Spans = panel.Spans
+			}
+			if revsChanged {
+				if panel.Revisions == nil {
+					empty := []string{}
+					delta.Revisions = &empty
+				} else {
+					delta.Revisions = panel.Revisions
+				}
+			}
+			if pendingMAAPChanged {
+				if panel.PendingMAAP == nil {
+					empty := map[string]map[string]int{}
+					delta.PendingMAAP = &empty
+				} else {
+					delta.PendingMAAP = panel.PendingMAAP
+				}
 			}
 			if capChanged {
 				delta.Capacity = panel.Capacity
@@ -253,6 +292,7 @@ func (v *calendarView) diff(old *calendarView) calendarPatch {
 
 type calendarQuery struct {
 	sources, products []string
+	only              []string
 	year              int
 	bands             bool
 	detail            bool
@@ -269,6 +309,9 @@ func (q calendarQuery) feedKey() string {
 		values.Set("sources", strings.Join(sources, ","))
 		if q.detail {
 			values.Set("detail", "1")
+			for _, key := range q.only {
+				values.Add("only", key)
+			}
 			for _, key := range slices.Sorted(maps.Keys(q.revs)) {
 				values.Add("rev", key+"="+q.revs[key])
 			}
@@ -455,13 +498,77 @@ func (s *Server) readCalendar(ctx context.Context, q calendarQuery, f *calendarF
 		if err != nil {
 			return nil, false, err
 		}
-		if !reconcile && prev.id != "" && maps.Equal(stamps, f.stamps) {
-			refreshCapacities()
-			if maps.Equal(prev.panels, v.panels) {
-				return prev, deferred, nil
+		hasPlaceholder := false
+		for _, panel := range prev.panels {
+			if panel.Pending > 0 {
+				hasPlaceholder = true
+				break
 			}
-			v.id = rand.Text()
-			return v, deferred, nil
+		}
+		for key := range f.pendingWarm {
+			if prev.panels[key] == nil {
+				delete(f.pendingWarm, key)
+			}
+		}
+		if !reconcile && prev.id != "" && maps.Equal(stamps, f.stamps) {
+			if !hasPlaceholder && len(f.pendingWarm) == 0 {
+				refreshCapacities()
+				if maps.Equal(prev.panels, v.panels) {
+					return prev, deferred, nil
+				}
+				v.id = rand.Text()
+				return v, deferred, nil
+			}
+			f.warmMu.Lock()
+			active := f.warmActive
+			ready := maps.Clone(f.warmPanels)
+			f.warmMu.Unlock()
+			needDiscovery := false
+			for _, key := range slices.Sorted(maps.Keys(prev.panels)) {
+				old := prev.panels[key]
+				targetGen, waiting := f.pendingWarm[key]
+				if old.Pending == 0 && !waiting {
+					capVal := readCap(key)
+					if capacityEqual(old.Capacity, capVal) {
+						v.panels[key] = old
+					} else {
+						copied := *old
+						copied.Capacity = capVal
+						v.panels[key] = &copied
+					}
+					continue
+				}
+				curStamp := earthcareStamp(stamps, key)
+				if entry, ok := ready[key]; ok && entry.stamp == curStamp && entry.gen >= targetGen && entry.panel != nil {
+					copied := *entry.panel
+					copied.Capacity = readCap(key)
+					delete(f.pendingWarm, key)
+					put(&copied)
+					continue
+				}
+				if !active {
+					needDiscovery = true
+					break
+				}
+				deferred = true
+				capVal := readCap(key)
+				if capacityEqual(old.Capacity, capVal) {
+					v.panels[key] = old
+				} else {
+					copied := *old
+					copied.Capacity = capVal
+					v.panels[key] = &copied
+				}
+			}
+			if !needDiscovery {
+				if maps.Equal(prev.panels, v.panels) {
+					return prev, deferred, nil
+				}
+				v.id = rand.Text()
+				return v, deferred, nil
+			}
+			clear(v.panels)
+			deferred = false
 		}
 		yearStr := strconv.Itoa(q.year)
 		yearPrefix := yearStr + "-"
@@ -469,9 +576,7 @@ func (s *Server) readCalendar(ctx context.Context, q calendarQuery, f *calendarF
 		productSet := map[string]struct{}{}
 		err = s.store.VisitCalendarOverview(ctx, q.sources, q.year, func(row state.CalendarProductSpans) error {
 			productSet[row.Product] = struct{}{}
-			if !strings.HasPrefix(row.Product, "earthcare:") {
-				overviewSpans[row.Product] = row.Spans
-			}
+			overviewSpans[row.Product] = row.Spans
 			return nil
 		})
 		if err != nil {
@@ -514,12 +619,62 @@ func (s *Server) readCalendar(ctx context.Context, q calendarQuery, f *calendarF
 				}
 			}
 		}
+		onlySet := map[string]bool{}
+		for _, key := range q.only {
+			onlySet[key] = true
+		}
+		clear(f.pendingWarm)
+		var missing []warmJob
 		for _, key := range slices.Sorted(maps.Keys(productSet)) {
 			if !strings.HasPrefix(key, "earthcare:") {
 				put(&calendarPanel{Product: key, Spans: overviewSpans[key], Capacity: readCap(key)})
 				continue
 			}
-			if !reconcile && prev.panels[key] != nil && prev.panels[key].detailed && earthcareStamp(f.stamps, key) == earthcareStamp(stamps, key) {
+			availRevs := availByKey[key]
+			rev := q.revs[key]
+			if rev == "" && len(availRevs) > 0 {
+				rev = strings.Join(availRevs, ",")
+			}
+			curStamp := earthcareStamp(stamps, key)
+			// Non-revision EarthCARE products use fast s.store.Year directly.
+			if len(availRevs) == 0 && rev == "" {
+				if !reconcile && prev.panels[key] != nil && prev.panels[key].detailed && earthcareStamp(f.stamps, key) == curStamp {
+					old := prev.panels[key]
+					capVal := readCap(key)
+					if capacityEqual(old.Capacity, capVal) {
+						v.panels[key] = old
+					} else {
+						copied := *old
+						copied.Capacity = capVal
+						v.panels[key] = &copied
+					}
+					continue
+				}
+				p, err := s.readEarthCAREDetailPanel(ctx, key, q.year, "", nil, pendingByKey[key], readCap(key))
+				if err != nil {
+					return nil, false, err
+				}
+				put(p)
+				continue
+			}
+			// Scoped-out revision products keep overview spans without calling YearForRevision.
+			if len(onlySet) > 0 && !onlySet[key] && q.revs[key] == "" {
+				p := &calendarPanel{Product: key, Spans: overviewSpans[key], Capacity: readCap(key)}
+				if len(availRevs) > 0 {
+					revs := slices.Clone(availRevs)
+					p.Revisions = &revs
+				}
+				if pm := pendingByKey[key]; len(pm) > 0 {
+					filtered := make(map[string]map[string]int, len(pm))
+					for day, counts := range pm {
+						filtered[day] = maps.Clone(counts)
+					}
+					p.PendingMAAP = &filtered
+				}
+				put(p)
+				continue
+			}
+			if !reconcile && prev.panels[key] != nil && prev.panels[key].detailed && earthcareStamp(f.stamps, key) == curStamp {
 				old := prev.panels[key]
 				capVal := readCap(key)
 				if capacityEqual(old.Capacity, capVal) {
@@ -531,16 +686,136 @@ func (s *Server) readCalendar(ctx context.Context, q calendarQuery, f *calendarF
 				}
 				continue
 			}
-			availRevs := availByKey[key]
-			rev := q.revs[key]
-			if rev == "" && len(availRevs) > 0 {
-				rev = strings.Join(availRevs, ",")
+			if !reconcile {
+				f.warmMu.Lock()
+				entry, ok := f.warmPanels[key]
+				f.warmMu.Unlock()
+				if ok && entry.stamp == curStamp && entry.panel != nil {
+					copied := *entry.panel
+					copied.Capacity = readCap(key)
+					put(&copied)
+					continue
+				}
 			}
-			p, err := s.readEarthCAREDetailPanel(ctx, key, q.year, rev, availRevs, pendingByKey[key], readCap(key))
-			if err != nil {
-				return nil, false, err
+			missing = append(missing, warmJob{
+				key:       key,
+				stamp:     curStamp,
+				rev:       rev,
+				availRevs: availRevs,
+				pending:   pendingByKey[key],
+			})
+		}
+		if len(missing) > 0 {
+			f.warmMu.Lock()
+			var done chan struct{}
+			var batchGen uint64
+			if !f.warmActive {
+				f.warmActive = true
+				f.warmGen++
+				batchGen = f.warmGen
+				if f.warmPanels == nil {
+					f.warmPanels = map[string]warmPanelEntry{}
+				}
+				done = make(chan struct{})
+				f.warmDone = done
+				jobs := slices.Clone(missing)
+				year := q.year
+				go func() {
+					defer func() {
+						f.warmMu.Lock()
+						f.warmActive = false
+						f.warmMu.Unlock()
+						close(done)
+					}()
+					wctx, wcancel := context.WithTimeout(context.Background(), 60*time.Second)
+					defer wcancel()
+					sem := make(chan struct{}, 4)
+					var wg sync.WaitGroup
+					for _, job := range jobs {
+						wg.Add(1)
+						go func(job warmJob) {
+							defer wg.Done()
+							select {
+							case sem <- struct{}{}:
+							case <-wctx.Done():
+								return
+							}
+							defer func() { <-sem }()
+							p, err := s.readEarthCAREDetailPanel(wctx, job.key, year, job.rev, job.availRevs, job.pending, nil)
+							if err != nil {
+								return
+							}
+							f.warmMu.Lock()
+							if prevEntry, ok := f.warmPanels[job.key]; !ok || batchGen >= prevEntry.gen {
+								f.warmPanels[job.key] = warmPanelEntry{stamp: job.stamp, gen: batchGen, panel: p}
+							}
+							f.warmMu.Unlock()
+						}(job)
+					}
+					wg.Wait()
+				}()
+			} else {
+				done = f.warmDone
+				batchGen = f.warmGen + 1
 			}
-			put(p)
+			f.warmMu.Unlock()
+
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-done:
+				timer.Stop()
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, false, ctx.Err()
+			}
+
+			f.warmMu.Lock()
+			ready := maps.Clone(f.warmPanels)
+			f.warmMu.Unlock()
+			for _, job := range missing {
+				if entry, ok := ready[job.key]; ok && entry.stamp == job.stamp && entry.gen >= batchGen && entry.panel != nil {
+					copied := *entry.panel
+					copied.Capacity = readCap(job.key)
+					put(&copied)
+					continue
+				}
+				if f.pendingWarm == nil {
+					f.pendingWarm = map[string]uint64{}
+				}
+				f.pendingWarm[job.key] = batchGen
+				deferred = true
+				if old := prev.panels[job.key]; old != nil && old.detailed {
+					capVal := readCap(job.key)
+					if capacityEqual(old.Capacity, capVal) {
+						v.panels[job.key] = old
+					} else {
+						copied := *old
+						copied.Capacity = capVal
+						v.panels[job.key] = &copied
+					}
+					continue
+				}
+				placeholder := &calendarPanel{
+					Product:  job.key,
+					Spans:    overviewSpans[job.key],
+					Pending:  1,
+					Capacity: readCap(job.key),
+					detailed: false,
+				}
+				if len(job.availRevs) > 0 {
+					revs := slices.Clone(job.availRevs)
+					placeholder.Revisions = &revs
+				}
+				if len(job.pending) > 0 {
+					filtered := make(map[string]map[string]int, len(job.pending))
+					for day, counts := range job.pending {
+						filtered[day] = maps.Clone(counts)
+					}
+					placeholder.PendingMAAP = &filtered
+				}
+				put(placeholder)
+			}
 		}
 		f.stamps = stamps
 		if reconcile {
@@ -682,6 +957,30 @@ func (s *Server) calendarStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("invalid calendar selection"))
 		return
 	}
+	rawOnly := params["only"]
+	if len(rawOnly) > 0 {
+		if !q.detail || len(rawOnly) > 32 {
+			writeError(w, http.StatusBadRequest, errors.New("invalid calendar product filter"))
+			return
+		}
+		seenOnly := map[string]bool{}
+		for _, raw := range rawOnly {
+			key := strings.TrimSpace(raw)
+			if !strings.HasPrefix(key, "earthcare:") {
+				writeError(w, http.StatusBadRequest, errors.New("invalid calendar product filter"))
+				return
+			}
+			if source, _, err := s.store.ProductSource(r.Context(), key); err != nil || source != "earthcare" {
+				writeError(w, http.StatusBadRequest, errors.New("invalid calendar product filter"))
+				return
+			}
+			if !seenOnly[key] {
+				seenOnly[key] = true
+				q.only = append(q.only, key)
+			}
+		}
+		slices.Sort(q.only)
+	}
 	rawRevs := params["rev"]
 	if len(rawRevs) > 0 {
 		if !q.detail || len(rawRevs) > 32 {
@@ -734,7 +1033,7 @@ func (s *Server) calendarStream(w http.ResponseWriter, r *http.Request) {
 	for first := true; ; first = false {
 		minCheck := 4 * time.Second
 		if warming {
-			minCheck = 1500 * time.Millisecond
+			minCheck = 1 * time.Second
 		}
 		v, old, deferred, err := s.calendarChanges(r.Context(), q, f, cursor, force && first, minCheck)
 		if err != nil {
@@ -782,7 +1081,7 @@ func (s *Server) calendarStream(w http.ResponseWriter, r *http.Request) {
 		}
 		sleep := 5 * time.Second
 		if warming {
-			sleep = 2 * time.Second
+			sleep = 1500 * time.Millisecond
 		}
 		timer := time.NewTimer(sleep)
 		select {

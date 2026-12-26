@@ -236,7 +236,7 @@ func (s *Store) CalendarProductRevisions(ctx context.Context, products []string,
 func earthcareArchiveRevisionParts() []string {
 	bucket := "CASE WHEN substr(official_item,1,15) IN ('earthcare:ECA_E','earthcare:ECA_J') AND substr(official_item,19,1)='_' THEN 'type:' || substr(official_item,20,10) ELSE '' END"
 	return []string{
-		"SELECT " + bucket + " AS product_key,6 AS kind,count(*) AS n,COALESCE(max(verified_at),'') AS stamp FROM verified_archive_files WHERE source_id='earthcare' GROUP BY " + bucket,
+		"SELECT " + bucket + " AS product_key,6 AS kind,count(*) AS n,COALESCE(max(official_item),'') AS stamp FROM verified_archive_files WHERE source_id='earthcare' GROUP BY " + bucket,
 		"SELECT " + bucket + " AS product_key,7 AS kind,count(*) AS n,COALESCE(max(sha256),'') AS stamp FROM earthcare_local_archive_files GROUP BY " + bucket,
 	}
 }
