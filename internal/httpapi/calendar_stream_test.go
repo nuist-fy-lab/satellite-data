@@ -261,7 +261,7 @@ func TestCalendarStreamEarthCAREDetailAndRevisionOverride(t *testing.T) {
 		t.Fatalf("expected single-day earthcare delta, got %+v", pDelta)
 	}
 
-	// Scoping with only= keeps both unscoped revision and unscoped non-revision EarthCARE products overview-only.
+	// Scoping with only= keeps unscoped revision (even with pending MAAP inventory) and non-revision EarthCARE products overview-only.
 	const otherKey = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
 	const gportalKey = "earthcare:GPortal:AC__TC__2B"
 	if err := db.UpsertProducts(t.Context(), "earthcare", []model.Product{
@@ -286,6 +286,7 @@ func TestCalendarStreamEarthCAREDetailAndRevisionOverride(t *testing.T) {
 		{Path: "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BC/2025/03/01/bc.h5", Filename: "bc.h5", Size: 100, MtimeNS: 1, State: "ok"},
 		{Path: "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BD/2025/03/02/bd.h5", Filename: "bd.h5", Size: 200, MtimeNS: 2, State: "ok"},
 		{Path: "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BA/2025/03/03/ba.h5", Filename: "ba.h5", Size: 300, MtimeNS: 3, State: "ok"},
+		{Path: "/archive/EarthCARE/MAAP/L2B/AC__TC__2B/BA/2025/03/05/ECA_EXBA_AC__TC__2B_20250305T100000Z_00005A/ECA_EXBA_AC__TC__2B_20250305T100000Z_00005A.h5", Filename: "ECA_EXBA_AC__TC__2B_20250305T100000Z_00005A.h5", Size: 500, MtimeNS: 5, State: "unverified"},
 	}, "ec-2"); err != nil {
 		t.Fatal(err)
 	}
@@ -331,41 +332,62 @@ func TestCalendarStreamEarthCAREDetailAndRevisionOverride(t *testing.T) {
 		t.Fatalf("expected instant cursor resume with recheckSoon=true, got latest=%+v old=%+v recheck=%v err=%v", latest, old, recheckSoon, err)
 	}
 
-	// Placeholder is immediately promoted from a finished warmPanels entry even if its stamp is slightly older.
+	// Server-wide ecPanels cache is shared across all-products detail, baseline rev= switch, and single-product streams.
 	stamps, err := db.CalendarOverviewRevisions(t.Context(), []string{"earthcare"}, 2025)
 	if err != nil {
 		t.Fatal(err)
 	}
+	allFeed := &calendarFeed{subscribers: 1}
+	vAll, _, err := srv.readCalendar(t.Context(), calendarQuery{sources: []string{"earthcare"}, only: []string{ecKey}, year: 2025, detail: true}, allFeed, &calendarView{}, false)
+	if err != nil || len(vAll.panels[ecKey].Days) != 2 {
+		t.Fatalf("expected all-products ecKey populated in ecPanels, got err=%v panel=%+v", err, vAll.panels[ecKey])
+	}
+	if _, ok := srv.ecPanels.get(earthcarePanelKey{product: ecKey, year: 2025, rev: "BD,BC"}); !ok {
+		t.Fatal("expected (ecKey, 2025, BD,BC) stored in server ecPanels cache")
+	}
+	// Switching to BC populates (ecKey, 2025, BC) and shares it with single-product stream.
+	bcFeed := &calendarFeed{subscribers: 1}
+	vBC, _, err := srv.readCalendar(t.Context(), calendarQuery{sources: []string{"earthcare"}, only: []string{ecKey}, revs: map[string]string{ecKey: "BC"}, year: 2025, detail: true}, bcFeed, &calendarView{}, false)
+	if err != nil || len(vBC.panels[ecKey].Days) != 2 {
+		t.Fatalf("expected BC baseline override days, got err=%v panel=%+v", err, vBC.panels[ecKey])
+	}
+	var bcDay2 state.YearDay
+	if err := json.Unmarshal(vBC.panels[ecKey].Days["2025-03-02"], &bcDay2); err != nil || bcDay2.Status != "no_revision" {
+		t.Fatalf("expected day2 no_revision for BC, got %+v err=%v", bcDay2, err)
+	}
+	if _, ok := srv.ecPanels.get(earthcarePanelKey{product: ecKey, year: 2025, rev: "BC"}); !ok {
+		t.Fatal("expected (ecKey, 2025, BC) stored in server ecPanels cache")
+	}
+	singleFeed := &calendarFeed{subscribers: 1}
+	vSingle, _, err := srv.readCalendar(t.Context(), calendarQuery{products: []string{ecKey}, baseline: "BC", year: 2025}, singleFeed, &calendarView{}, false)
+	if err != nil || len(vSingle.panels[ecKey].Days) != 2 {
+		t.Fatalf("expected single-product BC stream to hit ecPanels, got err=%v panel=%+v", err, vSingle.panels[ecKey])
+	}
+
+	// Placeholder is immediately promoted from server ecPanels for the exact same (key, year, rev) even if its stamp is slightly older.
+	revsSlice := []string{"BD", "BC"}
+	srv.ecPanels.put(earthcarePanelKey{product: ecKey, year: 2025, rev: "BC"}, "older-stamp", 1, map[string]json.RawMessage{
+		"2025-03-01": json.RawMessage(`{"day":"2025-03-01","status":"complete"}`),
+	})
 	warmFeed := &calendarFeed{
 		subscribers: 1,
 		checked:     time.Now(),
 		reconciled:  time.Now(),
 		stamps:      stamps,
 		warmActive:  true,
-		warmPanels: map[string]warmPanelEntry{
-			ecKey: {
-				stamp: "older-stamp",
-				gen:   1,
-				panel: &calendarPanel{
-					Product:  ecKey,
-					detailed: true,
-					Days:     map[string]json.RawMessage{"2025-03-01": json.RawMessage(`{"day":"2025-03-01","status":"complete"}`)},
-				},
-			},
-		},
-		pendingWarm: map[string]uint64{ecKey: 2},
+		pendingWarm: map[string]pendingWarmTarget{ecKey: {rev: "BC", gen: 999}},
 	}
 	prevPlaceholder := &calendarView{
 		id:     "ph-1",
-		panels: map[string]*calendarPanel{ecKey: {Product: ecKey, detailed: false, Pending: 1, Spans: [][3]int{{59, 60, 1}}}},
+		panels: map[string]*calendarPanel{ecKey: {Product: ecKey, detailed: false, Pending: 1, Revisions: &revsSlice, Spans: [][3]int{{59, 60, 1}}}},
 	}
-	promoted, deferred, err := srv.readCalendar(t.Context(), calendarQuery{sources: []string{"earthcare"}, year: 2025, detail: true}, warmFeed, prevPlaceholder, false)
+	promoted, deferred, err := srv.readCalendar(t.Context(), calendarQuery{sources: []string{"earthcare"}, revs: map[string]string{ecKey: "BC"}, year: 2025, detail: true}, warmFeed, prevPlaceholder, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	gotEC := promoted.panels[ecKey]
 	if gotEC == nil || !gotEC.detailed || gotEC.Pending != 0 || len(gotEC.Days) != 1 || !deferred {
-		t.Fatalf("expected placeholder promoted immediately from older warmPanels entry while staying deferred, got panel=%+v deferred=%v", gotEC, deferred)
+		t.Fatalf("expected placeholder promoted immediately from older ecPanels entry while staying deferred, got panel=%+v deferred=%v", gotEC, deferred)
 	}
 }
 

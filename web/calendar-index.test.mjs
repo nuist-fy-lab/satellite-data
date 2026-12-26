@@ -9,7 +9,7 @@ function harness(saved = {}) {
   const elements = new Map(), storage = new Map(Object.entries(saved)), streams = [], requests = [];
   function node(fragment = false) {
     let value = '';
-    const result = {fragment, children: [], dataset: {}, style: {setProperty() {}}, className: '', textContent: '',
+    const result = {fragment, children: [], dataset: {}, attributes: {}, style: {setProperty() {}}, className: '', textContent: '',
       listeners: {}, replacements: 0, clientWidth: 1000,
       get value() { return value || this.children[0]?.value || ''; },
       set value(next) { value = next; },
@@ -17,7 +17,9 @@ function harness(saved = {}) {
       get options() { return this.children; },
       append(...items) { for (const item of items) this.children.push(...(item.fragment ? item.children : [item])); },
       replaceChildren(...items) { this.replacements++; this.children = []; value = ''; this.append(...items); },
-      add(option) { this.append(option); }, setAttribute() {},
+      add(option) { this.append(option); },
+      setAttribute(name, val) { this.attributes[name] = String(val); },
+      getAttribute(name) { return this.attributes[name] ?? null; },
       addEventListener(name, callback) { this.listeners[name] = callback; },
       querySelector(selector) { const day = selector.match(/data-day="([^"]+)"/)?.[1]; return this.children.find(child => child.dataset.day === day); },
     };
@@ -944,6 +946,7 @@ test('EarthCARE all-products detail stream renders without /api/year or capacity
   assert.equal(h.requests.length,0);
   assert.equal(grid.classList.contains('calendar-overview-grid'),false);
   const day1=grid.querySelector('[data-day="2025-01-01"]'), day2=grid.querySelector('[data-day="2025-01-02"]');
+  assert.match(h.element('#year-product-heading').textContent,/ACM_CAP_2B/);
   assert.equal(day1.className,'c complete');
   assert.equal(day2.className,'c missing');
   assert.equal(metrics.children[1].textContent,'已归档 5 kB · 全年在途 0 B');
@@ -957,21 +960,45 @@ test('EarthCARE all-products detail stream renders without /api/year or capacity
   assert.equal(grid.querySelector('[data-day="2025-01-01"]'),day1);
   assert.equal(grid.querySelector('[data-day="2025-01-02"]'),day2);
   assert.equal(day2.className,'c partial');
-  // Baseline override on p1 reconnects with rev= and updates archived capacity immediately without resetting p2.
+  // Baseline override on p1 reconnects with rev= and marks grid busy without overwriting with unfiltered spans.
   const select=h.element('#year-product-baseline').children[0].children[1];
   select.value='BA';
   select.listeners.change();
+  assert.equal(grid.getAttribute('aria-busy'),'true');
   assert.equal(metrics.children[1].textContent,'已归档 2 kB · 全年在途 0 B');
   assert.equal(h.streams.length,3);
   assert.match(h.streams[2].url,new RegExp('rev='+encodeURIComponent(p1+'=BA')));
   assert.doesNotMatch(h.streams[2].url,/cursor=/);
+  // Intermediate pending placeholder (no spans) keeps aria-busy and drops previous baseline daysMap.
   h.streams[2].emit('calendar',{reset:true,panels:[
-    {product:p1,revisions:['BB','BA'],days:{'2025-01-01':{day:'2025-01-01',status:'no_revision'},'2025-01-02':{day:'2025-01-02',status:'partial'}},capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
+    {product:p1,revisions:['BB','BA'],pending:1,capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
     {product:p2,revisions:['BD','BC'],days:{'2025-01-01':{day:'2025-01-01',status:'complete'}},capacity:{revision_bytes:{BD:5000,BC:1000},in_flight_bytes:0}},
     {product:pGP,spans:[[0,1,1]]},
+  ]},'ec-3a');
+  assert.equal(grid.getAttribute('aria-busy'),'true');
+  assert.equal(grid.classList.contains('calendar-overview-grid'),false);
+  // Ready BA payload replaces daysMap cleanly (day3 absent -> unknown) and clears aria-busy.
+  h.streams[2].emit('calendar',{panels:[
+    {product:p1,revisions:['BB','BA'],days:{'2025-01-01':{day:'2025-01-01',status:'no_revision'}},capacity:{revision_bytes:{BB:3000,BA:2000},in_flight_bytes:0}},
   ]},'ec-3');
   assert.equal(day1.className,'c no_revision');
+  assert.equal(day2.className,'c unknown');
+  assert.equal(grid.getAttribute('aria-busy'),'false');
   assert.equal(p2Panel.children[1].children[0].children[1].querySelector('[data-day="2025-01-01"]'),p2Day1);
+  // Switching back to 全部归档 restores from overview.cache immediately and resumes cursor=ec-2.
+  select.value='BB,BA';
+  select.listeners.change();
+  assert.equal(day1.className,'c complete');
+  assert.equal(day2.className,'c partial');
+  assert.equal(grid.getAttribute('aria-busy'),'false');
+  assert.equal(h.streams.length,4);
+  assert.match(h.streams[3].url,/cursor=ec-2/);
+  assert.doesNotMatch(h.streams[3].url,/rev=/);
+  // Single-product baseline switch via SSE must not force refresh=1.
+  h.run(`productEl.value='${p1}'; state.selected=state.collections.find(item=>item.id==='${p1}');`);
+  h.context.updateCalendarRevision(h.run('state.selected'),'BA');
+  assert.doesNotMatch(h.streams[4].url,/refresh=1/);
+  assert.match(h.streams[4].url,/processing_baseline=BA/);
   assert.equal(h.requests.length,0);
 });
 

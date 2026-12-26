@@ -46,6 +46,7 @@ type Server struct {
 	yearCapacity  yearCapacityCache
 	calendars     calendarCache
 	ecMeta        earthcareArchiveMetaCache
+	ecPanels      earthcarePanelCache
 	inventory     reanalysisInventoryCache
 }
 

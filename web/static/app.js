@@ -487,12 +487,13 @@ function updateCalendarRevision(product, revision) {
   const panel = state.calendarOverview.panels.get(product.id);
   if (allCalendarProducts() && panel) {
     if (calendarStreamURL()) {
+      panel.grid.setAttribute('aria-busy', 'true');
       prepareYearMetrics(panel.metrics, product, Number(yearEl.value || defaultYear()));
       loadCalendarOverview(false, false);
     } else {
       loadOverviewProductCalendar(panel, product, Number(yearEl.value || defaultYear()));
     }
-  } else loadYear(true, true);
+  } else loadYear(true, !calendarStreamURL());
 }
 
 function appendCalendarRevisionParams(params, product) {
@@ -2113,8 +2114,37 @@ function watchOverview(key, filter, year, candidates, refresh) {
   if (!refresh && mounted && overview.liveKey === streamKey) {
     overview.products = productsMap;
   } else if (!refresh && mounted && overview.liveKey !== streamKey) {
-    overview.cursor = '';
     overview.products = productsMap;
+    if (overview.cache.has(streamKey)) {
+      const cached = overview.cache.get(streamKey);
+      overview.liveKey = streamKey;
+      overview.cursor = cached.cursor;
+      overview.rows = cached.rows;
+      for (const row of cached.rows) {
+        const panel = overview.panels.get(row.product);
+        const product = productsMap.get(row.product);
+        if (!panel || !product) continue;
+        panel.row = row;
+        if (earthcare) {
+          if (row.daysMap) {
+            renderYearGrid(panel.grid, row.daysMap, year, day => queryCalendarDay(product, day), false, product);
+            renderYearCoverage(panel.metrics, row.daysMap);
+            panel.grid.setAttribute('aria-busy', 'false');
+          } else if (row.spans?.length) {
+            renderYearCoverage(panel.metrics, row.spans);
+            renderOverviewGrid(panel.grid, year, row.spans, product);
+          }
+        } else if (row.spans) {
+          renderYearCoverage(panel.metrics, row.spans);
+          if (!panel.grid.classList.contains('placeholder-grid')) renderOverviewGrid(panel.grid, year, row.spans, product);
+        }
+        if (row.capacity) applyYearCapacity(panel.metrics, row.capacity);
+      }
+      finishCalendarOverview();
+    } else {
+      overview.liveKey = '';
+      overview.cursor = '';
+    }
   } else if (!refresh && overview.key === key && overview.liveKey === streamKey && overview.cursor) {
     overview.filter = filter;
     overview.products = productsMap;
@@ -2156,11 +2186,12 @@ function watchOverview(key, filter, year, candidates, refresh) {
             Object.assign(nextPending, panel.pending_maap);
             product.pending_maap_files = nextPending;
           }
+          const keepDays = !(patch.reset && panel.pending) && oldRow?.daysMap;
           const merged = {
             product: panel.product,
-            spans: panel.spans ?? oldRow?.spans,
-            pending: Boolean(panel.pending || !oldRow?.daysMap),
-            ...(oldRow?.daysMap ? {daysMap: oldRow.daysMap} : {}),
+            spans: panel.spans ?? (patch.reset ? undefined : oldRow?.spans),
+            pending: Boolean(panel.pending || !keepDays),
+            ...(keepDays ? {daysMap: keepDays} : {}),
             capacity: panel.capacity ?? oldRow?.capacity,
           };
           rowsByProduct.set(panel.product, merged);
@@ -2208,9 +2239,10 @@ function watchOverview(key, filter, year, candidates, refresh) {
           product.pending_maap_files = nextPending;
           daysChanged = true;
         }
+        const hadOldDays = Boolean(oldRow?.daysMap);
         const merged = {product: panel.product, daysMap, capacity: panel.capacity ?? oldRow?.capacity};
         rowsByProduct.set(panel.product, merged);
-        changedInfo.set(panel.product, {row: merged, changedDays, daysChanged, capacityChanged: Boolean(panel.capacity)});
+        changedInfo.set(panel.product, {row: merged, changedDays, daysChanged, fullReplace: !hadOldDays, capacityChanged: Boolean(panel.capacity)});
       } else {
         const merged = {
           product: panel.product,
@@ -2240,16 +2272,23 @@ function watchOverview(key, filter, year, candidates, refresh) {
         panel.row = info.row;
         if (earthcare) {
           if (info.row.daysMap && info.daysChanged) {
-            if (!yearGrids.has(panel.grid) || yearGrids.get(panel.grid).overview) {
+            if (!yearGrids.has(panel.grid) || yearGrids.get(panel.grid).overview || info.fullReplace) {
               renderYearGrid(panel.grid, info.row.daysMap, year, day => queryCalendarDay(product, day), false, product);
             } else {
               yearGrids.get(panel.grid).days = info.row.daysMap;
               for (const day of info.changedDays) updateCell(day, panel.grid);
             }
             renderYearCoverage(panel.metrics, info.row.daysMap);
-          } else if (info.row.pending && info.spansChanged && info.row.spans) {
-            renderYearCoverage(panel.metrics, info.row.spans);
-            renderOverviewGrid(panel.grid, year, info.row.spans, product);
+            panel.grid.setAttribute('aria-busy', 'false');
+          } else if (info.row.daysMap && !info.row.pending) {
+            panel.grid.setAttribute('aria-busy', 'false');
+          } else if (info.row.pending) {
+            if (info.spansChanged && info.row.spans?.length) {
+              renderYearCoverage(panel.metrics, info.row.spans);
+              renderOverviewGrid(panel.grid, year, info.row.spans, product);
+            } else if (!info.row.spans?.length) {
+              panel.grid.setAttribute('aria-busy', 'true');
+            }
           }
           if (info.capacityChanged) applyYearCapacity(panel.metrics, info.row.capacity);
         } else {
@@ -2490,6 +2529,7 @@ function renderOverviewBatch(rows, year) {
       })();
       overview.panels.set(product.id, panel);
       if (first) {
+        panel.title.title = panel.title.textContent = calendarProductLabel(product);
         configureYearFrame(yearFrameEl, yearMonthsEl, year, bandCoverageSupported(product));
         yearBaselineEl?.replaceChildren();
         if (hasCalendarRevision(product)) yearBaselineEl.append(calendarRevisionControl(product, updateCalendarRevision));
@@ -2584,8 +2624,10 @@ function renderOverviewGrid(grid, year, spans, product) {
 }
 
 function finishCalendarOverview() {
-  finishYearFrame(gridEl);
   const overview = state.calendarOverview;
+  const firstPending = [...overview.panels.values()].some(panel => panel.grid === gridEl && panel.row?.pending && !panel.row?.spans?.length);
+  finishYearFrame(gridEl);
+  if (firstPending) gridEl.setAttribute('aria-busy', 'true');
   if (sourceEl.value === 'earthcare') {
     const year = Number(yearEl.value);
     const pending = [...overview.products.values()].filter(p => !overview.shown.has(p.id) &&
