@@ -25,9 +25,10 @@ func (s *Store) MAAPAuditPage(ctx context.Context, root, after string) (earthcar
 		return page, nil
 	}
 	prefix := maapPrefix(root)
+	filter, bound := s.localDirectoryFilter(prefix)
 	rows, err := s.db.QueryContext(ctx, `SELECT f.path,f.size,f.mtime_ns FROM local_files f
- WHERE f.path>=? AND f.path<? AND f.path>? AND `+auditPending+` ORDER BY f.path LIMIT 32`,
-		prefix, strings.TrimSuffix(prefix, "/")+"0", after)
+ WHERE `+filter+` AND f.path>? AND `+auditPending+` ORDER BY f.path LIMIT 32`,
+		prefix, bound, after)
 	if err != nil {
 		return page, err
 	}

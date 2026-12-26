@@ -53,6 +53,15 @@ func checkMAAPAudit(t *testing.T, s *Store) {
 		}
 	}
 	scan()
+	sibling := strings.Replace(path, "/MAAP/", "/MAAP-old/", 1)
+	if _, err := s.writer.ExecContext(ctx, `INSERT INTO local_files(path,filename,size,mtime_ns,state,updated_at)
+		VALUES(?,?,?,?,'unverified','')`, sibling, name, info.Size(), info.ModTime().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	known, err := s.KnownLocalFilesBelow(ctx, filepath.Join(root, "EarthCARE", "MAAP"))
+	if err != nil || len(known) != 1 || known[0].Path != path {
+		t.Fatalf("MAAP directory lookup: %+v, %v", known, err)
+	}
 	save := func(k, url string, n int64) {
 		t.Helper()
 		g := model.Granule{ID: "earthcare:" + item, Start: at, Assets: []model.Asset{{Name: name, URL: url, Size: n}}}
@@ -68,8 +77,11 @@ func checkMAAPAudit(t *testing.T, s *Store) {
 		}
 		return p
 	}
-	if page(0).Next != path {
-		t.Fatal("unmatched file blocks pagination")
+	if next := page(0).Next; next != path {
+		t.Fatalf("unmatched file cursor = %q, want %q", next, path)
+	}
+	if next, err := s.MAAPAuditPage(ctx, root, path); err != nil || next.Next != "" || len(next.Files) != 0 {
+		t.Fatalf("cursor repeated or escaped MAAP directory: %+v, %v", next, err)
 	}
 	const url = "https://example.test/" + name
 	save(key, url, 0)

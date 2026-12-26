@@ -1808,9 +1808,19 @@ func (s *Store) KnownLocalFilesBelow(ctx context.Context, dir string) ([]LocalFi
 	return files, err
 }
 
+// Keep the lower bound indexable. Only SQLite's binary ordering guarantees
+// that replacing the trailing slash with '0' gives an exclusive upper bound.
+func (s *Store) localDirectoryFilter(prefix string) (string, string) {
+	if s.postgres {
+		return "path>=? AND starts_with(path,?)", prefix
+	}
+	return "path>=? AND path<?", strings.TrimSuffix(prefix, "/") + "0"
+}
+
 func (s *Store) VisitKnownLocalFilesBelow(ctx context.Context, dir string, visit func(LocalFile) error) error {
-	lower, upper := dir+string(filepath.Separator), dir+"0"
-	rows, err := s.db.QueryContext(ctx, `SELECT path,filename,size,mtime_ns,state,detail FROM local_files WHERE path>=? AND path<?`, lower, upper)
+	prefix := dir + string(filepath.Separator)
+	filter, bound := s.localDirectoryFilter(prefix)
+	rows, err := s.db.QueryContext(ctx, `SELECT path,filename,size,mtime_ns,state,detail FROM local_files WHERE `+filter, prefix, bound)
 	if err != nil {
 		return err
 	}
