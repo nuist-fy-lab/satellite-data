@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -33,8 +34,14 @@ const searchFields = "id,collection,type,assets," +
 	"-assets.metadata_ogc_10_157r4,-assets.metadata_ogc_17_003r2,-assets.metadata_iso_19139," +
 	"-assets.thumbnail,-assets.quicklook_jpeg,-assets.enclosure_h5.alternate,-assets.enclosure_hdr.alternate"
 
+// catalogueWait bounds the wait for response headers. Healthy MAAP queries
+// answer within a few seconds; a stalled connection would otherwise hold one
+// of the few query slots for the whole client timeout.
+const catalogueWait = 20 * time.Second
+
 type Provider struct {
 	client *http.Client
+	wait   time.Duration
 
 	catalogMu   sync.Mutex
 	catalog     []model.Collection
@@ -45,7 +52,52 @@ func New(client *http.Client) *Provider {
 	if client == nil {
 		client = &http.Client{Timeout: 60 * time.Second}
 	}
-	return &Provider{client: client}
+	return &Provider{client: client, wait: catalogueWait}
+}
+
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+// getMAAP repeats a query once, over the same route, when no response starts.
+func (p *Provider) getMAAP(ctx context.Context, target string) (*http.Response, error) {
+	for attempt := 1; ; attempt++ {
+		resp, err := p.tryMAAP(ctx, target)
+		if err == nil || attempt == 2 || ctx.Err() != nil {
+			return resp, err
+		}
+	}
+}
+
+func (p *Provider) tryMAAP(ctx context.Context, target string) (*http.Response, error) {
+	attemptCtx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, target, nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/geo+json")
+	timer := time.AfterFunc(p.wait, cancel)
+	resp, err := p.client.Do(req)
+	expired := !timer.Stop()
+	if err == nil && !expired {
+		resp.Body = cancelBody{resp.Body, cancel}
+		return resp, nil
+	}
+	cancel()
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if expired && ctx.Err() == nil {
+		return nil, fmt.Errorf("ESA MAAP catalogue did not answer within %s", p.wait)
+	}
+	return nil, err
 }
 
 func (p *Provider) Source() model.Source {
@@ -81,12 +133,7 @@ func (p *Provider) Collections(ctx context.Context) ([]model.Collection, error) 
 		"limit":    {"100"},
 		"mode":     {"owc"},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, catalogBase+"/collections?"+values.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/geo+json")
-	resp, err := p.client.Do(req)
+	resp, err := p.getMAAP(ctx, catalogBase+"/collections?"+values.Encode())
 	if err != nil {
 		return nil, err
 	}
@@ -278,12 +325,7 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 	}
 	seen := make(map[assetIdentity]bool)
 	for pageNumber := 0; nextURL != "" && pageNumber < 1000; pageNumber++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Accept", "application/geo+json")
-		resp, err := p.client.Do(req)
+		resp, err := p.getMAAP(ctx, nextURL)
 		if err != nil {
 			return nil, err
 		}

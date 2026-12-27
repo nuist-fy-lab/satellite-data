@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -107,6 +108,28 @@ func (c *Config) DirectProxy() string {
 		}
 	}
 	return ""
+}
+
+// EarthCAREClient queries the EarthCARE catalogues over the same fixed route
+// as the downloads. A configured site never falls back to another route. Nil
+// means no egress is configured and the provider default applies.
+func (c *Config) EarthCAREClient() *http.Client {
+	if c == nil {
+		return nil
+	}
+	proxy := func(*http.Request) (*url.URL, error) {
+		return nil, errors.New("EarthCARE requires the " + earthcareRoute + " download route")
+	}
+	for _, route := range c.Routes {
+		if route.ID == earthcareRoute && !route.Backup {
+			if target, err := url.Parse(route.Proxy); err == nil {
+				proxy = http.ProxyURL(target)
+			}
+		}
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = proxy
+	return &http.Client{Timeout: 60 * time.Second, Transport: transport}
 }
 
 func (c *Config) UniquePublicIPs() int {
@@ -321,8 +344,11 @@ type routeSelection struct {
 
 const primaryThroughput = "primary_throughput"
 
+// EarthCARE uses one fixed route for downloads and catalogue queries.
+const earthcareRoute = "east-hpc"
+
 func routeAllowedForSource(source string, route Route) bool {
-	return source != "earthcare" || route.ID == "east-hpc"
+	return source != "earthcare" || route.ID == earthcareRoute
 }
 
 func (p *Pool) routeAvailableLocked(source string, route Route, now time.Time) bool {

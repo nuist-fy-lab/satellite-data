@@ -245,3 +245,30 @@ func TestSearchFieldsCoverGranuleMetadata(t *testing.T) {
 		t.Fatal("assets must be requested as a whole")
 	}
 }
+
+func TestMAAPQueryRetriesOneStalledConnection(t *testing.T) {
+	calls, stalls := 0, 1
+	p := New(&http.Client{Transport: catalogueTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls <= stalls {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})})
+	p.wait = 20 * time.Millisecond
+	resp, err := p.getMAAP(t.Context(), catalogBase+"/search")
+	if err != nil || calls != 2 {
+		t.Fatalf("stalled query: %d calls, %v", calls, err)
+	}
+	// The wait covers headers only. A slow body must stay readable.
+	time.Sleep(2 * p.wait)
+	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != "{}" {
+		t.Fatalf("body %q %v", body, err)
+	}
+	resp.Body.Close()
+	calls, stalls = 0, 9
+	if _, err := p.getMAAP(t.Context(), catalogBase+"/search"); err == nil || !strings.Contains(err.Error(), "did not answer") || calls != 2 {
+		t.Fatalf("persistent stall: %d calls, %v", calls, err)
+	}
+}

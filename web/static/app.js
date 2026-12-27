@@ -4745,13 +4745,18 @@ function maapIndexing(preview) {
   return Number(preview?.indexing?.pending) || 0;
 }
 
+// Failed days wait for a server-side retry, so they only need slow refreshes.
+function maapIndexDelay(preview) {
+  return maapIndexing(preview) ? 4000 : Number(preview?.indexing?.failed) ? 30000 : 0;
+}
+
 // Refresh the card until those days settle. One timer per product.
-function pollMAAPIndex(key, delay = 4000) {
-  if (maapIndexTimers.has(key)) return;
+function pollMAAPIndex(key, delay = maapIndexDelay(state.downloads.productOptions[key]?.baselinePreview)) {
+  if (!delay || maapIndexTimers.has(key)) return;
   maapIndexTimers.set(key, setTimeout(() => {
     maapIndexTimers.delete(key);
     if (!state.downloads.selectedProducts.has(key)) return;
-    if (maapIndexing(state.downloads.productOptions[key]?.baselinePreview)) syncMAAPPreviews(new Set([key]));
+    if (maapIndexDelay(state.downloads.productOptions[key]?.baselinePreview)) syncMAAPPreviews(new Set([key]));
   }, delay));
 }
 
@@ -4961,7 +4966,7 @@ function syncMAAPPreviews(forceKeys = null) {
     if (saved.baselinePreviewState && saved.baselinePreviewState.signature !== sig) delete saved.baselinePreviewState;
     if (saved.baselineGapConfirm && saved.baselineGapConfirm.signature !== sig) delete saved.baselineGapConfirm;
     if (!force && saved.baselinePreview?.signature === sig) {
-      if (maapIndexing(saved.baselinePreview)) pollMAAPIndex(key);
+      pollMAAPIndex(key);
       continue;
     }
     if (!force && maapPreviewRequests.get(key)?.signature === sig) continue;
@@ -4993,7 +4998,7 @@ function syncMAAPPreviews(forceKeys = null) {
       }
       state.downloads.productOptions[key] = nextSaved;
       updateMAAPCardInPlace(key);
-      if (maapIndexing(preview)) pollMAAPIndex(key);
+      pollMAAPIndex(key);
     }).catch(error => {
       if (error?.name === 'AbortError' || controller.signal.aborted || maapPreviewRequests.get(key)?.controller !== controller) return;
       maapPreviewRequests.delete(key);
@@ -5005,7 +5010,7 @@ function syncMAAPPreviews(forceKeys = null) {
       delete nextSaved.baselineGapConfirm;
       state.downloads.productOptions[key] = nextSaved;
       updateMAAPCardInPlace(key);
-      if (maapIndexing(nextSaved.baselinePreview)) pollMAAPIndex(key, 10000);
+      if (maapIndexDelay(nextSaved.baselinePreview)) pollMAAPIndex(key, 10000);
     });
   }
 }
@@ -5035,7 +5040,7 @@ function maapEffectiveWarnings(preview, config) {
   const out = (preview?.warnings || []).filter(text => !pending || !/未完整索引/.test(text));
   const segments = preview?.segments || [];
   if (pending) out.unshift('正在向官方目录补查 ' + pending + ' 天，未收录日期查到后会自动更新。');
-  if (failed) out.unshift('有 ' + failed + ' 天暂时无法从官方目录查到，系统会自动重试，请稍后再预览。');
+  if (failed) out.unshift('有 ' + failed + ' 天暂时无法从官方目录查到，系统会自动重试，查到后页面会更新。');
   if (config?.mode === 'uniform' && segments.some(seg => !seg.unknown && (!seg.baselines.length || seg.missing.length))) {
     if (!out.some(text => /绝不|不会自动补|不自动补/.test(text))) {
       out.push('统一基线缺失时段仅提醒，绝不自动补其他基线。');
@@ -5803,7 +5808,8 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
         }
         const anyBlocked = mode === 'stable' && okItems.some(({preview}) => preview.blocked);
         const indexing = okItems.some(({preview}) => maapIndexing(preview));
-        if (indexing) refreshLater(4000);
+        const delays = okItems.map(({preview}) => maapIndexDelay(preview)).filter(Boolean);
+        if (delays.length) refreshLater(Math.min(...delays));
         previewStatus.textContent = indexing ? '正在补查官方目录…' : anyBlocked ? '不可下单' : failItems.length ? '部分预览完成' : '已实时预览';
         const html = [];
         if (mode === 'stable') {

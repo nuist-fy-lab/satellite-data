@@ -70,6 +70,10 @@ satellite download submit --product earthcare:EarthCAREL2Validated_MAAP:AC__TC__
 
 `--preview-baselines` 只预览一个产品。使用 `--baseline-mode stable` 时先预览，再以相同产品、日期和选项将预览标志改为 `--baseline-revision REV`。仅在确认缺档后添加 `--baseline-gap-action skip`。
 
+## 固定出口
+
+EarthCARE 的文件下载和目录查询（ESA MAAP STAC、JAXA G-Portal CSW）固定使用下载出口配置中的 `east-hpc` 线路，不回退到节点直连或 VWAN。配置缺少该线路时查询直接报错。修改该线路的地址后需要重启 `satellited`，目录查询才会使用新地址。MAAP 查询 20 秒内没有响应时断开，并在同一线路重试一次。未配置下载出口的开发环境使用进程默认网络。ESA 基线表的每日同步仍使用控制面的默认出口。
+
 ## 凭据与归档
 
 在 G-Portal 注册账号后，从 **User account services** 生成密钥对并下载私钥。生成时 G-Portal 同步注册对应公钥。进入系统 **数据访问 → 凭据**，新增 **JAXA G-Portal SSH 凭据**，填写 G-Portal 用户名、上传无口令私钥，再绑定到 **EarthCARE** 访问配置。MAAP 的现有 Token 继续绑定到独立的 EarthCARE 访问配置。 [JAXA 公钥认证公告](https://www.gportal.jaxa.jp/notice/notice/view/1502?lang=en) · [MAAP Token 入口](https://portal.maap.eo.esa.int/ini/services/auth/token/90dToken.php)

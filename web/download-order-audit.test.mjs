@@ -1272,7 +1272,7 @@ test('MAAP preview refreshes until official dates are indexed and never pins an 
   h.context.setTimeout = (fn, delay) => { timers.push({fn, delay}); return timers.length; };
   h.context.clearTimeout = () => {};
   const settle = () => new Promise(resolve => setImmediate(resolve));
-  const poll = async () => { const at = timers.findIndex(item => item.delay === 4000 || item.delay === 10000); assert.notEqual(at, -1); const [item] = timers.splice(at, 1); item.fn(); await settle(); return item.delay; };
+  const poll = async () => { const at = timers.findIndex(item => [4000, 10000, 30000].includes(item.delay)); assert.notEqual(at, -1); const [item] = timers.splice(at, 1); item.fn(); await settle(); return item.delay; };
   let indexing = {pending:3, failed:0}, fail = false, calls = 0;
   const origFetch = h.context.fetch;
   h.context.fetch = async (url, options) => {
@@ -1319,8 +1319,14 @@ test('MAAP preview refreshes until official dates are indexed and never pins an 
   assert.equal(await poll(), 10000);
   assert.match(card(), /data-maap-gap-skip/);
   assert.match(card(), /有 1 天暂时无法从官方目录查到/);
+  // Days waiting for their retry are refreshed slowly without losing the confirmation.
+  h.context.setMAAPGapSkip(key, true);
+  assert.equal(await poll(), 30000);
+  assert.match(card(), /data-maap-gap-skip="[^"]+" checked/);
+  indexing = {pending:0, failed:0};
+  assert.equal(await poll(), 30000);
   const settled = calls;
-  assert.equal(timers.filter(item => item.delay === 4000 || item.delay === 10000).length, 0);
+  assert.equal(timers.filter(item => [4000, 10000, 30000].includes(item.delay)).length, 0);
   h.context.renderDownloadSelection();
   await settle();
   assert.equal(calls, settled);

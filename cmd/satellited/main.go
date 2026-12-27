@@ -122,7 +122,12 @@ func main() {
 		return
 	}
 
-	registry, err := app.NewRegistryWithCloudSatMetadata(central.NewCloudSatMetadataClient(runtimeConfig.CentralSocket))
+	egressConfig, err := egress.Load(os.Getenv("SATELLITE_DOWNLOAD_EGRESS_FILE"))
+	if err != nil {
+		slog.Error("configure satellite download SSH egress", "error", err)
+		os.Exit(1)
+	}
+	registry, err := app.NewRegistryWithClients(central.NewCloudSatMetadataClient(runtimeConfig.CentralSocket), egressConfig.EarthCAREClient())
 	if err != nil {
 		slog.Error("initialize providers", "error", err)
 		os.Exit(1)
@@ -154,11 +159,6 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	egressConfig, err := egress.Load(os.Getenv("SATELLITE_DOWNLOAD_EGRESS_FILE"))
-	if err != nil {
-		slog.Error("configure satellite download SSH egress", "error", err)
-		os.Exit(1)
-	}
 	linkMonitor, err := linkmon.New(store, egressConfig.DirectProxy())
 	if err != nil {
 		slog.Error("configure satellite link monitor", "error", err)

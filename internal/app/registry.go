@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net/http"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/objectstore"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
@@ -19,10 +20,12 @@ import (
 )
 
 func NewRegistry() (*provider.Registry, error) {
-	return NewRegistryWithCloudSatMetadata(nil)
+	return NewRegistryWithClients(nil, nil)
 }
 
-func NewRegistryWithCloudSatMetadata(reader cloudsat.MetadataReader) (*provider.Registry, error) {
+// NewRegistryWithClients wires the site-specific clients. A nil EarthCARE
+// client uses the process default.
+func NewRegistryWithClients(reader cloudsat.MetadataReader, earthcareClient *http.Client) (*provider.Registry, error) {
 	objects := objectstore.NewClient(nil)
 	providers := make([]provider.Provider, 0, 18)
 	for _, satellite := range []int{16, 17, 18, 19} {
@@ -44,7 +47,7 @@ func NewRegistryWithCloudSatMetadata(reader cloudsat.MetadataReader) (*provider.
 	providers = append(providers, eumetsat.NewIASING(nil))
 	providers = append(providers, laads.New(nil))
 	providers = append(providers, viirs.New(nil))
-	providers = append(providers, earthcare.New(nil))
+	providers = append(providers, earthcare.New(earthcareClient))
 	providers = append(providers, calipso.New(nil))
 	providers = append(providers, gpm.New(nil))
 	providers = append(providers, sentinel.New(nil))
