@@ -1263,3 +1263,70 @@ test('MAAP recommendation button explains reviewed periods without selecting a m
   const mixed = h.context.maapRationaleHTML(['ACM_CAP_2B', 'UNKNOWN'],feed);
   assert.match(mixed, /UNKNOWN.*暂无经人工审核/);
 });
+
+test('MAAP preview refreshes until official dates are indexed and never pins an unfinished result', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'ACM_CAP_2B', processing_baselines:['BA','BC'], time_profile:{kind:'observation'}};
+  const timers = [];
+  h.context.setTimeout = (fn, delay) => { timers.push({fn, delay}); return timers.length; };
+  h.context.clearTimeout = () => {};
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const poll = async () => { const at = timers.findIndex(item => item.delay === 4000 || item.delay === 10000); assert.notEqual(at, -1); const [item] = timers.splice(at, 1); item.fn(); await settle(); return item.delay; };
+  let indexing = {pending:3, failed:0}, fail = false, calls = 0;
+  const origFetch = h.context.fetch;
+  h.context.fetch = async (url, options) => {
+    if (url !== '/api/v1/downloads/maap-baselines/preview') return origFetch(url, options);
+    calls++;
+    if (fail) throw new TypeError('Failed to fetch');
+    const body = JSON.parse(options.body), waiting = indexing.pending > 0;
+    return {ok:true, json:async()=>({baseline_mode:body.baseline_mode, processing_baselines:['BA'], indexing,
+      segments:[{start:body.start, end:body.end, baselines:['BA'], missing:waiting ? [] : ['BA'], unknown:waiting}],
+      warnings:waiting ? ['部分日期目录尚未完整索引，按适用起始日推测的版本仅供参考，实际以检索结果为准。'] : [],
+      requires_choice:body.baseline_mode === 'stable', revision:waiting ? 'rev-wait' : 'rev-done', reason:'x'})};
+  };
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2024-08-01';
+  h.element('#dl-end').value = '2024-08-03';
+  h.context.renderDownloadSelection();
+  await settle();
+  const card = () => h.context.maapProductGuide(product, h.context.downloadSettings(product));
+  assert.match(card(), /正在向官方目录补查 3 天/);
+  assert.doesNotMatch(card(), /尚未完整索引/);
+  // Latest orders can proceed, but without the revision that is about to change.
+  await h.context.submitDownload({preventDefault(){}});
+  let option = h.run(`state.downloads.confirmation.payload.options['${key}']`);
+  assert.equal(option.baseline_mode, 'latest');
+  assert.equal(option.baseline_revision, undefined);
+  h.run('state.downloads.confirmation = null');
+  h.element('#download-confirm').open = false;
+
+  // Stable orders must wait for the real gaps.
+  h.context.setMAAPProductBaseline(key, {mode:'stable'});
+  await settle();
+  assert.doesNotMatch(card(), /data-maap-gap-skip/);
+  h.context.setMAAPGapSkip(key, true);
+  await h.context.submitDownload({preventDefault(){}});
+  assert.match(h.element('#dl-submit-status').textContent, /正在向官方目录补查/);
+  assert.equal(h.run('state.downloads.confirmation'), null);
+
+  // A failed refresh keeps the last preview and retries more slowly.
+  fail = true;
+  assert.equal(await poll(), 4000);
+  assert.match(card(), /正在向官方目录补查 3 天/);
+  fail = false;
+  indexing = {pending:0, failed:1};
+  assert.equal(await poll(), 10000);
+  assert.match(card(), /data-maap-gap-skip/);
+  assert.match(card(), /有 1 天暂时无法从官方目录查到/);
+  const settled = calls;
+  assert.equal(timers.filter(item => item.delay === 4000 || item.delay === 10000).length, 0);
+  h.context.renderDownloadSelection();
+  await settle();
+  assert.equal(calls, settled);
+  h.context.setMAAPGapSkip(key, true);
+  await h.context.submitDownload({preventDefault(){}});
+  option = h.run(`state.downloads.confirmation.payload.options['${key}']`);
+  assert.equal(option.baseline_revision, 'rev-done');
+  assert.equal(option.baseline_gap_action, 'skip');
+});

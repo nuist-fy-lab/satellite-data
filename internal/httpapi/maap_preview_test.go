@@ -52,7 +52,7 @@ func TestMAAPPreviewAndConflict(t *testing.T) {
 	const choice = `"baseline_mode":"uniform","processing_baselines":["AD","BC"]`
 	w := post(route, `{"product_key":"`+key+`",`+span+`,`+choice+`}`, 200)
 	var p maapbaseline.Preview
-	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || len(p.Segments) != 2 || !p.Segments[0].Unknown || p.Revision == "" {
+	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || len(p.Segments) != 2 || !p.Segments[0].Unknown || p.Revision == "" || p.Indexing.Pending != 2 {
 		t.Fatalf("%+v %v", p, err)
 	}
 	post(route, `{"product_key":"`+key+`",`+span+`,"baseline_mode":"uniform","processing_baselines":[]}`, 400)

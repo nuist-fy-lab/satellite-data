@@ -42,4 +42,13 @@ func TestClaimBatchPrioritizesProductsAlreadyArchived(t *testing.T) {
 	if claimed.Product != archived.ProductKey || len(claimed.Days) != 1 {
 		t.Fatalf("claimed=%+v, want archived product first", claimed)
 	}
+	if err := store.EnqueueRange(ctx, archived.ProductKey, day, day.AddDate(0, 0, 1), 200); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnqueueRange(ctx, newProduct.ProductKey, day, day.AddDate(0, 0, 1), previewIndexPriority); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err = store.ClaimBatch(ctx, 1); err != nil || claimed.Product != newProduct.ProductKey {
+		t.Fatalf("claimed=%+v %v, want the previewed product first", claimed, err)
+	}
 }

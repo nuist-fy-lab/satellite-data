@@ -13,7 +13,15 @@ type Segment struct {
 	Missing   []string  `json:"missing"`
 	Unknown   bool      `json:"unknown,omitempty"`
 }
+
+// Indexing counts the UTC days still being looked up in the official
+// catalogue. Failed days are waiting for their retry.
+type Indexing struct {
+	Pending int `json:"pending"`
+	Failed  int `json:"failed"`
+}
 type Preview struct {
+	Indexing       Indexing  `json:"indexing"`
 	RequiresChoice bool      `json:"requires_choice"`
 	Blocked        bool      `json:"blocked"`
 	ReviewedOn     string    `json:"reviewed_on,omitempty"`

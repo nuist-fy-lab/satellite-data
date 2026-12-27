@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -318,10 +319,16 @@ func (s *Server) previewMAAP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, errors.New("请选择 EarthCARE MAAP 产品"))
 		return
 	}
+	// Count first. A day finishing in between only costs one extra poll.
+	indexing, indexErr := s.store.QueueMAAPPreview(ctx, req.Product, req.Related, start, until, time.Now())
+	if indexErr != nil {
+		slog.Warn("queue MAAP preview days", "product", req.Product, "error", indexErr)
+	}
 	p, _, err := s.store.PreviewMAAP(ctx, req.Product, start, until, downloadfilter.Selection{BaselineMode: req.Mode, ProcessingBaselines: req.Codes, RelatedCollections: req.Related})
 	if err != nil {
 		writeError(w, 400, err)
 		return
 	}
+	p.Indexing = indexing
 	writeJSON(w, http.StatusOK, p)
 }

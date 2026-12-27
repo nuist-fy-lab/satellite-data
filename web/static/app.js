@@ -4738,6 +4738,28 @@ function maapConfigValidationError(config) {
 }
 
 const maapPreviewRequests = new Map();
+const maapIndexTimers = new Map();
+
+// The server looks up unindexed days in the official catalogue on demand.
+function maapIndexing(preview) {
+  return Number(preview?.indexing?.pending) || 0;
+}
+
+// Refresh the card until those days settle. One timer per product.
+function pollMAAPIndex(key, delay = 4000) {
+  if (maapIndexTimers.has(key)) return;
+  maapIndexTimers.set(key, setTimeout(() => {
+    maapIndexTimers.delete(key);
+    if (!state.downloads.selectedProducts.has(key)) return;
+    if (maapIndexing(state.downloads.productOptions[key]?.baselinePreview)) syncMAAPPreviews(new Set([key]));
+  }, delay));
+}
+
+// Results change while indexing runs. Latest and uniform orders query the
+// official catalogue themselves, so they do not pin an unfinished preview.
+function maapOrderRevision(preview) {
+  return preview?.baseline_mode !== 'stable' && maapIndexing(preview) ? '' : preview?.revision || '';
+}
 
 function clearMAAPGapConfirm(key) {
   const saved = state.downloads.productOptions[key];
@@ -4774,7 +4796,7 @@ function safeMAAPInterval(product, settings) {
 }
 
 function hasConfirmedMAAPGapSkip(key, preview) {
-  if (!preview || preview.baseline_mode !== 'stable' || preview.blocked || !preview.requires_choice || !preview.revision) return false;
+  if (!preview || preview.baseline_mode !== 'stable' || preview.blocked || !preview.requires_choice || !preview.revision || maapIndexing(preview)) return false;
   const confirm = state.downloads.productOptions[key]?.baselineGapConfirm;
   return Boolean(confirm && confirm.action === 'skip' && confirm.signature === preview.signature && confirm.revision === preview.revision);
 }
@@ -4855,6 +4877,7 @@ function normalizeMAAPPreview(raw, expectedMode, expectedBaselines, signature) {
     processing_baselines: baselines,
     segments,
     warnings,
+    indexing: {pending: Number(raw.indexing?.pending) || 0, failed: Number(raw.indexing?.failed) || 0},
     revision: String(raw.revision || raw.baseline_revision || ''),
     reason: String(raw.reason || ''),
     requires_choice: Boolean(raw.requires_choice),
@@ -4937,7 +4960,10 @@ function syncMAAPPreviews(forceKeys = null) {
     }
     if (saved.baselinePreviewState && saved.baselinePreviewState.signature !== sig) delete saved.baselinePreviewState;
     if (saved.baselineGapConfirm && saved.baselineGapConfirm.signature !== sig) delete saved.baselineGapConfirm;
-    if (!force && saved.baselinePreview?.signature === sig) continue;
+    if (!force && saved.baselinePreview?.signature === sig) {
+      if (maapIndexing(saved.baselinePreview)) pollMAAPIndex(key);
+      continue;
+    }
     if (!force && maapPreviewRequests.get(key)?.signature === sig) continue;
     if (!force && saved.baselinePreviewState?.signature === sig && saved.baselinePreviewState.status === 'error') continue;
     maapPreviewRequests.get(key)?.controller.abort();
@@ -4967,6 +4993,7 @@ function syncMAAPPreviews(forceKeys = null) {
       }
       state.downloads.productOptions[key] = nextSaved;
       updateMAAPCardInPlace(key);
+      if (maapIndexing(preview)) pollMAAPIndex(key);
     }).catch(error => {
       if (error?.name === 'AbortError' || controller.signal.aborted || maapPreviewRequests.get(key)?.controller !== controller) return;
       maapPreviewRequests.delete(key);
@@ -4978,6 +5005,7 @@ function syncMAAPPreviews(forceKeys = null) {
       delete nextSaved.baselineGapConfirm;
       state.downloads.productOptions[key] = nextSaved;
       updateMAAPCardInPlace(key);
+      if (maapIndexing(nextSaved.baselinePreview)) pollMAAPIndex(key, 10000);
     });
   }
 }
@@ -5003,19 +5031,22 @@ function maapFormatSegmentRange(startISO, endISO) {
 }
 
 function maapEffectiveWarnings(preview, config) {
-  const out = [...(preview?.warnings || [])];
+  const pending = maapIndexing(preview), failed = Number(preview?.indexing?.failed) || 0;
+  const out = (preview?.warnings || []).filter(text => !pending || !/未完整索引/.test(text));
   const segments = preview?.segments || [];
+  if (pending) out.unshift('正在向官方目录补查 ' + pending + ' 天，未收录日期查到后会自动更新。');
+  if (failed) out.unshift('有 ' + failed + ' 天暂时无法从官方目录查到，系统会自动重试，请稍后再预览。');
   if (config?.mode === 'uniform' && segments.some(seg => !seg.unknown && (!seg.baselines.length || seg.missing.length))) {
     if (!out.some(text => /绝不|不会自动补|不自动补/.test(text))) {
       out.push('统一基线缺失时段仅提醒，绝不自动补其他基线。');
     }
   }
-  if (config?.mode === 'stable' && preview?.requires_choice && !preview?.blocked) {
+  if (config?.mode === 'stable' && preview?.requires_choice && !preview?.blocked && !pending) {
     if (!out.some(text => /绝不自动换版|不会自动换/.test(text))) {
       out.push('稳定业务绝不自动换版，请主动确认“仅下载推荐基线，缺失跳过”或改选其他模式。');
     }
   }
-  if (segments.some(seg => seg.unknown) && !out.some(text => /未收录|未完整索引|unknown/i.test(text))) {
+  if (!pending && segments.some(seg => seg.unknown) && !out.some(text => /未收录|未完整索引|unknown/i.test(text))) {
     out.push('部分日期未收录（unknown），实际供数请以目录为准。');
   }
   return [...new Set(out)];
@@ -5158,7 +5189,7 @@ function maapProductGuide(product, settings) {
   const warnings = maapEffectiveWarnings(preview, config);
   const gapConfirmed = hasConfirmedMAAPGapSkip(key, preview);
   const stableBlocked = Boolean(config.mode === 'stable' && preview?.blocked);
-  const stableNeedsChoice = Boolean(config.mode === 'stable' && preview?.requires_choice && !preview?.blocked);
+  const stableNeedsChoice = Boolean(config.mode === 'stable' && preview?.requires_choice && !preview?.blocked && !maapIndexing(preview));
   const hasGap = Boolean(preview?.segments?.some(seg => maapSegmentKind(seg) !== 'covered'));
   const hasError = Boolean(validationError) || stableBlocked;
   const hasWarning = warnings.length > 0 || hasGap || stableNeedsChoice || previewState?.status === 'error';
@@ -5699,12 +5730,18 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
       applyBtn.disabled = Boolean(compatErr) || anyBlocked;
     };
 
-    const refreshDraftPreview = () => {
+    // Background refreshes keep the visible result and any confirmed gaps.
+    const refreshDraftPreview = (background = false) => {
       const seq = ++draft.seq;
       maapDraftController?.abort();
       maapDraftController = null;
-      draft.previews.clear();
-      draft.gapSkips.clear();
+      const refreshLater = delay => setTimeout(() => {
+        if (seq === draft.seq && dialog.open && !draftCtrl.signal.aborted) refreshDraftPreview(true);
+      }, delay);
+      if (!background) {
+        draft.previews.clear();
+        draft.gapSkips.clear();
+      }
       const err = draftCompatibilityIssue();
       syncDraftApplyState();
       if (err) {
@@ -5723,8 +5760,10 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
       }
       const draftCtrl = new AbortController();
       maapDraftController = draftCtrl;
-      previewStatus.textContent = '正在加载分段预览…';
-      previewBody.innerHTML = '<div class="maap-preview-empty">正在生成分段预览…</div>';
+      if (!background) {
+        previewStatus.textContent = '正在加载分段预览…';
+        previewBody.innerHTML = '<div class="maap-preview-empty">正在生成分段预览…</div>';
+      }
 
       const requested = [...draft.baselines].sort();
       const mode = draft.mode;
@@ -5735,12 +5774,20 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
         return {product, preview};
       })).then(results => {
         if (draftCtrl.signal.aborted || seq !== draft.seq || !dialog.open) return;
+        if (background && !results.some(result => result.status === 'fulfilled')) {
+          refreshLater(10000);
+          return;
+        }
         const okItems = [];
         const failItems = [];
+        const kept = new Map([...draft.gapSkips].map(key => [key, draft.previews.get(key)?.revision]));
+        draft.previews.clear();
+        draft.gapSkips.clear();
         results.forEach((result, i) => {
           if (result.status === 'fulfilled') {
             draft.previews.set(result.value.product.product_key, result.value.preview);
-            if (hasConfirmedMAAPGapSkip(result.value.product.product_key, result.value.preview)) {
+            if (hasConfirmedMAAPGapSkip(result.value.product.product_key, result.value.preview) ||
+                kept.get(result.value.product.product_key) === result.value.preview.revision) {
               draft.gapSkips.add(result.value.product.product_key);
             }
             okItems.push(result.value);
@@ -5755,7 +5802,9 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
           return;
         }
         const anyBlocked = mode === 'stable' && okItems.some(({preview}) => preview.blocked);
-        previewStatus.textContent = anyBlocked ? '不可下单' : failItems.length ? '部分预览完成' : '已实时预览';
+        const indexing = okItems.some(({preview}) => maapIndexing(preview));
+        if (indexing) refreshLater(4000);
+        previewStatus.textContent = indexing ? '正在补查官方目录…' : anyBlocked ? '不可下单' : failItems.length ? '部分预览完成' : '已实时预览';
         const html = [];
         if (mode === 'stable') {
           html.push('<div class="maap-alert info"><span class="maap-alert-text">稳定业务：科学质量优先 · 推荐表人工审核 · 绝不自动换版。' +
@@ -5771,7 +5820,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
             const warnings = maapEffectiveWarnings(preview, {mode});
             const blockHtml = mode === 'stable' && preview.blocked
               ? '<div class="maap-alert danger" role="alert"><span class="maap-alert-text">当前时段禁止使用稳定业务下单：' + esc(preview.reason || '无可用推荐基线') + '</span></div>' : '';
-            const choiceHtml = mode === 'stable' && preview.requires_choice && !preview.blocked
+            const choiceHtml = mode === 'stable' && preview.requires_choice && !preview.blocked && !maapIndexing(preview)
               ? '<div class="maap-choice-panel"><span>存在缺失或未收录日期，稳定业务绝不自动换版：</span>' +
                 '<label class="maap-gap-confirm"><input type="checkbox" data-maap-draft-gap-skip="' + esc(pKey) + '"' + (draft.gapSkips.has(pKey) ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label></div>' : '';
             return '<div class="maap-batch-preview-item"><header><strong>' + esc(maapProductType(product)) + '</strong><span>' + esc(preview.segments.length + ' 段') + '</span></header>' +
@@ -5788,7 +5837,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
           if (preview.reason) html.push('<div class="maap-preview-reason"><strong>策略说明：</strong>' + esc(preview.reason) + '</div>');
           if (mode === 'stable' && preview.blocked) {
             html.push('<div class="maap-alert danger" role="alert"><span class="maap-alert-text">稳定业务当前禁止下单，请改选统一基线或最新基线。</span>' + quickSwitches + '</div>');
-          } else if (mode === 'stable' && preview.requires_choice) {
+          } else if (mode === 'stable' && preview.requires_choice && !maapIndexing(preview)) {
             html.push('<div class="maap-choice-panel"><span>当前时段存在缺失或未收录日期，稳定业务绝不自动换版。请确认跳过缺失或改选模式：</span>' +
               '<label class="maap-gap-confirm"><input type="checkbox" data-maap-draft-gap-skip="' + esc(product.product_key) + '"' + (draft.gapSkips.has(product.product_key) ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label>' +
               quickSwitches + '</div>');
@@ -6961,6 +7010,7 @@ async function submitDownload(event) {
         const maapPreview = maapConfig ? getMatchingMAAPPreview(product, interval, maapConfig, Boolean(settings.relatedCollections)) : null;
         if (maapConfig?.mode === 'stable' && maapPreview) {
           if (maapPreview.blocked) throw new Error('稳定业务当前不可下单（' + (maapPreview.reason || '无可用推荐基线') + '），请改选统一基线或最新基线。');
+          if (maapPreview.requires_choice && maapIndexing(maapPreview)) throw new Error('正在向官方目录补查日期，完成后请核对缺失时段再提交。');
           if (maapPreview.requires_choice && !hasConfirmedMAAPGapSkip(product.product_key, maapPreview)) {
             throw new Error('稳定业务存在缺失或未收录时段，请勾选“仅下载推荐基线，缺失跳过”，或改选统一基线/最新基线。');
           }
@@ -6977,7 +7027,7 @@ async function submitDownload(event) {
         ...(maapConfig ? {
           baseline_mode: maapConfig.mode,
           ...(maapConfig.mode === 'uniform' ? {processing_baselines: [...maapConfig.validBaselines]} : {}),
-          ...(maapPreview?.revision ? {baseline_revision: maapPreview.revision} : {}),
+          ...(maapOrderRevision(maapPreview) ? {baseline_revision: maapOrderRevision(maapPreview)} : {}),
           ...(gapSkip ? {baseline_gap_action: 'skip'} : {}),
         } : {}),
         ...(settings.processingVersion ? {processing_version: settings.processingVersion} : {}),
@@ -7014,6 +7064,7 @@ function confirmationBlockingIssue(snapshot) {
     const name = maapProductType(entry.product);
     if (!entry.maapPreview?.revision) return name + '：稳定业务预览未完成，请返回重新预览后再提交。';
     if (entry.maapPreview.blocked) return name + '：稳定业务当前不可下单，请返回改选统一基线或最新基线。';
+    if (entry.maapPreview.requires_choice && maapIndexing(entry.maapPreview)) return name + '：正在向官方目录补查日期，请返回等待完成后再提交。';
     if (entry.maapPreview.requires_choice && opt.baseline_gap_action !== 'skip') {
       return name + '：存在缺失或未收录日期，请勾选“仅下载推荐基线，缺失跳过”，或返回改选统一基线/最新基线。';
     }
@@ -7057,7 +7108,7 @@ async function loadDownloadEstimate(snapshot) {
       for (const {entry, preview} of previewResults) {
         entry.maapPreview = preview;
         const opt = snapshot.payload.options[entry.product.product_key];
-        if (opt && preview.revision) opt.baseline_revision = preview.revision;
+        if (opt && maapOrderRevision(preview)) opt.baseline_revision = maapOrderRevision(preview);
         if (opt && (preview.baseline_mode !== 'stable' || !preview.requires_choice || preview.blocked)) {
           delete opt.baseline_gap_action;
         }
@@ -7160,7 +7211,7 @@ function downloadSubmissionSummary(snapshot) {
       const maapWarnings = maapConfig ? maapEffectiveWarnings(maapPreview, maapConfig) : [];
       const maapHasGap = Boolean(maapPreview?.segments?.some(seg => maapSegmentKind(seg) !== 'covered'));
       const stableBlocked = Boolean(maapConfig?.mode === 'stable' && maapPreview?.blocked);
-      const stableNeedsChoice = Boolean(maapConfig?.mode === 'stable' && maapPreview?.requires_choice && !maapPreview?.blocked);
+      const stableNeedsChoice = Boolean(maapConfig?.mode === 'stable' && maapPreview?.requires_choice && !maapPreview?.blocked && !maapIndexing(maapPreview));
       const confirmedSkip = opt.baseline_gap_action === 'skip';
       const maapPlan = maapConfig ? '<div class="maap-confirm-plan' + (maapWarnings.length || maapHasGap || stableBlocked || stableNeedsChoice ? ' has-warning' : '') + '">' +
         '<div class="maap-confirm-plan-head"><span class="maap-mode-pill ' + (stableBlocked ? 'mode-error' : 'mode-' + esc(maapConfig.mode)) + '">' + esc(MAAP_BASELINE_MODES[maapConfig.mode].label) + (maapConfig.mode === 'stable' ? ' · 人工审核推荐' : '') + '</span>' +

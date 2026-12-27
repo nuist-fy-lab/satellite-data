@@ -1130,7 +1130,8 @@ func (s *Store) ClaimBatch(ctx context.Context, maxDays int) (WorkBatch, error) 
 	claimQuery := `
 		SELECT w.product_key,w.day FROM official_work w
 		WHERE w.state='pending' AND w.next_attempt_ns<=?
-		ORDER BY CASE WHEN EXISTS(
+		ORDER BY CASE WHEN w.priority>=? THEN 1 ELSE 0 END DESC,
+		CASE WHEN EXISTS(
 			SELECT 1 FROM products p
 			JOIN verified_archive_files v ON v.source_id=p.source_id
 				AND v.official_collection=w.product_key
@@ -1143,7 +1144,7 @@ func (s *Store) ClaimBatch(ctx context.Context, maxDays int) (WorkBatch, error) 
 	if s.postgres {
 		claimQuery += ` FOR UPDATE SKIP LOCKED`
 	}
-	err = tx.QueryRowContext(ctx, claimQuery, nowNS).Scan(&product, &firstDay)
+	err = tx.QueryRowContext(ctx, claimQuery, nowNS, previewIndexPriority).Scan(&product, &firstDay)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorkBatch{}, nil
 	}

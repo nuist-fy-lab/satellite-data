@@ -13,7 +13,6 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
 	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 	"github.com/nuist-fy-lab/satellite-data/internal/maapbaseline"
-	"github.com/nuist-fy-lab/satellite-data/internal/provider/earthcare"
 )
 
 var ErrBaselineChoice = errors.New("请重新预览稳定业务，并确认跳过缺失时段或改选其他基线")
@@ -42,21 +41,9 @@ func (s *Store) PreviewMAAP(ctx context.Context, key string, from, until time.Ti
 	if maapType(key) == "" || from.IsZero() || !until.After(from) || until.After(from.AddDate(20, 0, 0)) {
 		return p, sel, errors.New("请选择 MAAP 产品和有效时段（最长 20 年）")
 	}
-	keys := []string{key}
-	if sel.RelatedCollections {
-		family := earthcare.CollectionFamily(key)
-		if family == "" {
-			return p, sel, errors.New("此产品不支持关联集合")
-		}
-		products, err := s.DownloadTaskProducts(ctx)
-		if err != nil {
-			return p, sel, err
-		}
-		for _, product := range products {
-			if product.ProductKey != key && earthcare.CollectionFamily(product.ProductKey) == family {
-				keys = append(keys, product.ProductKey)
-			}
-		}
+	keys, err := s.maapKeys(ctx, key, sel.RelatedCollections)
+	if err != nil {
+		return p, sel, err
 	}
 	days, err := s.maapDays(ctx, keys, from.UTC(), until.UTC())
 	if err != nil {

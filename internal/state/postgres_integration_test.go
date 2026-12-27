@@ -69,6 +69,18 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	if err != nil || len(preview.Segments) != 1 || preview.Segments[0].Unknown || strings.Join(preview.Segments[0].Baselines, ",") != "BD" {
 		t.Fatalf("PostgreSQL MAAP preview %+v %v", preview, err)
 	}
+	for range 2 {
+		progress, err := s.QueueMAAPPreview(ctx, earthCARECollection, true, at.AddDate(0, 0, -9), at.Add(time.Hour), at.AddDate(1, 0, 0))
+		if err != nil || progress.Pending != 9 || progress.Failed != 0 {
+			t.Fatalf("PostgreSQL MAAP preview queue %+v %v", progress, err)
+		}
+	}
+	if batch, err := s.ClaimBatch(ctx, 31); err != nil || batch.Product != earthCARECollection || len(batch.Days) != 9 {
+		t.Fatalf("PostgreSQL MAAP preview batch %+v %v", batch, err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `DELETE FROM official_work WHERE product_key=?`, earthCARECollection); err != nil {
+		t.Fatal(err)
+	}
 	if maap, jaxa := s.EarthCAREBaselines(earthCARECollection), s.EarthCAREProcessingVersions(jaxaCollection); strings.Join(maap, ",") != "BD" || strings.Join(jaxa, ",") != "vCa" {
 		t.Fatalf("PostgreSQL indexed EarthCARE revisions, MAAP=%v JAXA=%v", maap, jaxa)
 	}
