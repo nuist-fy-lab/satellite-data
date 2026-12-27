@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +42,9 @@ func TestRelatedCollectionsPreserveProcessingBaselineAndShareIdenticalAssets(t *
 	transport := catalogueTransport(func(req *http.Request) (*http.Response, error) {
 		if got := req.URL.Query().Get("collections"); got != first+","+second {
 			t.Errorf("incorrect collections: %s", got)
+		}
+		if got := req.URL.Query().Get("fields"); got != searchFields {
+			t.Errorf("untrimmed catalogue query: %s", got)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(payload)))}, nil
 	})
@@ -208,5 +213,35 @@ func TestScienceAssetsExcludeHeadersAndJPEGPreviews(t *testing.T) {
 	}
 	if got := scienceAssets(map[string]map[string]any{"zip": raw["zip"]}); len(got) != 1 || got[0].Name != "product.zip" {
 		t.Fatalf("ZIP-only product: %+v", got)
+	}
+}
+
+// The catalogue only returns requested properties. Every property that
+// featureGranule reads must therefore be listed in searchFields.
+func TestSearchFieldsCoverGranuleMetadata(t *testing.T) {
+	name := "ECA_EXBA_ACM_CAP_2B_20240915T235042Z_20250907T081548Z_01712C"
+	all := map[string]any{
+		"start_datetime": "2024-09-15T23:50:42Z", "end_datetime": "2024-09-16T00:01:46Z", "datetime": "2024-09-15T23:50:42Z",
+		"product:type": "ACM_CAP_2B", "processing:level": "L2B", "version": "BA", "sat:absolute_orbit": float64(1712), "platform": "EarthCARE",
+	}
+	returned := map[string]any{}
+	for _, field := range strings.Split(searchFields, ",") {
+		if key, ok := strings.CutPrefix(field, "properties."); ok {
+			returned[key] = all[key]
+		}
+	}
+	assets := map[string]map[string]any{"enclosure_h5": {"roles": []any{"data"}, "href": "https://example.invalid/" + name + ".h5"}}
+	full, _ := featureGranule(stacFeature{ID: name, Properties: all, Assets: assets}, "earthcare:x")
+	trimmed, ok := featureGranule(stacFeature{ID: name, Properties: returned, Assets: assets}, "earthcare:x")
+	if !ok || !reflect.DeepEqual(full, trimmed) {
+		t.Fatalf("trimmed response lost metadata: %+v, want %+v", trimmed, full)
+	}
+	for key, value := range full.Metadata {
+		if value == "" && key != "stac_collection" {
+			t.Fatalf("test item lacks %s", key)
+		}
+	}
+	if !slices.Contains(strings.Split(searchFields, ","), "assets") {
+		t.Fatal("assets must be requested as a whole")
 	}
 }

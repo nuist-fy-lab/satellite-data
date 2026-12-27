@@ -23,6 +23,16 @@ import (
 
 const catalogBase = "https://catalog.maap.eo.esa.int/catalogue"
 
+// searchFields trims catalogue items to about a quarter of their size; the
+// server does not compress them. Properties are listed because featureGranule
+// reads a fixed set. Assets are only excluded by name, so a new kind of data
+// asset still reaches scienceAssets.
+const searchFields = "id,collection,type,assets," +
+	"properties.start_datetime,properties.end_datetime,properties.datetime," +
+	"properties.product:type,properties.processing:level,properties.version,properties.sat:absolute_orbit," +
+	"-assets.metadata_ogc_10_157r4,-assets.metadata_ogc_17_003r2,-assets.metadata_iso_19139," +
+	"-assets.thumbnail,-assets.quicklook_jpeg,-assets.enclosure_h5.alternate,-assets.enclosure_hdr.alternate"
+
 type Provider struct {
 	client *http.Client
 
@@ -255,6 +265,7 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 		"collections": {strings.Join(seriesIDs, ",")},
 		"datetime":    {q.Start.UTC().Format(time.RFC3339) + "/" + q.End.UTC().Format(time.RFC3339)},
 		"limit":       {"1000"},
+		"fields":      {searchFields},
 	}
 	if productType != "" {
 		values.Set("filter", "productType = '"+productType+"'")
