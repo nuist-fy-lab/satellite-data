@@ -603,6 +603,9 @@ var pgAssetDDL = regexp.MustCompile(`(?s)CREATE TABLE IF NOT EXISTS official_ass
 //go:embed postgres_compact_assets.sql
 var postgresCompactSchema string
 
+//go:embed postgres_compact_views.sql
+var postgresCompactViews string
+
 // postgresDDL retains the complete SQLite relational schema. Satellite's
 // measurements and Unix-nanosecond timestamps require BIGINT throughout;
 // SQLite INTEGER was already 64-bit, unlike PostgreSQL INTEGER.
@@ -639,23 +642,9 @@ func openPostgres(dsn, tempTablespace string) (*Store, error) {
 			return nil, fmt.Errorf("initialize PostgreSQL satellite state: %w", err)
 		}
 	}
-	if err := ensureERA5TimingColumns(db, true); err != nil {
+	if err := upgradePostgres(ctx, db); err != nil {
 		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE download_requests
-		ADD COLUMN IF NOT EXISTS selection_json TEXT NOT NULL DEFAULT '{}',
-		ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE download_monitor_samples
-		ADD COLUMN IF NOT EXISTS verify_wait BIGINT NOT NULL DEFAULT 0,
-		ADD COLUMN IF NOT EXISTS promoting BIGINT NOT NULL DEFAULT 0,
-		ADD COLUMN IF NOT EXISTS archive_check_bytes_per_second DOUBLE PRECISION NOT NULL DEFAULT 0,
-		ADD COLUMN IF NOT EXISTS active_archive_checks BIGINT NOT NULL DEFAULT 0`); err != nil {
-		_ = db.Close()
-		return nil, err
+		return nil, fmt.Errorf("upgrade PostgreSQL satellite state: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS download_requests_owner_idx
 		ON download_requests(owner_user_id,id)`); err != nil {

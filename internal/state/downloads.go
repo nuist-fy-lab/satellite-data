@@ -90,7 +90,7 @@ func initDownloadSchema(db *sql.DB) error {
 	if _, err := db.Exec(era5OrderSchema); err != nil {
 		return err
 	}
-	if err := ensureERA5TimingColumns(db, false); err != nil {
+	if err := ensureERA5TimingColumns(db); err != nil {
 		return err
 	}
 	rows, err := db.Query(`PRAGMA table_info(download_requests)`)

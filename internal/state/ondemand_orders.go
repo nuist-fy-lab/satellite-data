@@ -15,20 +15,16 @@ import (
 // Retain the original table names for existing ERA5 orders and results.
 const era5TimingColumns = "submitted_at,running_at,ready_at,download_started_at,download_finished_at,archived_at"
 
-func ensureERA5TimingColumns(db *sql.DB, postgres bool) error {
+func ensureERA5TimingColumns(db *sql.DB) error {
 	for _, name := range strings.Split(era5TimingColumns, ",") {
-		clause := "IF NOT EXISTS "
-		if !postgres {
-			var exists bool
-			if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('era5_daily_batches') WHERE name=?)`, name).Scan(&exists); err != nil {
-				return err
-			}
-			if exists {
-				continue
-			}
-			clause = ""
+		var exists bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('era5_daily_batches') WHERE name=?)`, name).Scan(&exists); err != nil {
+			return err
 		}
-		if _, err := db.Exec(`ALTER TABLE era5_daily_batches ADD COLUMN ` + clause + name + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+		if exists {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE era5_daily_batches ADD COLUMN ` + name + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
