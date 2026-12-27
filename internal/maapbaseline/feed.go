@@ -221,7 +221,7 @@ func (f *Feed) Start(ctx context.Context, path string, route *http.Client) {
 }
 
 func feedClient(route *http.Client) *http.Client {
-	client := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if route != nil {
 		client.Transport = route.Transport
 	}
