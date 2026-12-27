@@ -65,6 +65,10 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	if err := s.RefreshEarthCAREBaselines(ctx); err != nil {
 		t.Fatal(err)
 	}
+	preview, _, err := s.PreviewMAAP(ctx, earthCARECollection, at, at.Add(time.Hour), downloadfilter.Selection{BaselineMode: "latest"})
+	if err != nil || len(preview.Segments) != 1 || preview.Segments[0].Unknown || strings.Join(preview.Segments[0].Baselines, ",") != "BD" {
+		t.Fatalf("PostgreSQL MAAP preview %+v %v", preview, err)
+	}
 	if maap, jaxa := s.EarthCAREBaselines(earthCARECollection), s.EarthCAREProcessingVersions(jaxaCollection); strings.Join(maap, ",") != "BD" || strings.Join(jaxa, ",") != "vCa" {
 		t.Fatalf("PostgreSQL indexed EarthCARE revisions, MAAP=%v JAXA=%v", maap, jaxa)
 	}

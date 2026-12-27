@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=63">
+  <link rel="stylesheet" href="/styles.css?v=65">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -418,6 +418,7 @@
                   <label><span id="dl-start-label">统一开始日期（UTC）</span><input id="dl-start" type="date"></label>
                   <label><span id="dl-end-label">统一结束日期（UTC，含当天）</span><input id="dl-end" type="date"></label>
                 </div>
+                <div id="dl-maap-batch" class="maap-batch-bar" hidden></div>
                 <div id="dl-selected-products" class="download-selected-products" aria-label="已选产品"></div>
               </section>
             </div>
@@ -427,19 +428,66 @@
         <div id="dl-submit-result" class="download-submit-result hidden" role="status"></div>
         <dialog id="maap-picker" class="maap-picker" aria-labelledby="maap-title" aria-describedby="maap-context" closedby="any">
           <header>
-            <div><span class="maap-kicker">EARTHCARE · ESA MAAP</span><h2 id="maap-title">选择处理基线</h2></div>
+            <div><span id="maap-kicker" class="maap-kicker">EARTHCARE · ESA MAAP</span><h2 id="maap-title">配置处理基线</h2></div>
             <button type="button" id="maap-close" aria-label="关闭基线选择器">×</button>
           </header>
           <p id="maap-context"></p>
-          <div id="maap-advice" class="dl-advice" hidden></div>
-          <input id="maap-search" type="search" autocomplete="off" placeholder="搜索产品代码或基线" aria-label="搜索产品代码或基线">
-          <section id="maap-history" aria-label="ESA 官方基线时间线" hidden>
-            <div class="maap-legend"><strong>部署时间线</strong><span class="pick">可选</span><span class="past">历史可用</span><span class="off">不可用</span></div>
-            <div id="maap-chart"></div>
-            <div id="maap-period" role="status"></div>
-          </section>
-          <div id="maap-choices" role="group" aria-label="可选处理基线"></div>
-          <footer><span id="maap-sync" role="status"></span><a href="https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html" target="_blank" rel="noopener noreferrer">官方时间线 ↗</a></footer>
+          <div class="maap-body">
+            <div id="maap-advice" class="dl-advice" hidden></div>
+            <input id="maap-search" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="搜索产品代码或基线" aria-label="搜索产品代码或基线" hidden>
+            <div id="maap-order-panel" class="maap-order-panel" hidden>
+              <fieldset id="maap-mode-group" class="maap-modes">
+                <legend>
+                  <span class="maap-mode-heading">
+                    <span>选择下载基线策略</span>
+                    <button type="button" id="maap-rationale-toggle" aria-expanded="false" aria-controls="maap-rationale">
+                      <svg class="icon" aria-hidden="true"><use href="/icons.svg#help"/></svg>推荐依据
+                    </button>
+                  </span>
+                </legend>
+                <section id="maap-rationale" aria-label="稳定业务推荐依据" hidden>
+                  <p>稳定业务按科学质量选择基线。每个分段从所列 UTC 观测日期起生效，官网新增版本需经人工审核才会纳入推荐。</p>
+                  <div id="maap-rationale-products"></div>
+                  <div class="maap-rationale-links">
+                    <a href="https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html" target="_blank" rel="noopener noreferrer">ESA 基线与处理器说明 ↗</a>
+                    <a href="https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/" target="_blank" rel="noopener noreferrer">ESA 数据发布与质量说明 ↗</a>
+                  </div>
+                </section>
+                <div id="maap-mode-cards" class="maap-mode-cards"></div>
+              </fieldset>
+              <fieldset id="maap-uniform-group" class="maap-uniform-group" hidden>
+                <legend>勾选要下载的基线（可多选，含全部官方可用基线）</legend>
+                <div class="maap-uniform-head">
+                  <span id="maap-uniform-note">仅下载所勾选基线；缺失时段仅提醒，绝不自动补其他基线。</span>
+                  <span id="maap-uniform-count" class="maap-uniform-count"></span>
+                  <button type="button" id="maap-uniform-clear" class="maap-text-btn">清空勾选</button>
+                </div>
+                <div id="maap-uniform-list" class="maap-check-grid"></div>
+                <div id="maap-uniform-error" class="maap-inline-error" role="alert" hidden></div>
+              </fieldset>
+              <section id="maap-preview-section" class="maap-preview-box" aria-label="基线分段预览">
+                <div class="maap-preview-head">
+                  <strong>分段下载预览</strong>
+                  <span id="maap-preview-status" class="maap-preview-status" role="status"></span>
+                </div>
+                <div id="maap-preview-body"></div>
+              </section>
+            </div>
+            <div id="maap-choices" role="group" aria-label="目录可用基线筛选" hidden></div>
+            <details id="maap-history" class="maap-history" hidden>
+              <summary class="maap-legend"><strong>官方部署历史时间线</strong><span class="pick">可选</span><span class="past">历史可用</span><span class="off">不可用</span></summary>
+              <div id="maap-chart" tabindex="0" role="region" aria-label="ESA 官方部署时间线"></div>
+              <div id="maap-history-short" class="maap-short-callout" hidden></div>
+              <div id="maap-period" role="status"></div>
+            </details>
+          </div>
+          <footer>
+            <div class="maap-footer-meta"><span id="maap-sync" role="status"></span><a href="https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html" target="_blank" rel="noopener noreferrer">官方时间线 ↗</a></div>
+            <div id="maap-actions" class="maap-footer-actions" hidden>
+              <button type="button" id="maap-cancel">取消</button>
+              <button type="button" id="maap-apply" class="maap-apply">确认应用</button>
+            </div>
+          </footer>
         </dialog>
         <dialog id="download-confirm" class="download-confirm-dialog" closedby="any" aria-labelledby="download-confirm-title">
           <header><h2 id="download-confirm-title">确认下载任务</h2><button id="dl-confirm-close" type="button" aria-label="关闭确认窗口">×</button></header>
@@ -676,6 +724,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=2e3f41e4add5"></script>
+  <script type="module" src="/app.js?v=4312a4c5f027"></script>
 </body>
 </html>

@@ -359,7 +359,7 @@ func TestMAAPDownloadWindow(t *testing.T) {
 		t.Fatalf("missing snapshot: %+v %v", r, err)
 	}
 	s.earthcareBaselines.Store(&earthcareBaselineSummary{alias: {"BA", "BD", "CA"}, "earthcare:GPortal:ACM_CAP_2B": {"ZZ"}})
-	if got := s.MAAPDownloadBaselines(key); !slices.Equal(got, []string{"BC", "BD", "CA"}) {
+	if got := s.MAAPDownloadBaselines(key); !slices.Equal(got, []string{"BA", "BC", "BD"}) {
 		t.Fatal(got)
 	}
 	loaded, err := s.DownloadRequest(t.Context(), r.ID)

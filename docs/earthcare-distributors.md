@@ -23,11 +23,52 @@
 
 年历默认合并当年已归档的处理基线或产品版本，可切换到单个基线或版本。MAAP 标准目录中尚未校验的文件按观测日期单列，紫框和全年待校验数涵盖该产品全部基线。待校验文件不计入已归档容量或完整日。
 
-MAAP 新订单限定为每种产品最近三个可用处理基线。下单时可指定其中一个，留空则包含最多三版，后续按日期分批检索沿用下单时的范围。访问集合和观测日期仍决定实际可下载的文件。历史订单、年历、官方索引和 G-Portal 不受此限制。
+### 选择 MAAP 处理基线
 
-控制面启动时读取 [ESA 时间线](https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html)，此后每 5 分钟检查一次。按产品拆分 Available Baselines，按部署日期保留最近三个不同代码。弹窗按官方图表的起点和时长展示完整部署历史，区分可选、历史可用和不可用基线。图表右端表示官方展示截止日。下载页可通过弹窗筛选目录，也可在已选产品中分别指定基线。弹窗中的部署日表示处理器上线时间，适用起始日表示可处理的观测日期起点。
+在单产品或批量基线选择器中点击带圆圈问号的 **推荐依据**，可查看各产品的审核日期、科学依据、分段生效日和官方来源。展开说明不会切换当前模式。
 
-同步失败时保留上一次成功结果，1 分钟后重试。首次同步前或时间线未列出该产品时，使用 2026-12-16 的内置快照，并用该产品各 MAAP 集合中索引到的更新代码补充。快照未列出的产品使用官方索引中最近三个不同代码。官方明确列为无可用基线或没有可确认记录的产品暂不接受订单。
+下单时可以选择 [ESA 官方时间线](https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html) 列出的全部可用基线。每个产品独立设置。目录筛选仅用于查找产品，年历仍按已归档基线展示。G-Portal 的处理版本沿用独立的 `processing_version`。
+
+| 模式 | 选择与下载规则 |
+| --- | --- |
+| 最新基线 | 对同一观测时间和轨道帧，在选定集合的实际结果中保留部署日期最新的可用基线。关联集合与所有分页合并后再选择。 |
+| 统一基线 | 勾选一个或多个基线。整个时段只接受勾选的版本，匹配多个时全部保留。预览按日标出哪些代码缺少全部或部分观测。 |
+| 稳定业务 | 按产品科学质量、处理器修正及已知问题人工审核，按 UTC 观测日期分段。出现缺档或覆盖未知时，用户可以明确选择只下载推荐版本并跳过缺档，也可以更换模式或调整时间。未审核或全段无可用推荐时不能按此模式下单。 |
+
+预览使用本地的官方 STAC 索引，按 UTC 日合并连续且结果相同的区间。未索引日期依据官方适用起始日推测，单独标为未知。部署日记录处理器何时上线，历史重处理可能使有效观测日期早于部署日。访问权限、上游增删和观测边界可能使实际文件与预览有差异。下单时服务端重新核对预览，发现推荐、时间或可用结果变化会要求重新预览。已提交订单固定候选基线和已审核分段，旧订单保留原有检索语义。
+
+### 同步与人工审核
+
+控制面启动时加载上次成功解析的基线表并检查官网，此后每天北京时间 03:15 同步。仅解析图表数据，在校验产品、基线和日期后原子替换状态目录中的 `maap-baselines.json` 及内存快照。请求失败或图表异常时保留上次结果，30 分钟后重试。首次离线启动使用随版本提供的 `internal/maapbaseline/available.json`。时间线未收录的产品使用正式目录已索引的代码，明确标为不可用的版本不能通过本地索引重新加入。
+
+人工审核文件为 [stable.json](../internal/maapbaseline/stable.json)。每个产品记录研究用途与理由、按 UTC 观测起始日升序排列的基线分段及审核日期。空白 `reviewed_on` 表示待审。修改推荐时清空审核日期，经人工核对并确认后才填写日期并发布。官网同步只更新可用清单，不增补或改写推荐。若官网撤下已推荐的代码，预览显示相应缺失，下载不会改用别的代码。
+
+2026-12-27 首批审核通过 9 个产品，共 21 个分段。以下日期为 UTC 观测起始日，每个分段延续到下一段开始。首段之前没有推荐。
+
+| 产品 | 已审核的推荐分段 |
+| --- | --- |
+| `ACM_CAP_2B` | 2024-07-25 起 BA、2025-11-18 起 BC |
+| `AC__TC__2B` | 2024-07-25 起 BA、2025-11-18 起 BC、2026-11-25 起 BD |
+| `ATL_CTH_2A` | 2026-08-04 起 BD、2026-11-11 起 CA |
+| `AM__CTH_2B` | 2026-08-04 起 BD、2026-11-11 起 CA |
+| `CPR_NOM_1B` | 2024-06-12 起 DA、2026-03-23 起 DB |
+| `CPR_CLD_2A` | 2026-10-22 起 BD |
+| `CPR_FMR_2A` | 2024-06-11 起 BA、2025-11-18 起 BC、2026-08-04 起 BD、2026-10-22 起 BE |
+| `CPR_TC__2A` | 2024-06-11 起 BA、2025-11-18 起 BC、2026-08-04 起 BD、2026-10-22 起 BE |
+| `AC__CLP_2B` | 2024-07-27 起 CB |
+
+审核时对照 [ESA 发布范围及质量说明入口](https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/) 和官方时间线中的处理器说明，核查定标、反演算法、质量标志、变量格式、重处理与受影响时段。文献中的实验版本与公开产品需要分开核对。例如 [Hogan 等的验证研究](https://amt.copernicus.org/articles/19/8417/2026/amt-19-8417-2026.html) 使用修改过的 ACM-CAP BC。C-PRO 处理器特别提醒雷达定标问题，因此新版本出现后应优先安排人工复核。下载前还应检查 CPR 在 2024-12-06 之前的多普勒速度质量警示。
+
+### 接口与 CLI
+
+`POST /api/v1/downloads/maap-baselines/preview` 接受 `product_key`、`start`、`end`、`related_collections`、`baseline_mode` 和 `processing_baselines`。时间采用左闭右开的 UTC 区间。仅 `uniform` 需要非空代码数组。响应的 `segments` 提供 `baselines`、`missing`、`unknown`，`revision` 用于提交时校对。稳定业务必须带 `baseline_revision`。当 `requires_choice` 为真时，只有明确同意跳过缺档才传 `baseline_gap_action=skip`。当 `blocked` 为真时必须调整选择。批量请求按产品分别放入 `options`。兼容旧字段 `processing_baseline` 作为统一单选。
+
+```sh
+satellite download submit --product earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B \
+  --start 2025-11-01 --end 2025-11-30 --processing-baseline BA,BC --preview-baselines
+```
+
+`--preview-baselines` 只预览一个产品。使用 `--baseline-mode stable` 时先预览，再以相同产品、日期和选项将预览标志改为 `--baseline-revision REV`。仅在确认缺档后添加 `--baseline-gap-action skip`。
 
 ## 凭据与归档
 
@@ -35,7 +76,7 @@ MAAP 新订单限定为每种产品最近三个可用处理基线。下单时可
 
 控制面通过私有套接字向下载器传递文件流，私钥保存在控制面的 Vault。JAXA SFTP 提供文件长度和修改时间，控制面用官方主机指纹校验连接。传输中断后重新读取该文件，归档时保留本地 SHA-256。 [JAXA SFTP 主机指纹](https://www.gportal.jaxa.jp/notice/notice/view/1514?lang=en)
 
-归档根为 `Satellite_DATA/earthcare/EarthCARE`。MAAP 路径为 `MAAP/<仪器或系列>/<处理级别>/<产品代码>/<处理基线>/YYYY/MM/DD/<STAC Item ID>/`。例如 `MAAP/Synergy/L2B/AC__CLP_2B/CB/` 下，同一 Item 的 `.h5`、`.HDR` 等资产保留原名并放在同一个 Item 目录中。`JAXA/` 镜像 G-Portal 的 `/product/Standard/EarthCARE/` 子层级，例如 `JAXA/CPR+ATLID/2B.AC_CLP/vC/2026/01/20/`。原始文件名保留完整版本后缀，例如 `_vCb.h5`。日期取 UTC 观测起始日，集合由索引记录。`AC_CLP` 是历史外层目录名，规范产品键仍为 `AC__CLP_2B`，旧目录暂不作为独立产品或处理基线。
+归档根为 `Satellite_DATA/earthcare/EarthCARE`。MAAP 路径为 `MAAP/<仪器或系列>/<处理级别>/<产品代码>/<处理基线>/YYYY/MM/DD/<STAC Item ID>/`。例如 `MAAP/Synergy/L2B/AC__CLP_2B/CB/` 下，同一 Item 的科学数据文件保留原名，下载与归档排除 HDR 和 JPEG 预览图。`JAXA/` 镜像 G-Portal 的 `/product/Standard/EarthCARE/` 子层级，例如 `JAXA/CPR+ATLID/2B.AC_CLP/vC/2026/01/20/`。原始文件名保留完整版本后缀，例如 `_vCb.h5`。日期取 UTC 观测起始日，集合由索引记录。`AC_CLP` 是历史外层目录名，规范产品键仍为 `AC__CLP_2B`，旧目录暂不作为独立产品或处理基线。
 
 MAAP 与 JAXA 任务在入队和领取下载任务时检查本地归档。已有同名文件时，下载器核对官方大小、文件格式或已登记的摘要，并计算本地 SHA-256。文件完整且读取期间未变化时原地登记，保留任务编号和订单关联。校验冲突转入复核，避免覆盖原文件。
 

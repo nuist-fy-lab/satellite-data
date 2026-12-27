@@ -173,3 +173,33 @@ func TestQueryUsesOneCentreRequestAndOmitsTransferSecrets(t *testing.T) {
 		t.Fatalf("unsafe thin CLI query: %d %s", calls, data)
 	}
 }
+
+func TestMAAPCLISelection(t *testing.T) {
+	const product = "earthcare:EarthCAREL2Products_MAAP:AC__TC__2B"
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body struct {
+			Product string   `json:"product_key"`
+			Mode    string   `json:"baseline_mode"`
+			Codes   []string `json:"processing_baselines"`
+			End     string   `json:"end"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != "/api/v1/downloads/maap-baselines/preview" || body.Product != product || body.Mode != "uniform" || len(body.Codes) != 2 || body.End != "2026-07-13" {
+			t.Errorf("unexpected preview: %+v", body)
+		}
+		_, _ = io.WriteString(w, `{"revision":"preview"}`)
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: &http.Client{Timeout: time.Second}}
+	args := []string{"--product", product, "--day", "2026-07-12"}
+	if err := c.downloadSubmit(append(args, "--processing-baseline", "BC,AD", "--preview-baselines")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.downloadSubmit(append(args, "--baseline-mode", "stable")); err == nil || calls != 1 {
+		t.Fatal("submitted without preview")
+	}
+}

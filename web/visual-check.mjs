@@ -228,7 +228,9 @@ window.earthcareFilterLayoutFixture = function() {
   const filters = state.downloads.filters;
   const savedFeed = maapFeed;
   const period = {processor:'AC',version:'11',code:'BD',deployment:'2026-01-01',end:'2026-12-16',valid_from:'2025-01-01',available:true};
-  maapFeed = {products:{AC__TC__2B:[period]},history:{AC__TC__2B:[period]}};
+  const short = {...period,code:'BC',deployment:'2025-12-31',end:'2026-01-01',available:false};
+  maapFeed = {products:{AC__TC__2B:[period]},history:{AC__TC__2B:[short,period]},
+    recommendations:{AC__TC__2B:{reviewed_on:'2026-12-27',reason:'分类质量修正',periods:[{code:'BD',from:'2026-01-01'}]}}};
   const product = {source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',time_profile:{kind:'observation'}};
   state.downloads.catalog = [
     {...product,product_key:'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B',version:'2.0',processing_baselines:['BD'],metadata:{access_class:'calval'}},
@@ -246,6 +248,18 @@ window.earthcareFilterLayoutFixture = function() {
       fits:dialog.offsetWidth<=innerWidth+1 && dialog.scrollWidth<=dialog.clientWidth+1 &&
         $('#maap-choices').scrollWidth<=$('#maap-choices').clientWidth+1
     };
+    const shortCode = $('#maap-history-short .maap-short-chip b');
+    const shortFits = shortCode?.textContent==='BC' && shortCode.clientWidth>0 && shortCode.scrollWidth<=shortCode.clientWidth+1;
+    $('#maap-close').click();
+    openMAAPPicker({dataset:{maapKey:state.downloads.catalog[0].product_key}});
+    const help = $('#maap-rationale-toggle');
+    help.click();
+    const explanation = $('#maap-rationale');
+    const rationaleFits = !explanation.hidden && explanation.clientWidth>0 &&
+      explanation.scrollWidth<=explanation.clientWidth+1 && explanation.textContent.includes('分类质量修正') &&
+      help.getAttribute('aria-expanded')==='true' && help.scrollWidth<=help.clientWidth+1;
+    help.click();
+    const collapsed = explanation.hidden && help.getAttribute('aria-expanded')==='false';
     $('#maap-close').click();
     const input = $('#dl-earthcare-processing_version');
     const holder = $('#dl-filters');
@@ -259,7 +273,7 @@ window.earthcareFilterLayoutFixture = function() {
     version.value = 'vCb';
     version.dispatchEvent(new Event('change', {bubbles:true}));
     return {width:box.width,right:box.right,viewport:innerWidth,
-      popup, focused:focus, version:$('#dl-earthcare-processing_version').value,
+      popup, shortFits, rationaleFits, collapsed, focused:focus, version:$('#dl-earthcare-processing_version').value,
       labels:[...holder.querySelectorAll('.download-filter-field')].map(field=>field.firstElementChild.textContent),
       products:filteredDownloadProducts().map(value=>value.product_key)};
   } finally {
@@ -946,6 +960,7 @@ try {
         assert.ok(earthcareFilters.width > 0 && earthcareFilters.right <= earthcareFilters.viewport, JSON.stringify(earthcareFilters));
         assert.ok(['分发渠道','访问集合'].every(label=>earthcareFilters.labels.includes(label)), JSON.stringify(earthcareFilters));
         assert.deepEqual(earthcareFilters.popup,{timeline:true,open:true,codes:['','BD'],fits:true});
+        assert.ok(earthcareFilters.shortFits && earthcareFilters.rationaleFits && earthcareFilters.collapsed,JSON.stringify(earthcareFilters));
         assert.equal(earthcareFilters.focused,'JAXA G-Portal');
         assert.equal(earthcareFilters.version,'vCb');
         assert.deepEqual(earthcareFilters.products,['earthcare:GPortal:AC__TC__2B']);

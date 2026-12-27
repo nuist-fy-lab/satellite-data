@@ -175,6 +175,8 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 		Start:              searchStart,
 		End:                searchEnd,
 		RelatedCollections: request.Selection.RelatedCollections,
+		BaselineMode:       request.Selection.BaselineMode,
+		BaselineSchedule:   request.Selection.BaselineSchedule,
 		AllowedBaselines:   request.Selection.AllowedBaselines,
 		ProcessingBaseline: request.Selection.ProcessingBaseline,
 		ProcessingVersion:  request.Selection.ProcessingVersion,

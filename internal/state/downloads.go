@@ -205,7 +205,7 @@ func (s *Store) EnqueueSelectedDownloadRequestOwned(ctx context.Context, ownerUs
 	if start.IsZero() || end.IsZero() || !end.After(start) {
 		return DownloadRequest{}, errors.New("end must be after start")
 	}
-	selection, err := s.DownloadSelection(sourceID, collectionID, selection)
+	selection, err := s.prepareSelection(ctx, sourceID, collectionID, start, end, selection)
 	if err != nil {
 		return DownloadRequest{}, err
 	}

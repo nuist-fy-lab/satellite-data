@@ -1,0 +1,47 @@
+{
+  "ACM_CAP_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BA 是历史重处理版本。BC 改进冰云和强对流反演，适合云和降水研究。气溶胶消光请另查 ATL_EBD_2A。",
+    "periods": [{"from":"2024-07-25","code":"BA"},{"from":"2025-11-18","code":"BC"}]
+  },
+  "AC__TC__2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BA 覆盖历史重处理，BC 增加昆虫识别。BD 修复部分融化层误判并改变分辨率变量的含义，仍需检查分类标志。",
+    "periods": [{"from":"2024-07-25","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-11-25","code":"BD"}]
+  },
+  "ATL_CTH_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BD 修正云顶高度计算，CA 沿用同一算法。使用前检查质量标志。",
+    "periods": [{"from":"2026-08-04","code":"BD"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "AM__CTH_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BD 修正极区网格问题，CA 沿用同一算法。使用前检查质量标志。",
+    "periods": [{"from":"2026-08-04","code":"BD"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "CPR_NOM_1B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "DA 修正高度计算，DB 修复应急观测模式处理问题。EA 的处理说明仍待核实。",
+    "periods": [{"from":"2024-06-12","code":"DA"},{"from":"2026-03-23","code":"DB"}]
+  },
+  "CPR_CLD_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BD 改进冰雪和冷雨反演、多普勒速度预处理与质量标志。还需检查上游雷达产品质量。",
+    "periods": [{"from":"2026-10-22","code":"BD"}]
+  },
+  "CPR_FMR_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "C-PRO 处理器说明建议采用最新可用的定标修正。BE 更新天线指向校正，新版本需要重新审核。",
+    "periods": [{"from":"2024-06-11","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-08-04","code":"BD"},{"from":"2026-10-22","code":"BE"}]
+  },
+  "CPR_TC__2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "C-PRO 处理器说明建议采用最新可用的定标修正。BE 更新天线指向校正，新版本需要重新审核。",
+    "periods": [{"from":"2024-06-11","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-08-04","code":"BD"},{"from":"2026-10-22","code":"BE"}]
+  },
+  "AC__CLP_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "CB 支持历史重处理，改进云掩膜及云微物理反演。部分变量名已更改。",
+    "periods": [{"from":"2024-07-27","code":"CB"}]
+  }
+}

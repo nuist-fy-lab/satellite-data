@@ -67,7 +67,7 @@ func (s *Server) withPortalAuth(next http.Handler) http.Handler {
 
 func cliRouteAllowed(method, path string) bool {
 	if method == http.MethodPost {
-		return path == "/api/v1/downloads" || path == "/api/v1/downloads/batch" || path == "/api/v1/download-tasks" ||
+		return path == "/api/v1/downloads/maap-baselines/preview" || path == "/api/v1/downloads" || path == "/api/v1/downloads/batch" || path == "/api/v1/download-tasks" ||
 			path == "/api/index" || path == "/api/v1/era5/requests"
 	}
 	if method != http.MethodGet {

@@ -93,11 +93,30 @@ type Granule struct {
 	Metadata     map[string]string `json:"metadata,omitempty"`
 }
 
+// BaselineSchedule is pinned at order time. Each entry supersedes the
+// previous one at midnight UTC and applies to observation start dates.
+type BaselinePeriod struct {
+	From string `json:"from"`
+	Code string `json:"code"`
+}
+type BaselineSchedule []BaselinePeriod
+
+func (s BaselineSchedule) CodeAt(day string) string {
+	for i := len(s) - 1; i >= 0; i-- {
+		if day >= s[i].From {
+			return s[i].Code
+		}
+	}
+	return ""
+}
+
 type Query struct {
 	CollectionID       string
 	Start              time.Time
 	End                time.Time
 	RelatedCollections bool
+	BaselineMode       string
+	BaselineSchedule   BaselineSchedule
 	AllowedBaselines   []string
 	ProcessingBaseline string
 	ProcessingVersion  string

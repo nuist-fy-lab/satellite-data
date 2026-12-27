@@ -4575,7 +4575,7 @@ const dlStages = [
   ['resolution', '标称分辨率', p => p.resolution || ''],
   ['temporal', '时间组织形式', p => downloadSelectionLabel(p)],
   ['time_semantic', '产品类别', p => downloadProductCategoryLabel(p)],
-  ['processing_baseline', '处理基线', downloadProcessingBaselines],
+  ['processing_baseline', '可用基线', downloadProcessingBaselines],
   ['processing_version', '处理版本', downloadProcessingVersions],
 ];
 
@@ -4641,65 +4641,632 @@ function downloadProcessingVersions(product) {
   return product.source_id === 'earthcare' && earthcareDistributor(product) === 'JAXA G-Portal' ? product.processing_versions || [] : [];
 }
 
-// A validity start can flag a likely gap. It cannot prove daily availability.
-function maapAdvice(product, settings, feed = maapFeed) {
-  const codes = downloadProcessingBaselines(product);
-  if (!codes.length) return product.source_id === 'earthcare' && product.product_key.includes('_MAAP:') ?
-    {label:'暂无可选基线', warning:true, text:'尚无可确认的基线。请换一个产品，或稍后刷新目录。'} : null;
-  const code = settings.processingBaseline;
-  const revisions = feed?.products?.[product.product_key.split(':').at(-1)];
-  const candidates = revisions?.filter(r => codes.includes(r.code)) || [];
-  const label = code || '自动 · ' + [...codes].reverse().join(' / ');
-  const advice = (text, warning = false, reset = false) => ({label, text, warning, reset});
-  if (code && !codes.includes(code)) return advice(code + ' 已不在可选范围，请重新选择。', true, true);
-  const fallback = code ? '仅下载 ' + code + '，其他基线的文件将跳过。' :
-    '检索所选日期内的可用基线。同一观测可能下载多个版本。';
-  if (!candidates.length || !settings.start || !settings.end) return advice(fallback);
-  let range;
-  try { range = downloadProductInterval(product, settings); } catch { return advice(fallback); }
-  const first = Date.parse(range.start), end = Date.parse(range.end);
-  const byStart = candidates.sort((a,b) => a.valid_from.localeCompare(b.valid_from));
-  const revision = code ? byStart.find(r => r.code === code) : byStart[0];
-  if (!revision) return advice(fallback);
-  const begin = Date.parse(revision.valid_from);
-  const prefix = feed.stale ? '按上次同步记录，' : '';
-  if (first < begin) {
-    const earlier = byStart.filter(r => Date.parse(r.valid_from) < Math.min(begin,end));
-    const until = new Date(Math.min(begin,end) - 1).toISOString().slice(0,10);
-    const gap = end <= begin ? '所选时段早于' : range.start.slice(0,10) + ' 至 ' + until + '（UTC）早于';
-    const next = earlier.length ? '更早的观测可尝试 ' + earlier.map(r => r.code).join('、') + '。' :
-      '请核对日期或查看官方时间线。';
-    return advice(prefix + gap + revision.code + ' 的观测起始日（' + revision.valid_from + ' UTC），可能缺少文件。' + next,
-      true, !!code && earlier.length > 0);
+const MAAP_BASELINE_MODES = {
+  latest: {
+    label: '最新基线',
+    badge: '默认',
+    desc: '同一观测只下载可用的最新基线。不同日期可能采用不同版本。',
+  },
+  uniform: {
+    label: '统一基线',
+    badge: '精确控制',
+    desc: '可多选。整个时段只下载所选基线，预览会标出缺失日期。',
+  },
+  stable: {
+    label: '稳定业务',
+    badge: '人工审核推荐',
+    desc: '按人工审核的科学质量建议分段下载，缺失时由你决定。',
+  },
+};
+
+function isEarthCAREMAAP(product) {
+  return product?.source_id === 'earthcare' &&
+    earthcareDistributor(product) !== 'JAXA G-Portal' &&
+    (Boolean(product.product_key?.includes('_MAAP:')) || downloadProcessingBaselines(product).length > 0);
+}
+
+function maapProductType(product) {
+  return product?.product_key?.split(':').at(-1) || product?.data_type || '';
+}
+
+function uniqueUpperCodes(values) {
+  return [...new Set((Array.isArray(values) ? values : [])
+    .map(value => String(value || '').trim().toUpperCase())
+    .filter(Boolean))];
+}
+
+function maapFeedRevisions(product, feed = maapFeed) {
+  const type = maapProductType(product);
+  const raw = feed?.products?.[type] ?? downloadProcessingBaselines(product).map(code => ({code}));
+  const byCode = new Map();
+  for (const item of raw) {
+    const code = String(item?.code || '').trim().toUpperCase();
+    if (!code) continue;
+    const prev = byCode.get(code);
+    if (!prev || String(item.deployment || '') >= String(prev.deployment || '')) {
+      byCode.set(code, {...item, code});
+    }
   }
-  if (code) return advice(fallback);
-  const possible = byStart.filter(r => Date.parse(r.valid_from) < end).map(r => r.code);
-  return advice(prefix + '按观测起始日，可能匹配 ' + possible.join('、') + '。' +
-    (possible.length > 1 ? '同一观测可能下载多个版本。' : '实际供数以目录为准。'));
+  return [...byCode.values()];
+}
+
+function applyMAAPFeed(feed) {
+  if (!feed?.products) return false;
+  maapFeed = feed;
+  let changed = false;
+  for (const product of state.downloads.catalog) {
+    if (!product.product_key?.includes('_MAAP:')) continue;
+    const choices = maapFeedRevisions(product, feed);
+    if (!feed.products[maapProductType(product)]) continue;
+    const codes = choices.map(r => r.code);
+    if (codes.join() !== downloadProcessingBaselines(product).join()) {
+      product.processing_baselines = codes;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function maapBaselineConfig(product, saved = state.downloads.productOptions[product?.product_key]) {
+  if (!isEarthCAREMAAP(product)) return null;
+  const available = uniqueUpperCodes(maapFeedRevisions(product).map(r => r.code));
+  const rawMode = saved?.baselineMode;
+  const hasExplicitMode = rawMode === 'latest' || rawMode === 'uniform' || rawMode === 'stable';
+  const legacyCode = !hasExplicitMode && saved?.processingBaseline ? String(saved.processingBaseline).trim().toUpperCase() : '';
+  const mode = hasExplicitMode ? rawMode : legacyCode ? 'uniform' : 'latest';
+  const baselines = mode === 'uniform'
+    ? uniqueUpperCodes(hasExplicitMode ? saved?.processingBaselines : [legacyCode]).sort()
+    : [];
+  const validBaselines = mode === 'uniform' ? baselines.filter(code => available.includes(code)) : [];
+  const invalidBaselines = mode === 'uniform' ? baselines.filter(code => !available.includes(code)) : [];
+  return {mode, baselines, validBaselines, invalidBaselines, available, legacy: Boolean(legacyCode)};
+}
+
+function maapPreviewSignature(productKey, start, end, mode, baselines = [], relatedCollections = false) {
+  const sorted = mode === 'uniform' ? uniqueUpperCodes(baselines).sort() : [];
+  return JSON.stringify([productKey, start, end, mode, sorted, Boolean(relatedCollections)]);
+}
+
+function maapConfigValidationError(config) {
+  if (!config) return '';
+  if (!config.available.length) return '尚无可确认的官方可用基线，暂不能下单。请换一个产品或稍后刷新目录。';
+  if (config.mode === 'uniform') {
+    if (!config.baselines.length) return '统一基线模式至少需勾选 1 个基线。';
+    if (config.invalidBaselines.length) return '所选基线 ' + config.invalidBaselines.join('、') + ' 已不在官方可用范围，请重新勾选。';
+  }
+  return '';
+}
+
+const maapPreviewRequests = new Map();
+
+function clearMAAPGapConfirm(key) {
+  const saved = state.downloads.productOptions[key];
+  if (saved) delete saved.baselineGapConfirm;
+}
+
+function discardMAAPPreview(key) {
+  const pending = maapPreviewRequests.get(key);
+  if (pending) {
+    pending.controller.abort();
+    maapPreviewRequests.delete(key);
+  }
+  const saved = state.downloads.productOptions[key];
+  if (saved) {
+    delete saved.baselinePreview;
+    delete saved.baselinePreviewState;
+    delete saved.baselineGapConfirm;
+  }
+}
+
+function clearAllMAAPPreviews() {
+  for (const pending of maapPreviewRequests.values()) pending.controller.abort();
+  maapPreviewRequests.clear();
+  for (const saved of Object.values(state.downloads.productOptions)) {
+    delete saved.baselinePreview;
+    delete saved.baselinePreviewState;
+    delete saved.baselineGapConfirm;
+  }
+}
+
+function safeMAAPInterval(product, settings) {
+  if (!settings?.start || !settings?.end) return null;
+  try { return downloadProductInterval(product, settings); } catch { return null; }
+}
+
+function hasConfirmedMAAPGapSkip(key, preview) {
+  if (!preview || preview.baseline_mode !== 'stable' || preview.blocked || !preview.requires_choice || !preview.revision) return false;
+  const confirm = state.downloads.productOptions[key]?.baselineGapConfirm;
+  return Boolean(confirm && confirm.action === 'skip' && confirm.signature === preview.signature && confirm.revision === preview.revision);
+}
+
+function setMAAPGapSkip(key, checked) {
+  const product = state.downloads.catalog.find(p => p.product_key === key);
+  if (!product || !isEarthCAREMAAP(product) || !state.downloads.selectedProducts.has(key)) return;
+  const settings = downloadSettings(product);
+  const config = maapBaselineConfig(product);
+  const interval = safeMAAPInterval(product, settings);
+  const preview = getMatchingMAAPPreview(product, interval, config, Boolean(settings.relatedCollections));
+  const saved = {...(state.downloads.productOptions[key] || {})};
+  if (checked && preview && preview.baseline_mode === 'stable' && preview.requires_choice && !preview.blocked && preview.revision) {
+    saved.baselineGapConfirm = {action: 'skip', signature: preview.signature, revision: preview.revision};
+  } else {
+    delete saved.baselineGapConfirm;
+  }
+  state.downloads.productOptions[key] = saved;
+  updateMAAPCardInPlace(key);
+}
+
+function discardAllStaleMAAPPreviews() {
+  for (const product of selectedDownloadProducts()) {
+    if (!isEarthCAREMAAP(product)) continue;
+    const key = product.product_key;
+    const saved = state.downloads.productOptions[key];
+    const settings = downloadSettings(product);
+    const config = maapBaselineConfig(product, saved);
+    const interval = safeMAAPInterval(product, settings);
+    if (!interval || maapConfigValidationError(config)) {
+      discardMAAPPreview(key);
+      continue;
+    }
+    const sig = maapPreviewSignature(key, interval.start, interval.end, config.mode, config.validBaselines, Boolean(settings.relatedCollections));
+    const pending = maapPreviewRequests.get(key);
+    if (pending && pending.signature !== sig) {
+      pending.controller.abort();
+      maapPreviewRequests.delete(key);
+    }
+    if (saved?.baselinePreview && saved.baselinePreview.signature !== sig) {
+      delete saved.baselinePreview;
+      delete saved.baselineGapConfirm;
+    }
+    if (saved?.baselinePreviewState && saved.baselinePreviewState.signature !== sig) delete saved.baselinePreviewState;
+    if (saved?.baselineGapConfirm && saved.baselineGapConfirm.signature !== sig) delete saved.baselineGapConfirm;
+  }
+}
+
+function getMatchingMAAPPreview(product, interval, config, relatedCollections = null) {
+  if (!interval || !config || maapConfigValidationError(config)) return null;
+  const related = relatedCollections == null ? Boolean(downloadSettings(product).relatedCollections) : Boolean(relatedCollections);
+  const saved = state.downloads.productOptions[product.product_key];
+  const sig = maapPreviewSignature(product.product_key, interval.start, interval.end, config.mode, config.validBaselines, related);
+  return saved?.baselinePreview?.signature === sig ? saved.baselinePreview : null;
+}
+
+function normalizeMAAPPreview(raw, expectedMode, expectedBaselines, signature) {
+  if (!raw || !Array.isArray(raw.segments)) return null;
+  const segments = raw.segments.map(seg => ({
+    start: String(seg?.start || ''),
+    end: String(seg?.end || ''),
+    baselines: uniqueUpperCodes(seg?.baselines),
+    missing: uniqueUpperCodes(seg?.missing),
+    unknown: Boolean(seg?.unknown),
+  }));
+  const mode = raw.baseline_mode === 'latest' || raw.baseline_mode === 'uniform' || raw.baseline_mode === 'stable'
+    ? raw.baseline_mode
+    : expectedMode;
+  // Preserve server-defined order (crucial for human-reviewed stable recommendations).
+  const baselines = Array.isArray(raw.processing_baselines)
+    ? uniqueUpperCodes(raw.processing_baselines)
+    : (mode === 'uniform' ? uniqueUpperCodes(expectedBaselines) : []);
+  const warnings = Array.isArray(raw.warnings)
+    ? [...new Set(raw.warnings.map(item => String(item || '').trim()).filter(Boolean))]
+    : [];
+  return {
+    baseline_mode: mode,
+    processing_baselines: baselines,
+    segments,
+    warnings,
+    revision: String(raw.revision || raw.baseline_revision || ''),
+    reason: String(raw.reason || ''),
+    requires_choice: Boolean(raw.requires_choice),
+    blocked: Boolean(raw.blocked),
+    reviewed_on: String(raw.reviewed_on || ''),
+    signature,
+  };
+}
+
+async function requestMAAPPreview(product, interval, config, {signal, relatedCollections = null} = {}) {
+  const related = relatedCollections == null ? Boolean(downloadSettings(product).relatedCollections) : Boolean(relatedCollections);
+  const baselines = config.mode === 'uniform' ? uniqueUpperCodes(config.validBaselines).sort() : [];
+  const sig = maapPreviewSignature(product.product_key, interval.start, interval.end, config.mode, baselines, related);
+  const body = {
+    product_key: product.product_key,
+    start: interval.start,
+    end: interval.end,
+    baseline_mode: config.mode,
+    ...(config.mode === 'uniform' ? {processing_baselines: baselines} : {}),
+    related_collections: related,
+  };
+  const raw = await json('/api/v1/downloads/maap-baselines/preview', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+    signal,
+  });
+  const preview = normalizeMAAPPreview(raw, config.mode, baselines, sig);
+  if (!preview) throw new TypeError('基线预览响应不完整');
+  return preview;
+}
+
+function updateMAAPCardInPlace(key) {
+  const container = $('#dl-selected-products');
+  const cards = [...(container?.querySelectorAll?.('[data-maap-card]') || [])];
+  const node = cards.find(el => el.dataset?.maapCard === key);
+  const product = state.downloads.catalog.find(p => p.product_key === key);
+  if (node && product) {
+    const active = document.activeElement;
+    const hadFocus = Boolean(node.contains?.(active));
+    const focusRetry = hadFocus && active?.dataset?.maapRetry != null;
+    const focusTrigger = hadFocus && active?.dataset?.maapKey != null;
+    if (typeof node.outerHTML === 'string') {
+      node.outerHTML = maapProductGuide(product, downloadSettings(product));
+      if (hadFocus) {
+        const refreshed = [...(container?.querySelectorAll?.('[data-maap-card]') || [])].find(el => el.dataset?.maapCard === key);
+        const target = focusRetry ? refreshed?.querySelector?.('[data-maap-retry]')
+          : focusTrigger ? refreshed?.querySelector?.('[data-maap-key]') : null;
+        (target || refreshed?.querySelector?.('[data-maap-key]'))?.focus?.({preventScroll: true});
+      }
+    }
+  } else if (!cards.length && product && container && typeof container.innerHTML === 'string' && !container.contains?.(document.activeElement)) {
+    const selectedNow = selectedDownloadProducts();
+    container.innerHTML = selectedNow.map(item => downloadProductRow(item, true)).join('');
+  }
+  const selected = selectedDownloadProducts();
+  renderMAAPBatchBar(selected);
+  guideDownload(selected, downloadProductGroups(filteredDownloadProducts()).length);
+}
+
+function syncMAAPPreviews(forceKeys = null) {
+  if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
+  for (const product of selectedDownloadProducts()) {
+    if (!isEarthCAREMAAP(product)) continue;
+    const key = product.product_key;
+    const force = forceKeys?.has?.(key) || false;
+    const settings = downloadSettings(product);
+    const config = maapBaselineConfig(product);
+    const interval = safeMAAPInterval(product, settings);
+    if (!interval || maapConfigValidationError(config)) {
+      discardMAAPPreview(key);
+      continue;
+    }
+    const related = Boolean(settings.relatedCollections);
+    const sig = maapPreviewSignature(key, interval.start, interval.end, config.mode, config.validBaselines, related);
+    const saved = state.downloads.productOptions[key] || {};
+    if (saved.baselinePreview && saved.baselinePreview.signature !== sig) {
+      delete saved.baselinePreview;
+      delete saved.baselineGapConfirm;
+    }
+    if (saved.baselinePreviewState && saved.baselinePreviewState.signature !== sig) delete saved.baselinePreviewState;
+    if (saved.baselineGapConfirm && saved.baselineGapConfirm.signature !== sig) delete saved.baselineGapConfirm;
+    if (!force && saved.baselinePreview?.signature === sig) continue;
+    if (!force && maapPreviewRequests.get(key)?.signature === sig) continue;
+    if (!force && saved.baselinePreviewState?.signature === sig && saved.baselinePreviewState.status === 'error') continue;
+    maapPreviewRequests.get(key)?.controller.abort();
+    const controller = new AbortController();
+    maapPreviewRequests.set(key, {controller, signature: sig});
+    state.downloads.productOptions[key] = {...saved, baselinePreviewState: {signature: sig, status: 'loading'}};
+    requestMAAPPreview(product, interval, config, {signal: controller.signal, relatedCollections: related}).then(preview => {
+      if (controller.signal.aborted || maapPreviewRequests.get(key)?.controller !== controller) return;
+      maapPreviewRequests.delete(key);
+      if (!state.downloads.selectedProducts.has(key)) return;
+      const latestProduct = state.downloads.catalog.find(p => p.product_key === key);
+      const latestSettings = latestProduct && downloadSettings(latestProduct);
+      const latestInterval = latestProduct && safeMAAPInterval(latestProduct, latestSettings);
+      const latestConfig = latestProduct && maapBaselineConfig(latestProduct);
+      const latestSig = latestInterval && latestConfig && !maapConfigValidationError(latestConfig)
+        ? maapPreviewSignature(key, latestInterval.start, latestInterval.end, latestConfig.mode, latestConfig.validBaselines, Boolean(latestSettings.relatedCollections)) : '';
+      if (latestSig !== sig) return;
+      const nextSaved = {
+        ...(state.downloads.productOptions[key] || {}),
+        baselinePreview: preview,
+        baselinePreviewState: {signature: sig, status: 'ready'},
+      };
+      const prevConfirm = nextSaved.baselineGapConfirm;
+      if (!prevConfirm || prevConfirm.signature !== preview.signature || prevConfirm.revision !== preview.revision ||
+          preview.baseline_mode !== 'stable' || !preview.requires_choice || preview.blocked) {
+        delete nextSaved.baselineGapConfirm;
+      }
+      state.downloads.productOptions[key] = nextSaved;
+      updateMAAPCardInPlace(key);
+    }).catch(error => {
+      if (error?.name === 'AbortError' || controller.signal.aborted || maapPreviewRequests.get(key)?.controller !== controller) return;
+      maapPreviewRequests.delete(key);
+      if (!state.downloads.selectedProducts.has(key)) return;
+      const nextSaved = {
+        ...(state.downloads.productOptions[key] || {}),
+        baselinePreviewState: {signature: sig, status: 'error', error: error?.message || '预览失败'},
+      };
+      delete nextSaved.baselineGapConfirm;
+      state.downloads.productOptions[key] = nextSaved;
+      updateMAAPCardInPlace(key);
+    });
+  }
+}
+
+function maapSegmentKind(seg) {
+  if (seg.unknown) return seg.baselines.length ? 'unknown_inferred' : 'unknown';
+  if (!seg.baselines.length) return 'empty';
+  if (seg.missing.length) return 'partial';
+  return 'covered';
+}
+
+function maapFormatSegmentRange(startISO, endISO) {
+  const s = Date.parse(startISO), e = Date.parse(endISO);
+  if (!Number.isFinite(s) || !Number.isFinite(e)) return [startISO, endISO].filter(Boolean).join(' ~ ');
+  const wholeUTC = value => /T00:00:00(?:\.000)?Z$/.test(String(value));
+  if (wholeUTC(startISO) && wholeUTC(endISO) && e > s) {
+    const startDay = new Date(s).toISOString().slice(0, 10);
+    const endDay = new Date(e - 1).toISOString().slice(0, 10);
+    return startDay === endDay ? startDay + ' UTC' : startDay + ' ~ ' + endDay + ' UTC';
+  }
+  const fmt = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+  return fmt(s) + ' ~ ' + fmt(e) + ' UTC';
+}
+
+function maapEffectiveWarnings(preview, config) {
+  const out = [...(preview?.warnings || [])];
+  const segments = preview?.segments || [];
+  if (config?.mode === 'uniform' && segments.some(seg => !seg.unknown && (!seg.baselines.length || seg.missing.length))) {
+    if (!out.some(text => /绝不|不会自动补|不自动补/.test(text))) {
+      out.push('统一基线缺失时段仅提醒，绝不自动补其他基线。');
+    }
+  }
+  if (config?.mode === 'stable' && preview?.requires_choice && !preview?.blocked) {
+    if (!out.some(text => /绝不自动换版|不会自动换/.test(text))) {
+      out.push('稳定业务绝不自动换版，请主动确认“仅下载推荐基线，缺失跳过”或改选其他模式。');
+    }
+  }
+  if (segments.some(seg => seg.unknown) && !out.some(text => /未收录|未完整索引|unknown/i.test(text))) {
+    out.push('部分日期未收录（unknown），实际供数请以目录为准。');
+  }
+  return [...new Set(out)];
+}
+
+function maapBaselineSummaryText(config, preview) {
+  if (!config) return '';
+  if (!config.available.length) return '暂无官方可用基线';
+  if (config.mode === 'uniform') {
+    if (!config.baselines.length) return '未勾选基线';
+    if (config.invalidBaselines.length) {
+      return [...config.validBaselines, ...config.invalidBaselines.map(code => code + '(已失效)')].join('、');
+    }
+    return config.validBaselines.join('、');
+  }
+  if (config.mode === 'stable' && preview) {
+    if (preview.blocked) return '当前时段不可用（需改选模式）';
+    if (preview.processing_baselines?.length) return '推荐 ' + preview.processing_baselines.join(' → ');
+  }
+  if (preview?.segments?.length) {
+    const labels = [];
+    for (const seg of preview.segments) {
+      const label = seg.unknown
+        ? (seg.baselines.length ? seg.baselines.join('/') + '（推测）' : '未收录')
+        : seg.baselines.length ? seg.baselines.join('/') : '无文件';
+      if (labels.at(-1) !== label) labels.push(label);
+    }
+    if (labels.length === 1) return labels[0];
+    if (labels.length > 4) return labels.slice(0, 2).join(' → ') + ' → … → ' + labels.slice(-1)[0] + '（共 ' + preview.segments.length + ' 段）';
+    return labels.join(' → ');
+  }
+  return config.mode === 'latest' ? '按观测时间取当时最新基线' : '科学质量优先 · 人工审核推荐';
+}
+
+function maapSegmentDetailText(seg) {
+  const range = maapFormatSegmentRange(seg.start, seg.end);
+  const kind = maapSegmentKind(seg);
+  const parts = [range];
+  if (kind === 'unknown_inferred') parts.push('未收录日期（推测 ' + seg.baselines.join('、') + '，实际以目录为准）');
+  else if (kind === 'unknown') parts.push('目录尚未收录');
+  else if (kind === 'empty') parts.push('无文件（空基线）');
+  else parts.push('基线 ' + seg.baselines.join('、'));
+  if (seg.missing.length) parts.push('缺失 ' + seg.missing.join('、') + '（绝不补其他基线）');
+  return parts.join(' · ');
+}
+
+function renderMAAPSegmentedTimeline(preview, config, {compact = false, interactive = false} = {}) {
+  const segments = preview?.segments || [];
+  if (!segments.length) return '';
+  const times = segments.map(seg => ({s: Date.parse(seg.start), e: Date.parse(seg.end)}));
+  const validBounds = times.every(t => Number.isFinite(t.s) && Number.isFinite(t.e) && t.e > t.s);
+  const min = validBounds ? Math.min(...times.map(t => t.s)) : 0;
+  const max = validBounds ? Math.max(...times.map(t => t.e)) : segments.length;
+  const total = Math.max(1, max - min);
+  const palette = new Map();
+  const colorClass = seg => {
+    const key = seg.baselines.join('/');
+    if (!palette.has(key)) palette.set(key, 'seg-c' + (palette.size % 6));
+    return palette.get(key);
+  };
+  const segVisual = seg => {
+    const kind = maapSegmentKind(seg);
+    const tone = kind === 'unknown' ? 'seg-unknown'
+      : kind === 'unknown_inferred' ? 'seg-unknown-inferred'
+      : kind === 'empty' ? 'seg-empty'
+      : colorClass(seg);
+    const barText = kind === 'unknown' ? '未收录'
+      : kind === 'unknown_inferred' ? seg.baselines.join('/') + '?'
+      : kind === 'empty' ? '空'
+      : seg.baselines.join('/');
+    const codeText = kind === 'unknown' ? '未收录'
+      : kind === 'unknown_inferred' ? seg.baselines.join('/') + '（推测）'
+      : kind === 'empty' ? '无文件'
+      : seg.baselines.join('/');
+    return {kind, tone, barText, codeText};
+  };
+  const summaryLabel = segments.map(maapSegmentDetailText).join('；');
+  const shortItems = [];
+  const meta = segments.map((seg, i) => {
+    const pct = validBounds ? ((times[i].e - times[i].s) / total * 100) : (100 / segments.length);
+    const visual = segVisual(seg);
+    const isShort = pct < Math.max(14, visual.barText.length * 4.5);
+    const range = maapFormatSegmentRange(seg.start, seg.end);
+    const detail = maapSegmentDetailText(seg);
+    if (isShort) shortItems.push({i, ...visual, range, detail});
+    return {seg, i, pct, isShort, range, detail, ...visual};
+  });
+  const bars = meta.map(m => {
+    const cls = ['maap-seg', m.tone, m.kind === 'partial' ? 'seg-partial' : '', m.isShort ? 'short' : ''].filter(Boolean).join(' ');
+    // Strict proportional width — never distort short segments with flex-grow.
+    const style = 'style="width:' + m.pct.toFixed(4) + '%"';
+    if (interactive) {
+      return '<button type="button" class="' + cls + '" data-maap-seg="' + m.i + '" aria-label="' + esc(m.detail) + '" title="' + esc(m.detail) + '" ' + style + '>' +
+        (m.isShort ? '' : esc(m.barText)) + '</button>';
+    }
+    return '<span class="' + cls + '" title="' + esc(m.detail) + '" ' + style + '>' + (!compact && !m.isShort ? esc(m.barText) : '') + '</span>';
+  }).join('');
+  if (compact) {
+    const pills = '<div class="maap-seg-pills" aria-label="分段基线明细">' + meta.map(m =>
+      '<span class="maap-seg-pill ' + m.tone + (m.kind === 'partial' ? ' seg-partial' : '') + '"' + (m.isShort ? ' data-short-seg="1"' : '') + '>' +
+      '<i aria-hidden="true"></i><b>' + esc(m.codeText) + '</b><span>' + esc(m.range) + (m.seg.missing.length ? ' · 缺' + esc(m.seg.missing.join('/')) : '') + '</span></span>'
+    ).join('') + '</div>';
+    return '<div class="maap-seg-timeline"><div class="maap-seg-bar compact" role="img" aria-label="' + esc('基线分段：' + summaryLabel) + '">' + bars + '</div>' + pills + '</div>';
+  }
+  const axis = validBounds ? '<div class="maap-seg-axis"><span>' + esc(new Date(min).toISOString().slice(0, 10) + ' UTC') + '</span><span>' +
+    esc(new Date(max - 1).toISOString().slice(0, 10) + ' UTC') + '</span></div>' : '';
+  const shortCallout = shortItems.length ? '<div class="maap-short-callout" aria-label="短片段完整标注"><span class="maap-short-callout-label">短片段完整标注</span>' +
+    shortItems.map(m => interactive
+      ? '<button type="button" class="maap-short-chip ' + m.tone + '" data-maap-seg="' + m.i + '" aria-label="' + esc(m.detail) + '"><i aria-hidden="true"></i><b>' + esc(m.codeText) + '</b><span>' + esc(m.range) + '</span></button>'
+      : '<span class="maap-short-chip ' + m.tone + '"><i aria-hidden="true"></i><b>' + esc(m.codeText) + '</b><span>' + esc(m.range) + '</span></span>'
+    ).join('') + '</div>' : '';
+  const rows = '<ul class="maap-seg-rows">' + meta.map(m => {
+    const chip = m.kind === 'unknown' ? '<span class="maap-seg-chip unknown">未收录</span>'
+      : m.kind === 'unknown_inferred' ? m.seg.baselines.map(code => '<span class="maap-seg-chip unknown">' + esc(code) + '（推测）</span>').join('')
+      : m.kind === 'empty' ? '<span class="maap-seg-chip empty">无文件</span>'
+      : m.seg.baselines.map(code => '<span class="maap-seg-chip">' + esc(code) + '</span>').join('');
+    const note = m.kind === 'unknown' ? '未收录日期，供数以目录为准'
+      : m.kind === 'unknown_inferred' ? '未收录日期，实际以目录为准'
+      : m.kind === 'empty' ? (m.seg.missing.length ? '缺失 ' + m.seg.missing.join('、') + ' · 绝不补其他基线' : '无可用文件')
+      : m.seg.missing.length ? '缺失 ' + m.seg.missing.join('、') + '（绝不补其他基线）' : '';
+    return '<li class="maap-seg-row kind-' + m.kind + '"><span class="maap-seg-range">' + esc(m.range) + '</span>' +
+      chip + (note ? '<span class="maap-seg-note">' + esc(note) + '</span>' : '') + '</li>';
+  }).join('') + '</ul>';
+  return '<div class="maap-seg-timeline"><div class="maap-seg-bar"' + (interactive ? ' role="group" aria-label="分段预览时间轴"' : ' role="img" aria-label="' + esc(summaryLabel) + '"') + '>' +
+    bars + '</div>' + axis + shortCallout + (interactive ? '<div class="maap-seg-inspect" role="status">点选分段或下方标注查看完整 UTC 区间与缺失情况</div>' : '') + rows + '</div>';
 }
 
 function maapProductGuide(product, settings) {
-  const tip = maapAdvice(product,settings);
-  if (!tip) return '';
-  return '<div class="dl-revision">' + (downloadProcessingBaselines(product).length ? maapTrigger(product.product_key,tip.label) : '') +
-    '<div class="dl-advice' + (tip.warning ? ' caution' : '') + '">' + esc(tip.text) +
-    (tip.reset ? ' <button type="button" data-maap-auto="' + esc(product.product_key) + '">改为自动</button>' : '') +
-    '</div></div>';
+  if (!isEarthCAREMAAP(product)) return '';
+  const key = product.product_key;
+  const config = maapBaselineConfig(product);
+  const validationError = maapConfigValidationError(config);
+  const modeMeta = MAAP_BASELINE_MODES[config.mode];
+  const interval = safeMAAPInterval(product, settings);
+  const related = Boolean(settings.relatedCollections);
+  const preview = getMatchingMAAPPreview(product, interval, config, related);
+  const saved = state.downloads.productOptions[key] || {};
+  const sig = interval && !validationError ? maapPreviewSignature(key, interval.start, interval.end, config.mode, config.validBaselines, related) : '';
+  const previewState = saved.baselinePreviewState?.signature === sig ? saved.baselinePreviewState : null;
+  const warnings = maapEffectiveWarnings(preview, config);
+  const gapConfirmed = hasConfirmedMAAPGapSkip(key, preview);
+  const stableBlocked = Boolean(config.mode === 'stable' && preview?.blocked);
+  const stableNeedsChoice = Boolean(config.mode === 'stable' && preview?.requires_choice && !preview?.blocked);
+  const hasGap = Boolean(preview?.segments?.some(seg => maapSegmentKind(seg) !== 'covered'));
+  const hasError = Boolean(validationError) || stableBlocked;
+  const hasWarning = warnings.length > 0 || hasGap || stableNeedsChoice || previewState?.status === 'error';
+  const cls = 'dl-revision maap-card-control' + (hasError ? ' has-error' : hasWarning ? ' has-warning' : '');
+  const summary = maapBaselineSummaryText(config, preview);
+  const action = config.available.length ? maapTrigger(key, '配置基线', true) : '';
+  const parts = [
+    '<div class="maap-card-head">',
+    '<span class="maap-mode-pill ' + (hasError ? 'mode-error' : 'mode-' + config.mode) + '">' + esc(modeMeta.label) + (config.mode === 'stable' ? ' · 人工审核推荐' : '') + '</span>',
+    '<span class="maap-card-summary">' + esc(summary) + '</span>',
+    action,
+    '</div>',
+  ];
+  if (config.legacy) {
+    parts.push('<div class="maap-card-meta">已按旧单选迁移为统一基线，下单时仅发送新基线策略。</div>');
+  }
+  if (validationError) {
+    parts.push('<div class="maap-alert danger" role="alert"><span class="maap-alert-text">' + esc(validationError) + '</span></div>');
+  } else if (!interval) {
+    if (config.mode === 'stable') {
+      parts.push('<div class="maap-card-meta">科学质量优先 · 推荐表人工审核 · 绝不自动换版</div>');
+    }
+    parts.push('<div class="maap-card-meta">设置有效起止日期后，将自动预览分段基线覆盖。</div>');
+  } else if (preview) {
+    parts.push(renderMAAPSegmentedTimeline(preview, config, {compact: true}));
+    const metaParts = [];
+    if (preview.segments.length) metaParts.push('共 ' + preview.segments.length + ' 段');
+    if (config.mode === 'stable') {
+      metaParts.push('科学质量优先 · 推荐表人工审核 · 绝不自动换版');
+      if (preview.reviewed_on) metaParts.push('审核日期 ' + preview.reviewed_on);
+    }
+    if (preview.reason) metaParts.push(preview.reason);
+    parts.push('<div class="maap-card-meta">' + esc(metaParts.join(' · ')) + '</div>');
+    if (stableBlocked) {
+      parts.push('<div class="maap-alert danger" role="alert"><span class="maap-alert-text">稳定业务当前不可下单：' +
+        esc(preview.reason || '该时段没有经审核可用的推荐基线') + '</span>' +
+        '<div class="maap-quick-switches">' +
+        '<button type="button" class="maap-quick-btn" data-maap-switch="uniform" data-maap-switch-key="' + esc(key) + '">改选统一基线</button>' +
+        '<button type="button" class="maap-quick-btn" data-maap-switch="latest" data-maap-switch-key="' + esc(key) + '">改为最新基线</button>' +
+        '</div></div>');
+    } else if (stableNeedsChoice) {
+      parts.push('<div class="maap-choice-panel"><span>当前时段存在缺失或未收录日期，稳定业务绝不自动换版。请主动确认跳过缺失，或改选其他模式：</span>' +
+        '<label class="maap-gap-confirm"><input type="checkbox" data-maap-gap-skip="' + esc(key) + '"' + (gapConfirmed ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label>' +
+        '<div class="maap-quick-switches">' +
+        '<button type="button" class="maap-quick-btn" data-maap-switch="uniform" data-maap-switch-key="' + esc(key) + '">改选统一基线</button>' +
+        '<button type="button" class="maap-quick-btn" data-maap-switch="latest" data-maap-switch-key="' + esc(key) + '">改为最新基线</button>' +
+        '</div></div>');
+    }
+    for (const warning of warnings) {
+      parts.push('<div class="maap-alert warn"><span class="maap-alert-text">' + esc(warning) + '</span></div>');
+    }
+  } else if (previewState?.status === 'error') {
+    parts.push('<div class="maap-alert warn"><span class="maap-alert-text">分段预览暂不可用：' + esc(previewState.error || '请求失败') + '</span><button type="button" data-maap-retry="' + esc(key) + '">重试预览</button></div>');
+  } else if (previewState?.status === 'loading') {
+    parts.push('<div class="maap-card-meta">正在预览所选时段的基线分段…</div>');
+  } else {
+    parts.push('<div class="maap-card-meta">' + esc(modeMeta.desc) + '</div>');
+  }
+  return '<div class="' + cls + '" data-maap-card="' + esc(key) + '">' + parts.join('') + '</div>';
 }
 
-function maapTrigger(key, label) {
+function maapTrigger(key, label, isCard = false) {
+  if (isCard) {
+    return '<button type="button" class="maap-trigger maap-card-btn" aria-haspopup="dialog" aria-controls="maap-picker" data-maap-key="' +
+      esc(key) + '" aria-label="' + esc(maapProductType({product_key: key}) + ' ' + label) + '"><span>' + esc(label) + '</span></button>';
+  }
   return '<button type="button" class="maap-trigger" aria-haspopup="dialog" aria-controls="maap-picker" data-maap-key="' +
-    esc(key) + '" aria-label="' + esc((key ? key.split(':').at(-1) + ' ' : '') + '处理基线 ' + label) + '"' +
+    esc(key) + '" aria-label="' + esc((key ? maapProductType({product_key: key}) + ' ' : '目录可用基线筛选 ') + label) + '"' +
     (key ? '' : ' id="dl-earthcare-processing_baseline" data-download-filter="processing_baseline"') +
-    '><span>' + (key ? '处理基线' : 'MAAP') + '</span><b>' + esc(label) + '</b></button>';
+    '><span>筛选</span><b>' + esc(label) + '</b></button>';
 }
 
-function maapChoiceList(products, feed, value, individual, query = '', interval = null) {
-  const types = new Map(products.map(p => [p.product_key.split(':').at(-1), p]));
+function maapBatchConsensus(products) {
+  if (!products.length) return {uniform: true, mode: 'latest', baselines: [], label: ''};
+  const configs = products.map(p => maapBaselineConfig(p));
+  const first = configs[0];
+  const sameMode = configs.every(c => c.mode === first.mode);
+  const firstKey = first.validBaselines.join(',');
+  const sameCodes = first.mode !== 'uniform' || configs.every(c => c.validBaselines.join(',') === firstKey && !c.invalidBaselines.length);
+  if (!sameMode || !sameCodes) return {uniform: false, mode: 'latest', baselines: [], label: '各产品设置不同'};
+  if (first.mode === 'uniform') {
+    return {uniform: true, mode: 'uniform', baselines: [...first.validBaselines], label: '统一基线：' + (first.validBaselines.join('、') || '未勾选')};
+  }
+  return {uniform: true, mode: first.mode, baselines: [], label: MAAP_BASELINE_MODES[first.mode].label + (first.mode === 'stable' ? '（人工审核推荐）' : '')};
+}
+
+function renderMAAPBatchBar(selected) {
+  const bar = $('#dl-maap-batch');
+  if (!bar) return;
+  const maapProducts = selected.filter(p => isEarthCAREMAAP(p) && maapFeedRevisions(p).length > 0);
+  if (maapProducts.length < 2) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  const consensus = maapBatchConsensus(maapProducts);
+  bar.hidden = false;
+  bar.innerHTML = '<div class="maap-batch-info"><strong>MAAP 基线 · ' + maapProducts.length + ' 个产品</strong>' +
+    '<span class="maap-batch-consensus">当前：' + esc(consensus.label) + '</span></div>' +
+    '<button type="button" class="maap-batch-btn" aria-haspopup="dialog" aria-controls="maap-picker" data-maap-batch="1">批量配置基线</button>';
+}
+
+function maapChoiceList(products, feed, value, query = '', interval = null) {
+  const types = new Map(products.map(p => [maapProductType(p), p]));
   const matches = new Map();
   const search = query.trim().toUpperCase();
   for (const [type, product] of types) {
-    const choices = feed?.products?.[type] ?? downloadProcessingBaselines(product).map(code => ({code}));
+    const choices = maapFeedRevisions(product, feed);
     for (const choice of choices) {
       if (search && !type.includes(search) && !choice.code.includes(search)) continue;
       if (!matches.has(choice.code)) matches.set(choice.code, []);
@@ -4710,17 +5277,16 @@ function maapChoiceList(products, feed, value, individual, query = '', interval 
     '<button type="button" class="maap-choice" data-maap-code="' + esc(code) + '" aria-pressed="' + (code === value) +
     '"><span class="maap-code">' + esc(title) + '</span><span class="maap-copy">' + esc(detail) + '</span>' +
     (tag ? '<small' + (warn ? ' class="risk"' : '') + '>' + esc(tag) + '</small>' : '') + '<i aria-hidden="true"></i></button>';
-  if (!matches.size) return '<p class="maap-empty">' + (search ? '没有匹配的产品或基线' : '此产品暂无可下载的基线') + '</p>';
+  if (!matches.size) return '<p class="maap-empty">' + (search ? '没有匹配的产品或基线' : '此产品暂无官方可用基线') + '</p>';
   const entries = [...matches].reverse();
   if (types.size > 1) entries.sort(([a], [b]) => b.localeCompare(a));
-  const all = query ? '' : row('', individual ? '自动' : '全部', individual ?
-    '查询最近三版，可能包含同一观测的多个版本' : '按产品查询，最多三版。已选产品的单独设置保留');
+  const all = query ? '' : row('', '全部', '仅清除目录筛选条件；已选产品的下载基线模式不受影响。');
   return all + entries.map(([code, group], i) => {
     const item = group[0];
     const single = types.size === 1;
     const dates = item.deployment ? '部署 ' + item.deployment + ' · 官方观测起始日 ' + item.valid_from : '';
     const begin = Date.parse(item.valid_from);
-    const risk = interval && single && Date.parse(interval.start) < begin ?
+    const risk = interval && single && Number.isFinite(begin) && Date.parse(interval.start) < begin ?
       (Date.parse(interval.end) <= begin ? '早于起始日' : '可能缺前段') : '';
     const names = group.map(r => r.type).sort();
     const detail = single ? dates || item.type : group.length === 1 ? [item.type, dates].filter(Boolean).join(' · ') :
@@ -4741,119 +5307,618 @@ function maapTimeline(types, feed, query = '') {
   const start = Date.UTC(first.getUTCFullYear(), Math.floor(first.getUTCMonth()/3)*3);
   const end = Math.max(...periods.map(r => Date.parse(r.end)));
   const pos = date => (date - start) / (end - start) * 100;
+  const SHORT_BAR_PCT = 5.5;
   let ticks = '';
   for (const d = new Date(start); d < end; d.setUTCMonth(d.getUTCMonth()+3)) {
     const label = pos(d) < 93 ? d.toISOString().slice(0,7).replace('-', '.') : '';
     ticks += '<span style="left:' + pos(d) + '%">' + label + '</span>';
   }
+  const shortItems = [];
   const row = (name, bars) => '<div class="maap-track"><b>' + esc(name) + '</b><div>' + ticks + bars + '</div></div>';
   const chart = rows.map(type => {
     const bars = [...feed.history[type]].sort((a,b) => a.deployment.localeCompare(b.deployment)).map(r => {
       const active = r.available && feed.products[type]?.some(v => v.code === r.code && v.deployment === r.deployment);
+      const tone = active ? 'pick' : r.available ? 'past' : 'off';
       const status = active ? '可选' : r.available ? '历史可用' : '不可用';
+      const endLabel = Date.parse(r.end) === end ? ' 至图示截止日 ' : ' 至 ';
       const detail = [type, r.code + ' · ' + status, r.processor + ' / ' + r.version,
-        r.deployment + (Date.parse(r.end) === end ? ' 至图示截止日 ' : ' 至 ') + r.end, '官方观测起始日 ' + r.valid_from].join('  ·  ');
+        r.deployment + endLabel + r.end, '官方观测起始日 ' + r.valid_from].join('  ·  ');
       const left = pos(Date.parse(r.deployment)), width = pos(Date.parse(r.end)) - left;
-      return '<button type="button" class="' + (active ? 'pick' : r.available ? 'past' : 'off') +
+      const short = width < SHORT_BAR_PCT;
+      if (short) shortItems.push({type, code: r.code, deployment: r.deployment, end: r.end, tone, detail});
+      return '<button type="button" class="' + tone + (short ? ' short' : '') +
         '" aria-label="' + esc(detail) + '" style="left:' + left + '%;width:' + width + '%">' +
-        (width >= 4 ? esc(r.code) : '') + '</button>';
+        (short ? '' : esc(r.code)) + '</button>';
     }).join('');
     return row(type, bars);
   }).join('');
-  return {html:row('产品 / UTC','') + chart, end:new Date(end).toISOString().slice(0,10)};
+  const shortHtml = shortItems.length
+    ? '<span class="maap-short-callout-label">短片段完整标注</span>' +
+      shortItems.map(item =>
+        '<button type="button" class="maap-short-chip tone-' + item.tone + '" data-maap-short-detail="' + esc(item.detail) +
+        '" aria-label="' + esc(item.detail) + '"><i aria-hidden="true"></i><b>' +
+        esc(rows.length > 1 ? item.type + ' · ' + item.code : item.code) + '</b><span>' +
+        esc(item.deployment + ' ~ ' + item.end) + '</span></button>'
+      ).join('')
+    : '';
+  return {html:row('产品 / UTC','') + chart, shortHtml, shortItems, end:new Date(end).toISOString().slice(0,10)};
 }
 
-let maapFeed, maapRequest;
-function openMAAPPicker(trigger) {
-  const dialog = $('#maap-picker'), list = $('#maap-choices'), input = $('#maap-search');
-  const chart = $('#maap-chart'), detail = $('#maap-period');
-  const inspect = event => {
-    const bar = event.target.closest('button');
-    if (bar) detail.textContent = bar.getAttribute('aria-label');
-  };
-  chart.onpointerover = chart.onfocusin = chart.onclick = inspect;
-  const key = trigger.dataset.maapKey;
-  const products = (key ? state.downloads.catalog.filter(p => p.product_key === key) : filteredDownloadProducts(true))
-    .filter(p => p.product_key?.includes('_MAAP:') && p.source_id === 'earthcare');
-  const types = new Set(products.map(p => p.product_key.split(':').at(-1)));
-  const value = key ? state.downloads.productOptions[key]?.processingBaseline || '' : selectedDownloadBaseline();
-  $('#maap-title').textContent = key ? '选择处理基线' : '按处理基线筛选';
-  $('#maap-context').textContent = (types.size === 1 ? [...types][0] : types.size + ' 种产品') +
-    (key ? ' · 实际供数以所选日期和集合为准' : ' · 选定基线会应用到匹配的已选产品，供数以目录为准');
-  input.value = '';
-  input.hidden = types.size <= 1;
-  const render = () => {
-    const focused = document.activeElement?.dataset?.maapCode;
-    const advice = $('#maap-advice');
-    const settings = key && products[0] && downloadSettings(products[0]);
-    const tip = settings && maapAdvice(products[0],settings);
-    let interval;
-    if (settings?.start && settings.end) {
-      try { interval = downloadProductInterval(products[0],settings); } catch { /* Date editor reports invalid input. */ }
+function setMAAPProductBaseline(key, {mode, baselines = [], preview = null, gapSkip = false}) {
+  const product = state.downloads.catalog.find(p => p.product_key === key);
+  if (!product || !isEarthCAREMAAP(product) || !state.downloads.selectedProducts.has(key)) return;
+  if (!MAAP_BASELINE_MODES[mode]) return;
+  const available = uniqueUpperCodes(maapFeedRevisions(product).map(r => r.code));
+  const cleanBaselines = mode === 'uniform' ? uniqueUpperCodes(baselines).filter(code => available.includes(code)).sort() : [];
+  discardMAAPPreview(key);
+  const next = {...(state.downloads.productOptions[key] || {})};
+  delete next.processingBaseline;
+  delete next.baselineGapConfirm;
+  next.baselineMode = mode;
+  next.processingBaselines = cleanBaselines;
+  state.downloads.productOptions[key] = next;
+  if (preview) {
+    const settings = downloadSettings(product);
+    const interval = safeMAAPInterval(product, settings);
+    const sig = interval ? maapPreviewSignature(key, interval.start, interval.end, mode, cleanBaselines, Boolean(settings.relatedCollections)) : '';
+    if (sig && preview.signature === sig) {
+      next.baselinePreview = preview;
+      next.baselinePreviewState = {signature: preview.signature, status: 'ready'};
+      if (gapSkip && mode === 'stable' && preview.requires_choice && !preview.blocked && preview.revision) {
+        next.baselineGapConfirm = {action: 'skip', signature: preview.signature, revision: preview.revision};
+      }
     }
-    advice.hidden = false;
-    advice.className = 'dl-advice' + (tip?.warning ? ' caution' : '');
-    advice.textContent = tip?.text || '想尽量找全数据，保留“全部”。需要统一处理版本时，再指定基线。';
-    const timeline = maapTimeline(types, maapFeed, input.value);
-    $('#maap-history').hidden = !timeline;
+  }
+  state.downloads.productOptions[key] = next;
+  renderDownloadSelection();
+}
+
+function setMAAPBatchBaseline(keys, {mode, baselines = [], previews = null, gapSkips = null}) {
+  if (!MAAP_BASELINE_MODES[mode]) return;
+  const requested = uniqueUpperCodes(baselines);
+  for (const key of keys) {
+    const product = state.downloads.catalog.find(p => p.product_key === key);
+    if (!product || !isEarthCAREMAAP(product) || !state.downloads.selectedProducts.has(key)) continue;
+    const available = uniqueUpperCodes(maapFeedRevisions(product).map(r => r.code));
+    const cleanBaselines = mode === 'uniform' ? requested.filter(code => available.includes(code)).sort() : [];
+    discardMAAPPreview(key);
+    const next = {...(state.downloads.productOptions[key] || {})};
+    delete next.processingBaseline;
+    delete next.baselineGapConfirm;
+    next.baselineMode = mode;
+    next.processingBaselines = cleanBaselines;
+    state.downloads.productOptions[key] = next;
+    const preview = previews?.get?.(key);
+    if (preview) {
+      const settings = downloadSettings(product);
+      const interval = safeMAAPInterval(product, settings);
+      const sig = interval ? maapPreviewSignature(key, interval.start, interval.end, mode, cleanBaselines, Boolean(settings.relatedCollections)) : '';
+      if (sig && preview.signature === sig) {
+        next.baselinePreview = preview;
+        next.baselinePreviewState = {signature: preview.signature, status: 'ready'};
+        if (gapSkips?.has?.(key) && mode === 'stable' && preview.requires_choice && !preview.blocked && preview.revision) {
+          next.baselineGapConfirm = {action: 'skip', signature: preview.signature, revision: preview.revision};
+        }
+      }
+    }
+    state.downloads.productOptions[key] = next;
+  }
+  renderDownloadSelection();
+}
+
+function maapRationaleHTML(types, feed) {
+  if (!feed) return '<p>正在读取推荐依据…</p>';
+  return [...types].map(type => {
+    const policy = feed.recommendations?.[type];
+    const name = '<strong>' + esc(type) + '</strong>';
+    if (!policy?.reviewed_on || !policy.periods?.length) {
+      return '<article>' + name + '<p>暂无经人工审核的推荐，可选择最新基线或统一基线。</p></article>';
+    }
+    const periods = policy.periods.map(({from, code}) => {
+      const unavailable = feed.products?.[type] && !feed.products[type].some(r => r.code === code);
+      return '<li><b>' + esc(code) + '</b><time>' + esc(from) + ' 起</time>' +
+        (unavailable ? '（已不可用）' : '') + '</li>';
+    }).join('');
+    return '<article><div class="maap-rationale-head">' + name + '<span>人工审核于 ' +
+      esc(policy.reviewed_on) + '</span></div><p>' + esc(policy.reason) +
+      '</p><ol class="maap-rationale-periods">' + periods + '</ol></article>';
+  }).join('');
+}
+
+let maapFeed, maapRequest, maapDraftController;
+function openMAAPPicker(trigger, initialModeOverride = '') {
+  const dialog = $('#maap-picker');
+  const list = $('#maap-choices');
+  const input = $('#maap-search');
+  const orderPanel = $('#maap-order-panel');
+  const modeCards = $('#maap-mode-cards');
+  const uniformGroup = $('#maap-uniform-group');
+  const uniformList = $('#maap-uniform-list');
+  const uniformCount = $('#maap-uniform-count');
+  const uniformClear = $('#maap-uniform-clear');
+  const uniformError = $('#maap-uniform-error');
+  const previewStatus = $('#maap-preview-status');
+  const previewBody = $('#maap-preview-body');
+  const history = $('#maap-history');
+  const chart = $('#maap-chart');
+  const historyShort = $('#maap-history-short');
+  const detail = $('#maap-period');
+  const advice = $('#maap-advice');
+  const actions = $('#maap-actions');
+  const applyBtn = $('#maap-apply');
+  const cancelBtn = $('#maap-cancel');
+  const closeBtn = $('#maap-close');
+
+  const isBatch = trigger.dataset?.maapBatch === '1';
+  const key = isBatch ? '' : (trigger.dataset?.maapKey || '');
+  const scope = isBatch ? 'batch' : key ? 'product' : 'filter';
+  const products = (isBatch
+    ? selectedDownloadProducts()
+    : key ? state.downloads.catalog.filter(p => p.product_key === key) : filteredDownloadProducts(true))
+    .filter(p => isEarthCAREMAAP(p));
+  const types = new Set(products.map(maapProductType));
+  const rationaleToggle = $('#maap-rationale-toggle');
+  const rationale = $('#maap-rationale');
+  let rationaleUnavailable = false;
+  const renderRationale = () => {
+    $('#maap-rationale-products').innerHTML = rationaleUnavailable
+      ? '<p role="status">推荐依据暂时无法加载，请重新打开基线选择器重试。</p>'
+      : maapRationaleHTML(types, maapFeed);
+  };
+  rationale.hidden = true;
+  rationaleToggle.setAttribute('aria-expanded', 'false');
+  rationaleToggle.onclick = () => {
+    rationale.hidden = !rationale.hidden;
+    rationaleToggle.setAttribute('aria-expanded', String(!rationale.hidden));
+    if (!rationale.hidden) renderRationale();
+  };
+
+  const inspectHistory = event => {
+    const bar = event.target.closest?.('button');
+    if (bar && detail) detail.textContent = bar.dataset?.maapShortDetail || bar.getAttribute('aria-label');
+  };
+  chart.onpointerover = chart.onfocusin = chart.onclick = inspectHistory;
+  if (historyShort) historyShort.onpointerover = historyShort.onfocusin = historyShort.onclick = inspectHistory;
+
+  const returnFocus = () => {
+    const target = isBatch ? document.querySelector('[data-maap-batch]')
+      : key ? [...document.querySelectorAll('[data-maap-key]')].find(node => node.dataset.maapKey === key)
+      : document.querySelector('#dl-earthcare-processing_baseline');
+    target?.focus?.({preventScroll: true});
+  };
+
+  const renderSyncStatus = () => {
+    if (!rationale.hidden) renderRationale();
+    const synced = maapFeed?.checked_at;
+    const official = [...types].filter(t => maapFeed?.products?.[t]).length;
+    $('#maap-sync').textContent = synced && official ? (maapFeed.stale ? '上次同步 ' : '已同步 ') +
+      new Date(synced).toLocaleString('zh-CN', {hour12: false}) + (official < types.size ? ' · 含索引补充' : '') : '使用目录快照';
+  };
+
+  const renderHistory = (query = '') => {
+    const timeline = maapTimeline(types, maapFeed, query);
+    history.hidden = !timeline;
     if (timeline) {
       chart.innerHTML = timeline.html;
       chart.scrollLeft = chart.scrollWidth;
       chart.scrollTop = 0;
-      detail.textContent = '点选色块查看详情 · 官方图表截至 ' + timeline.end;
+      if (historyShort) {
+        historyShort.innerHTML = timeline.shortHtml || '';
+        historyShort.hidden = !timeline.shortHtml;
+      }
+      detail.textContent = '点选时间轴色块' + (timeline.shortHtml ? '或下方短片段标注' : '') + '查看详情 · 官方图表截至 ' + timeline.end;
+    } else if (historyShort) {
+      historyShort.innerHTML = '';
+      historyShort.hidden = true;
     }
-    list.innerHTML = maapChoiceList(products, maapFeed, value, !!key, input.value, interval);
-    if (focused != null) (list.querySelector('[data-maap-code="' + focused + '"]') || $('#maap-close')).focus({preventScroll:true});
-    const synced = maapFeed?.checked_at;
-    const official = [...types].filter(t => maapFeed?.products?.[t]).length;
-    $('#maap-sync').textContent = synced && official ? (maapFeed.stale ? '上次同步 ' : '已同步 ') +
-      new Date(synced).toLocaleString('zh-CN', {hour12:false}) + (official < types.size ? ' · 含索引补充' : '') : '使用目录快照';
   };
-  input.oninput = () => { render(); list.scrollTop = 0; };
-  list.onclick = event => {
-    const option = event.target.closest('[data-maap-code]');
-    if (!option) return;
-    dialog.close();
-    if (key) changeDownloadProductOption(key, 'processing-baseline', option.dataset.maapCode);
-    else changeDownloadBaseline(option.dataset.maapCode);
-    const updated = [...document.querySelectorAll('[data-maap-key]')].find(node => node.dataset.maapKey === key);
-    updated?.focus({preventScroll:true});
-  };
+
   const controller = new AbortController();
   maapRequest?.abort();
+  maapDraftController?.abort();
+  maapDraftController = null;
   maapRequest = controller;
-  dialog.onclose = () => { if (!dialog.open) controller.abort(); };
-  $('#maap-close').onclick = () => dialog.close();
-  dialog.onclick = event => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+
+  const closeDialog = (restore = true) => {
+    controller.abort();
+    maapDraftController?.abort();
+    maapDraftController = null;
+    if (dialog.open) dialog.close();
+    if (restore) returnFocus();
   };
-  render();
-  list.scrollTop = 0;
-  dialog.showModal();
-  chart.scrollLeft = chart.scrollWidth;
-  const selected = list.querySelector('[aria-pressed="true"]');
-  (selected || $('#maap-close')).focus({preventScroll:true});
-  selected?.scrollIntoView({block:'nearest'});
-  json('/api/v1/downloads/maap-baselines', {signal:controller.signal}).then(feed => {
-    if (!dialog.open || controller.signal.aborted || !feed?.products) return;
-    maapFeed = feed;
-    let changed = false;
-    for (const product of state.downloads.catalog) {
-      if (!product.product_key?.includes('_MAAP:')) continue;
-      const choices = feed.products[product.product_key.split(':').at(-1)];
-      if (!choices) continue;
-      const codes = choices.map(r => r.code);
-      if (codes.join() !== downloadProcessingBaselines(product).join()) {
-        product.processing_baselines = codes;
-        changed = true;
-      }
+
+  dialog.onclose = () => {
+    if (!dialog.open) {
+      controller.abort();
+      maapDraftController?.abort();
+      maapDraftController = null;
     }
+  };
+  closeBtn.onclick = () => closeDialog(true);
+  if (cancelBtn) cancelBtn.onclick = () => closeDialog(true);
+  dialog.onclick = event => {
+    if (event.target !== dialog || typeof dialog.getBoundingClientRect !== 'function') return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeDialog(true);
+  };
+
+  let draftRefreshFeedRef = null;
+  if (scope === 'filter') {
+    const value = selectedDownloadBaseline();
+    $('#maap-kicker').textContent = '目录筛选 · EARTHCARE ESA MAAP';
+    $('#maap-title').textContent = '按可用基线筛选目录';
+    $('#maap-context').textContent = types.size + ' 种产品 · 仅过滤筛选结果，不改变已选产品的下单基线策略';
+    orderPanel.hidden = true;
+    actions.hidden = true;
+    list.hidden = false;
+    input.hidden = types.size <= 1;
+    input.value = '';
+    advice.hidden = false;
+    advice.className = 'dl-advice';
+    advice.textContent = '这里列出全部官方可用基线，仅用于缩小目录范围。勾选产品后默认使用“最新基线”模式。';
+    history.open = true;
+
+    const renderFilter = () => {
+      const focused = document.activeElement?.dataset?.maapCode;
+      renderHistory(input.value);
+      list.innerHTML = maapChoiceList(products, maapFeed, value, input.value);
+      if (focused != null) (list.querySelector('[data-maap-code="' + focused + '"]') || closeBtn)?.focus?.({preventScroll: true});
+      renderSyncStatus();
+    };
+    input.oninput = () => { renderFilter(); list.scrollTop = 0; };
+    list.onclick = event => {
+      const option = event.target.closest?.('[data-maap-code]');
+      if (!option) return;
+      const code = option.dataset.maapCode;
+      closeDialog(false);
+      changeDownloadBaseline(code);
+      returnFocus();
+    };
+    renderFilter();
+    list.scrollTop = 0;
+    dialog.showModal();
+    chart.scrollLeft = chart.scrollWidth;
+    const selected = list.querySelector('[aria-pressed="true"]');
+    (selected || closeBtn)?.focus?.({preventScroll: true});
+    selected?.scrollIntoView?.({block: 'nearest'});
+  } else {
+    const orderProducts = products.filter(p => maapFeedRevisions(p).length > 0);
+    const initial = isBatch ? maapBatchConsensus(orderProducts) : (() => {
+      const cfg = maapBaselineConfig(orderProducts[0]);
+      return {uniform: true, mode: cfg?.mode || 'latest', baselines: [...(cfg?.validBaselines || [])], label: ''};
+    })();
+    const draft = {
+      mode: MAAP_BASELINE_MODES[initialModeOverride] ? initialModeOverride : initial.mode,
+      baselines: new Set(initial.baselines),
+      previews: new Map(),
+      gapSkips: new Set(),
+      seq: 0,
+    };
+
+    $('#maap-kicker').textContent = isBatch ? '批量下载策略 · EARTHCARE ESA MAAP' : '下载基线策略 · EARTHCARE ESA MAAP';
+    $('#maap-title').textContent = isBatch ? '批量配置 MAAP 处理基线' : '配置 ' + (types.size === 1 ? [...types][0] : '产品') + ' 处理基线';
+    $('#maap-context').textContent = isBatch
+      ? orderProducts.length + ' 个已选产品' + (initial.uniform ? ' · 将应用同一基线策略' : ' · 当前各产品设置不一致，应用后统一覆盖')
+      : [...types][0] + ' · 预览来自官方目录，实际文件以检索结果为准';
+    advice.hidden = true;
+    input.hidden = true;
+    list.hidden = true;
+    orderPanel.hidden = false;
+    actions.hidden = false;
+    const anyMissingDate = orderProducts.some(p => !safeMAAPInterval(p, downloadSettings(p)));
+    history.open = anyMissingDate;
+
+    const availableMap = () => {
+      const map = new Map();
+      for (const product of orderProducts) {
+        for (const rev of maapFeedRevisions(product)) {
+          const entry = map.get(rev.code) || {code: rev.code, deployment: rev.deployment, valid_from: rev.valid_from, products: []};
+          if (!entry.deployment && rev.deployment) entry.deployment = rev.deployment;
+          if (!entry.valid_from && rev.valid_from) entry.valid_from = rev.valid_from;
+          entry.products.push(product.product_key);
+          map.set(rev.code, entry);
+        }
+      }
+      return [...map.values()].sort((a, b) => {
+        const da = String(a.deployment || ''), db = String(b.deployment || '');
+        if (da !== db) return db.localeCompare(da);
+        return b.code.localeCompare(a.code);
+      });
+    };
+
+    const draftCompatibilityIssue = () => {
+      if (!orderProducts.length) return '暂无可选基线，请先刷新目录。';
+      if (draft.mode !== 'uniform') return '';
+      if (!draft.baselines.size) return '统一基线模式请至少勾选 1 个基线（绝不自动补其他基线）。';
+      const unsupported = orderProducts.filter(p => {
+        const codes = new Set(maapFeedRevisions(p).map(r => r.code));
+        return ![...draft.baselines].some(code => codes.has(code));
+      });
+      if (unsupported.length) {
+        return unsupported.map(maapProductType).join('、') + ' 不支持当前勾选的任何基线，请补充兼容基线。';
+      }
+      return '';
+    };
+
+    const renderModeCards = () => {
+      modeCards.innerHTML = ['latest', 'uniform', 'stable'].map(mode => {
+        const meta = MAAP_BASELINE_MODES[mode];
+        const checked = draft.mode === mode;
+        return '<label class="maap-mode-card mode-' + mode + (checked ? ' active' : '') + '">' +
+          '<span class="maap-mode-card-head"><input type="radio" name="maap-mode" value="' + mode + '"' + (checked ? ' checked' : '') + '>' +
+          '<strong>' + esc(meta.label) + '</strong><span class="maap-mode-badge">' + esc(meta.badge) + '</span></span>' +
+          '<span class="maap-mode-card-desc">' + esc(meta.desc) + '</span></label>';
+      }).join('');
+    };
+
+    const renderUniformCheckboxes = () => {
+      const show = draft.mode === 'uniform';
+      uniformGroup.hidden = !show;
+      if (!show) return;
+      const items = availableMap();
+      for (const code of [...draft.baselines]) {
+        if (!items.some(item => item.code === code)) draft.baselines.delete(code);
+      }
+      const singleInterval = !isBatch && orderProducts[0] ? safeMAAPInterval(orderProducts[0], downloadSettings(orderProducts[0])) : null;
+      uniformCount.textContent = '已选 ' + draft.baselines.size + ' / ' + items.length + ' 个官方可用基线';
+      uniformList.innerHTML = items.map((item, idx) => {
+        const checked = draft.baselines.has(item.code);
+        const dates = item.deployment ? '部署 ' + item.deployment + ' · 起始 ' + item.valid_from : '官方可用基线';
+        const begin = Date.parse(item.valid_from);
+        const risk = singleInterval && Number.isFinite(begin) && Date.parse(singleInterval.start) < begin
+          ? (Date.parse(singleInterval.end) <= begin ? '早于起始日' : '可能缺前段') : '';
+        const tags = [];
+        if (idx === 0 && !isBatch) tags.push('<span class="maap-check-tag good">最新</span>');
+        if (isBatch) tags.push('<span class="maap-check-tag' + (item.products.length < orderProducts.length ? ' risk' : ' good') + '">' + item.products.length + '/' + orderProducts.length + ' 产品支持</span>');
+        if (risk) tags.push('<span class="maap-check-tag risk">' + esc(risk) + '</span>');
+        return '<label class="maap-check-row' + (checked ? ' checked' : '') + '">' +
+          '<input type="checkbox" name="maap-uniform-code" value="' + esc(item.code) + '"' + (checked ? ' checked' : '') + '>' +
+          '<span class="maap-code">' + esc(item.code) + '</span>' +
+          '<span class="maap-check-copy"><span>' + esc(dates) + '</span>' + (tags.length ? '<span class="maap-check-tags">' + tags.join('') + '</span>' : '') + '</span></label>';
+      }).join('');
+      const err = draftCompatibilityIssue();
+      uniformError.hidden = !err;
+      uniformError.textContent = err;
+      applyBtn.disabled = Boolean(err);
+    };
+
+    const bindInspect = container => {
+      const inspectSeg = event => {
+        const btn = event.target.closest?.('[data-maap-seg]');
+        if (!btn) return;
+        const tip = btn.closest?.('.maap-seg-timeline')?.querySelector?.('.maap-seg-inspect');
+        if (tip) tip.textContent = btn.getAttribute('aria-label');
+      };
+      container.onpointerover = container.onfocusin = container.onclick = inspectSeg;
+    };
+    bindInspect(previewBody);
+
+    const syncDraftApplyState = () => {
+      const compatErr = draftCompatibilityIssue();
+      const anyBlocked = draft.mode === 'stable' && [...draft.previews.values()].some(p => p.blocked);
+      applyBtn.disabled = Boolean(compatErr) || anyBlocked;
+    };
+
+    const refreshDraftPreview = () => {
+      const seq = ++draft.seq;
+      maapDraftController?.abort();
+      maapDraftController = null;
+      draft.previews.clear();
+      draft.gapSkips.clear();
+      const err = draftCompatibilityIssue();
+      syncDraftApplyState();
+      if (err) {
+        previewStatus.textContent = '待修正';
+        previewBody.innerHTML = '<div class="maap-preview-empty">' + esc(err) + '</div>';
+        return;
+      }
+      const readyProducts = orderProducts.map(product => {
+        const settings = downloadSettings(product);
+        return {product, settings, interval: safeMAAPInterval(product, settings)};
+      }).filter(item => item.interval);
+      if (!readyProducts.length) {
+        previewStatus.textContent = '未设置日期';
+        previewBody.innerHTML = '<div class="maap-preview-empty">设置起止日期后即可查看分段预览。你也可以先保存基线选择。</div>';
+        return;
+      }
+      const draftCtrl = new AbortController();
+      maapDraftController = draftCtrl;
+      previewStatus.textContent = '正在加载分段预览…';
+      previewBody.innerHTML = '<div class="maap-preview-empty">正在生成分段预览…</div>';
+
+      const requested = [...draft.baselines].sort();
+      const mode = draft.mode;
+      Promise.allSettled(readyProducts.map(async ({product, settings, interval}) => {
+        const avail = new Set(maapFeedRevisions(product).map(r => r.code));
+        const codes = mode === 'uniform' ? requested.filter(c => avail.has(c)) : [];
+        const preview = await requestMAAPPreview(product, interval, {mode, validBaselines: codes}, {signal: draftCtrl.signal, relatedCollections: Boolean(settings.relatedCollections)});
+        return {product, preview};
+      })).then(results => {
+        if (draftCtrl.signal.aborted || seq !== draft.seq || !dialog.open) return;
+        const okItems = [];
+        const failItems = [];
+        results.forEach((result, i) => {
+          if (result.status === 'fulfilled') {
+            draft.previews.set(result.value.product.product_key, result.value.preview);
+            if (hasConfirmedMAAPGapSkip(result.value.product.product_key, result.value.preview)) {
+              draft.gapSkips.add(result.value.product.product_key);
+            }
+            okItems.push(result.value);
+          } else if (result.reason?.name !== 'AbortError') {
+            failItems.push({product: readyProducts[i].product, error: result.reason?.message || '预览失败'});
+          }
+        });
+        syncDraftApplyState();
+        if (!okItems.length && failItems.length) {
+          previewStatus.textContent = '预览失败';
+          previewBody.innerHTML = '<div class="maap-alert danger" role="alert"><span class="maap-alert-text">预览暂不可用：' + esc(failItems[0].error) + '</span></div>';
+          return;
+        }
+        const anyBlocked = mode === 'stable' && okItems.some(({preview}) => preview.blocked);
+        previewStatus.textContent = anyBlocked ? '不可下单' : failItems.length ? '部分预览完成' : '已实时预览';
+        const html = [];
+        if (mode === 'stable') {
+          html.push('<div class="maap-alert info"><span class="maap-alert-text">稳定业务：科学质量优先 · 推荐表人工审核 · 绝不自动换版。' +
+            (okItems[0]?.preview?.reviewed_on ? '审核日期 ' + esc(okItems[0].preview.reviewed_on) + '。' : '') + '</span></div>');
+        }
+        const quickSwitches = '<div class="maap-quick-switches">' +
+          '<button type="button" class="maap-quick-btn" data-maap-draft-switch="uniform">改选统一基线</button>' +
+          '<button type="button" class="maap-quick-btn" data-maap-draft-switch="latest">改为最新基线</button>' +
+          '</div>';
+        if (isBatch) {
+          html.push('<div class="maap-batch-previews">' + okItems.map(({product, preview}) => {
+            const pKey = product.product_key;
+            const warnings = maapEffectiveWarnings(preview, {mode});
+            const blockHtml = mode === 'stable' && preview.blocked
+              ? '<div class="maap-alert danger" role="alert"><span class="maap-alert-text">当前时段禁止使用稳定业务下单：' + esc(preview.reason || '无可用推荐基线') + '</span></div>' : '';
+            const choiceHtml = mode === 'stable' && preview.requires_choice && !preview.blocked
+              ? '<div class="maap-choice-panel"><span>存在缺失或未收录日期，稳定业务绝不自动换版：</span>' +
+                '<label class="maap-gap-confirm"><input type="checkbox" data-maap-draft-gap-skip="' + esc(pKey) + '"' + (draft.gapSkips.has(pKey) ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label></div>' : '';
+            return '<div class="maap-batch-preview-item"><header><strong>' + esc(maapProductType(product)) + '</strong><span>' + esc(preview.segments.length + ' 段') + '</span></header>' +
+              renderMAAPSegmentedTimeline(preview, {mode}, {compact: true}) +
+              (preview.reason ? '<div class="maap-preview-reason">' + esc(preview.reason) + '</div>' : '') +
+              blockHtml + choiceHtml +
+              (warnings.length ? '<ul class="maap-warning-list">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
+              '</div>';
+          }).join('') + '</div>' + (anyBlocked ? quickSwitches : ''));
+        } else {
+          const {product, preview} = okItems[0];
+          const warnings = maapEffectiveWarnings(preview, {mode});
+          html.push(renderMAAPSegmentedTimeline(preview, {mode}, {interactive: true}));
+          if (preview.reason) html.push('<div class="maap-preview-reason"><strong>策略说明：</strong>' + esc(preview.reason) + '</div>');
+          if (mode === 'stable' && preview.blocked) {
+            html.push('<div class="maap-alert danger" role="alert"><span class="maap-alert-text">稳定业务当前禁止下单，请改选统一基线或最新基线。</span>' + quickSwitches + '</div>');
+          } else if (mode === 'stable' && preview.requires_choice) {
+            html.push('<div class="maap-choice-panel"><span>当前时段存在缺失或未收录日期，稳定业务绝不自动换版。请确认跳过缺失或改选模式：</span>' +
+              '<label class="maap-gap-confirm"><input type="checkbox" data-maap-draft-gap-skip="' + esc(product.product_key) + '"' + (draft.gapSkips.has(product.product_key) ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label>' +
+              quickSwitches + '</div>');
+          }
+          if (warnings.length) html.push('<ul class="maap-warning-list">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>');
+        }
+        if (failItems.length) {
+          html.push('<div class="maap-alert warn"><span class="maap-alert-text">' + esc(failItems.map(f => maapProductType(f.product) + ' 预览失败：' + f.error).join('；')) + '</span></div>');
+        }
+        previewBody.innerHTML = html.join('');
+      });
+    };
+
+    const switchDraftMode = nextMode => {
+      if (!MAAP_BASELINE_MODES[nextMode]) return;
+      draft.mode = nextMode;
+      const cards = [...(modeCards.querySelectorAll?.('.maap-mode-card') || [])];
+      if (cards.length) {
+        for (const card of cards) {
+          const inputEl = card.querySelector?.('input[name="maap-mode"]');
+          const active = inputEl?.value === draft.mode;
+          card.classList?.toggle?.('active', active);
+          if (inputEl) inputEl.checked = active;
+        }
+      } else {
+        renderModeCards();
+      }
+      renderUniformCheckboxes();
+      refreshDraftPreview();
+    };
+
+    previewBody.onchange = event => {
+      const skipKey = event.target?.dataset?.maapDraftGapSkip;
+      if (!skipKey) return;
+      if (event.target.checked) draft.gapSkips.add(skipKey);
+      else draft.gapSkips.delete(skipKey);
+    };
+    const origBindInspect = previewBody.onclick;
+    previewBody.onclick = event => {
+      const sw = event.target?.closest?.('[data-maap-draft-switch]');
+      if (sw) {
+        switchDraftMode(sw.dataset.maapDraftSwitch);
+        return;
+      }
+      origBindInspect?.(event);
+    };
+
+    const renderOrderDialog = () => {
+      renderModeCards();
+      renderUniformCheckboxes();
+      renderHistory();
+      renderSyncStatus();
+    };
+
+    modeCards.onchange = event => {
+      if (event.target?.name !== 'maap-mode') return;
+      switchDraftMode(event.target.value);
+    };
+    uniformList.onchange = event => {
+      if (event.target?.name !== 'maap-uniform-code') return;
+      const code = event.target.value;
+      if (event.target.checked) draft.baselines.add(code);
+      else draft.baselines.delete(code);
+      event.target.closest?.('.maap-check-row')?.classList?.toggle?.('checked', event.target.checked);
+      const items = availableMap();
+      uniformCount.textContent = '已选 ' + draft.baselines.size + ' / ' + items.length + ' 个官方可用基线';
+      const err = draftCompatibilityIssue();
+      uniformError.hidden = !err;
+      uniformError.textContent = err;
+      syncDraftApplyState();
+      refreshDraftPreview();
+    };
+    uniformClear.onclick = () => {
+      draft.baselines.clear();
+      renderUniformCheckboxes();
+      refreshDraftPreview();
+    };
+    applyBtn.onclick = () => {
+      const err = draftCompatibilityIssue();
+      if (err) {
+        uniformError.hidden = false;
+        uniformError.textContent = err;
+        return;
+      }
+      if (draft.mode === 'stable' && [...draft.previews.values()].some(p => p.blocked)) return;
+      const mode = draft.mode;
+      const baselines = mode === 'uniform' ? [...draft.baselines].sort() : [];
+      const previews = new Map(draft.previews);
+      const gapSkips = new Set(draft.gapSkips);
+      closeDialog(false);
+      if (isBatch) setMAAPBatchBaseline(orderProducts.map(p => p.product_key), {mode, baselines, previews, gapSkips});
+      else if (orderProducts[0]) {
+        const pk = orderProducts[0].product_key;
+        setMAAPProductBaseline(pk, {mode, baselines, preview: previews.get(pk) || null, gapSkip: gapSkips.has(pk)});
+      }
+      returnFocus();
+    };
+
+    draftRefreshFeedRef = () => {
+      renderOrderDialog();
+      refreshDraftPreview();
+    };
+    renderOrderDialog();
+    dialog.showModal();
+    if (!history.hidden && history.open) chart.scrollLeft = chart.scrollWidth;
+    const checkedRadio = modeCards.querySelector('input[type="radio"]:checked');
+    (checkedRadio || closeBtn)?.focus?.({preventScroll: true});
+    refreshDraftPreview();
+  }
+
+  json('/api/v1/downloads/maap-baselines', {signal: controller.signal}).then(feed => {
+    if (!dialog.open || controller.signal.aborted || !feed?.products) return;
+    const changed = applyMAAPFeed(feed);
     if (changed) refreshDownloadFilters();
     else if (key) renderDownloadSelection();
-    render();
-  }).catch(() => { if (!controller.signal.aborted) $('#maap-sync').textContent = '同步暂不可用 · 使用缓存'; });
+    renderHistory(scope === 'filter' ? input.value : '');
+    renderSyncStatus();
+    if (scope === 'filter') {
+      const focused = document.activeElement?.dataset?.maapCode;
+      list.innerHTML = maapChoiceList(products, maapFeed, selectedDownloadBaseline(), input.value);
+      if (focused != null) (list.querySelector('[data-maap-code="' + focused + '"]') || closeBtn)?.focus?.({preventScroll: true});
+    } else if (changed && !orderPanel.hidden && draftRefreshFeedRef) {
+      draftRefreshFeedRef();
+    }
+  }).catch(() => {
+    if (controller.signal.aborted) return;
+    $('#maap-sync').textContent = '同步暂不可用 · 使用缓存';
+    rationaleUnavailable = !maapFeed?.recommendations;
+    if (!rationale.hidden) renderRationale();
+  });
 }
 
 function selectedDownloadBaseline() {
@@ -4861,13 +5926,8 @@ function selectedDownloadBaseline() {
 }
 
 function changeDownloadBaseline(value) {
+  // Catalog baseline filter only filters search results and never alters selected order modes.
   state.downloads.filters.processing_baseline = new Set(value ? [value] : []);
-  if (value) for (const product of filteredDownloadProducts()) {
-    const key = product.product_key;
-    if (state.downloads.selectedProducts.has(key)) {
-      state.downloads.productOptions[key] = {...state.downloads.productOptions[key], processingBaseline: value};
-    }
-  }
   refreshDownloadFilters();
 }
 
@@ -4936,7 +5996,7 @@ function refreshDownloadFilters() {
     if (id === 'processing_baseline' || id === 'processing_version') {
       if (!values.length && !items.some(product => product.source_id === 'earthcare')) continue;
       if (id === 'processing_baseline' && values.length) {
-        controls.push('<div class="download-filter-field"><span>处理基线</span>' + maapTrigger('', selectedDownloadBaseline() || '全部') + '</div>');
+        controls.push('<div class="download-filter-field"><span>可用基线</span>' + maapTrigger('', selectedDownloadBaseline() || '全部') + '</div>');
         continue;
       }
       controls.push('<label class="download-filter-field">' + name +
@@ -5149,6 +6209,19 @@ function guideDownload(selected, matches) {
     }
     try { downloadProductInterval(product,settings); }
     catch (error) { issue = downloadProductName(product) + ' · ' + error.message; break; }
+    if (isEarthCAREMAAP(product)) {
+      const maapCfg = maapBaselineConfig(product);
+      const maapErr = maapConfigValidationError(maapCfg);
+      if (maapErr) { issue = maapProductType(product) + ' · ' + maapErr; break; }
+      if (maapCfg.mode === 'stable') {
+        const mp = getMatchingMAAPPreview(product, safeMAAPInterval(product, settings), maapCfg, Boolean(settings.relatedCollections));
+        if (mp?.blocked) { issue = maapProductType(product) + ' · 稳定业务不可下单，请改选统一基线或最新基线。'; break; }
+        if (mp?.requires_choice && !hasConfirmedMAAPGapSkip(product.product_key, mp)) {
+          issue = maapProductType(product) + ' · 请勾选“仅下载推荐基线，缺失跳过”或改选其他基线。';
+          break;
+        }
+      }
+    }
   }
   const step = !selected.length ? 0 : issue ? 1 : 2;
   for (const button of document.querySelectorAll('[data-guide]')) {
@@ -5159,8 +6232,8 @@ function guideDownload(selected, matches) {
   }
   const hint = !selected.length ? (matches || state.downloads.catalogLoading ?
     '输入产品代码直接搜索，或按卫星、传感器逐步缩小范围。' : '没有匹配结果。清空筛选后，可尝试只输入产品代码。') :
-    issue || (selected.some(p => downloadProcessingBaselines(p).length) ?
-      '点击已选产品的处理基线，可查看官方时间线。预览后再确认提交。' :
+    issue || (selected.some(isEarthCAREMAAP) ?
+      '新订单默认“最新基线”模式。可在已选产品卡片中配置策略并核对分段预览，确认后再提交。' :
       '预览中可核对产品、日期和预计容量。确认后才会提交。');
   const next = $('#dl-next');
   if (next.textContent !== hint) next.textContent = hint;
@@ -5216,6 +6289,8 @@ function renderDownloadSelection() {
   $('#dl-clear-selection').disabled = selected.length === 0;
   $('#dl-submit').disabled = state.downloads.submitting || selected.length === 0;
   renderSharedDownloadOptions(selected);
+  renderMAAPBatchBar(selected);
+  syncMAAPPreviews();
 }
 
 function sharedDownloadCapabilities(products = selectedDownloadProducts()) {
@@ -5399,12 +6474,16 @@ function downloadSettings(product) {
   return {start: saved.customTime ? exactScan(saved.start,false) : adapt(common.start, false),
     end: saved.customTime ? exactScan(saved.end,true) : adapt(common.end, true),
     mode: saved.mode || 'all', custom: saved.custom || '', band: saved.band || 0, customTime: !!saved.customTime,
-    ...(product.source_id === 'earthcare' ? {
-      exactCollection,
-      relatedCollections: !exactCollection && (!!product.shared_asset_family || (!!product.collection_family && !!saved.relatedCollections)),
-      processingBaseline: earthcareDistributor(product) === 'JAXA G-Portal' ? '' : saved.processingBaseline || '',
-      processingVersion: earthcareDistributor(product) === 'JAXA G-Portal' ? saved.processingVersion || '' : '',
-    } : {})};
+    ...(product.source_id === 'earthcare' ? (() => {
+      const maap = isEarthCAREMAAP(product) ? maapBaselineConfig(product, saved) : null;
+      return {
+        exactCollection,
+        relatedCollections: !exactCollection && (!!product.shared_asset_family || (!!product.collection_family && !!saved.relatedCollections)),
+        baselineMode: maap ? maap.mode : '',
+        processingBaselines: maap ? maap.validBaselines : [],
+        processingVersion: earthcareDistributor(product) === 'JAXA G-Portal' ? saved.processingVersion || '' : '',
+      };
+    })() : {})};
 }
 
 function downloadBandLabel(product, number) {
@@ -5495,7 +6574,7 @@ function downloadProductOptions(product) {
     (!common ? dateField('start', startLabel) + dateField('end', endLabel) : '') +
     (profile.kind === 'scan' ? '<label>时次（' + zone + '）<select data-option-field="mode">' + downloadTimeModes(settings.mode, product) + '</select></label>' +
       (settings.mode === 'custom' ? '<div class="download-custom-times"><span>指定时次（' + zone + '）</span>' + downloadTimePicker(product, settings) + '</div>' : '') : '') +
-    (product.product_key.includes('_MAAP:') && !downloadProcessingBaselines(product).length ? '<span>暂无可确认的基线，暂不能下单</span>' : '') +
+    (isEarthCAREMAAP(product) && !maapFeedRevisions(product).length ? '<span>暂无可确认的官方可用基线，暂不能下单</span>' : '') +
     (downloadProcessingVersions(product).length ? '<label>处理版本<select data-option-field="processing-version">' +
       '<option value="">全部版本</option>' + downloadProcessingVersions(product).map(value =>
         '<option value="' + esc(value) + '"' + (state.downloads.productOptions[product.product_key]?.processingVersion === value ? ' selected' : '') +
@@ -5567,8 +6646,10 @@ function changeDownloadProductOption(key, field, value, checked) {
   const {start, end, mode, custom, band, customTime} = downloadSettings(product);
   const current = {start, end, mode, custom, band, customTime};
   let settings = {...(state.downloads.productOptions[key] || {})};
-  if (field === 'inherit') settings = {...settings, ...current, customTime: !checked};
-  else if (field === 'band') {
+  if (field === 'inherit') {
+    settings = {...settings, ...current, customTime: !checked};
+    if (isEarthCAREMAAP(product)) { delete settings.baselinePreview; delete settings.baselinePreviewState; delete settings.baselineGapConfirm; discardMAAPPreview(key); }
+  } else if (field === 'band') {
     const number = Number(value);
     if (number && !product.bands?.some(band => band.number === number)) return;
     settings.band = number;
@@ -5577,14 +6658,27 @@ function changeDownloadProductOption(key, field, value, checked) {
     const values = [current[part]?.slice(0,4) || '', current[part]?.slice(5,7) || ''];
     values[unit === 'year' ? 0 : 1] = value;
     settings = {...settings, ...current, customTime: true, [part]: values.join('-')};
-  } else if (['start', 'end'].includes(field)) settings = {...settings, ...current, customTime: true, [field]: value};
-  else if (field === 'processing-baseline' && product.source_id === 'earthcare') {
-    if (value && !downloadProcessingBaselines(product).includes(value)) return;
-    settings.processingBaseline = value || undefined;
+    if (isEarthCAREMAAP(product)) { delete settings.baselinePreview; delete settings.baselinePreviewState; delete settings.baselineGapConfirm; discardMAAPPreview(key); }
+  } else if (['start', 'end'].includes(field)) {
+    settings = {...settings, ...current, customTime: true, [field]: value};
+    if (isEarthCAREMAAP(product)) { delete settings.baselinePreview; delete settings.baselinePreviewState; delete settings.baselineGapConfirm; discardMAAPPreview(key); }
+  } else if (field === 'processing-baseline' && product.source_id === 'earthcare') {
+    const code = String(value || '').trim().toUpperCase();
+    if (code && !maapFeedRevisions(product).some(r => r.code === code)) return;
+    setMAAPProductBaseline(key, code ? {mode: 'uniform', baselines: [code]} : {mode: 'latest', baselines: []});
+    return;
   } else if (field === 'processing-version' && product.source_id === 'earthcare') {
     if (value && !downloadProcessingVersions(product).includes(value)) return;
     settings.processingVersion = value || undefined;
-  } else if (field === 'related-collections' && product.collection_family) settings.relatedCollections = checked;
+  } else if (field === 'related-collections' && product.collection_family) {
+    settings.relatedCollections = checked;
+    if (isEarthCAREMAAP(product)) {
+      delete settings.baselinePreview;
+      delete settings.baselinePreviewState;
+      delete settings.baselineGapConfirm;
+      discardMAAPPreview(key);
+    }
+  }
   else if (['mode', 'custom'].includes(field)) {
     settings = {...settings, ...current, [field]: value};
     if (settings.granules) settings.granules = {...settings.granules, selected:[]};
@@ -5608,12 +6702,16 @@ function updateDownloadSelection(products, selected) {
     if (exactCollection || (baseline && product.shared_asset_family)) {
       const alias = product.shared_asset_family && state.downloads.catalog.find(other =>
         other.product_key !== key && other.shared_asset_family === product.shared_asset_family && keys.has(other.product_key));
-      if (alias) keys.delete(alias.product_key);
-      updated.set(key, {...state.downloads.productOptions[alias?.product_key], ...state.downloads.productOptions[key],
+      if (alias) {
+        discardMAAPPreview(alias.product_key);
+        keys.delete(alias.product_key);
+      }
+      const aliasSaved = alias ? {...state.downloads.productOptions[alias.product_key]} : {};
+      delete aliasSaved.baselinePreview;
+      delete aliasSaved.baselinePreviewState;
+      delete aliasSaved.baselineGapConfirm;
+      updated.set(key, {...aliasSaved, ...state.downloads.productOptions[key],
         ...(exactCollection ? {exactCollection: true} : {})});
-    }
-    if (baseline && downloadProcessingBaselines(product).includes(baseline)) {
-      updated.set(key, {...state.downloads.productOptions[key], ...updated.get(key), processingBaseline: baseline});
     }
     if (processingVersion && downloadProcessingVersions(product).includes(processingVersion)) {
       updated.set(key, {...state.downloads.productOptions[key], ...updated.get(key), processingVersion});
@@ -5625,7 +6723,7 @@ function updateDownloadSelection(products, selected) {
   } else {
     state.downloads.selectedProducts = keys;
     for (const [key, options] of updated) state.downloads.productOptions[key] = options;
-    for (const key of Object.keys(state.downloads.productOptions)) if (!keys.has(key)) { downloadGranuleRequests.get(key)?.abort(); downloadGranuleRequests.delete(key); delete state.downloads.productOptions[key]; }
+    for (const key of Object.keys(state.downloads.productOptions)) if (!keys.has(key)) { downloadGranuleRequests.get(key)?.abort(); downloadGranuleRequests.delete(key); discardMAAPPreview(key); delete state.downloads.productOptions[key]; }
     $('#dl-submit-status').textContent = '';
   }
   renderDownloadSelection();
@@ -5686,7 +6784,7 @@ async function loadDownloadCatalog() {
       const current = maapFeed;
       json('/api/v1/downloads/maap-baselines').then(feed => {
         if (ticket !== state.downloads.loading || current !== maapFeed || !feed?.products) return;
-        maapFeed = feed;
+        applyMAAPFeed(feed);
         renderDownloadSelection();
       }).catch(() => {}); // Catalogue codes remain usable without the timeline.
     }
@@ -5822,6 +6920,7 @@ function setDownloadTimezone(zone) {
   state.downloads.displayZone = zone;
   localStorage.setItem('satellite-data-download-zone', zone);
   syncDownloadTimezones();
+  discardAllStaleMAAPPreviews();
   renderDownloadSelection();
   renderDownloadTasks(state.downloads.tasks);
 }
@@ -5850,20 +6949,37 @@ async function submitDownload(event) {
       const settings = downloadSettings(product);
       try {
         if (settings.band && !product.bands?.some(band => band.number === settings.band)) throw new Error('波段不可用');
-        if (settings.processingBaseline && !downloadProcessingBaselines(product).includes(settings.processingBaseline)) throw new Error('请重新选择可下载的处理基线');
+        const maapConfig = isEarthCAREMAAP(product) ? maapBaselineConfig(product) : null;
+        if (maapConfig) {
+          const maapErr = maapConfigValidationError(maapConfig);
+          if (maapErr) throw new Error(maapErr);
+        }
         if (settings.processingVersion && !/^v[A-Z][a-z]$/.test(settings.processingVersion)) throw new Error('处理版本须为 vAb 格式，例如 vCb');
         const granules = [...(state.downloads.productOptions[product.product_key]?.granules?.selected || [])];
         const interval = downloadProductInterval(product, granules.length ? {...settings, mode:'all'} : settings, zone);
         if (granules.some(item => Date.parse(item.start) >= Date.parse(interval.end) || (item.end ? Date.parse(item.end) <= Date.parse(interval.start) : Date.parse(item.start) < Date.parse(interval.start)))) throw new Error('所选场景不在时间范围内');
-        return {product, settings, ...interval, band: settings.band, granules};
+        const maapPreview = maapConfig ? getMatchingMAAPPreview(product, interval, maapConfig, Boolean(settings.relatedCollections)) : null;
+        if (maapConfig?.mode === 'stable' && maapPreview) {
+          if (maapPreview.blocked) throw new Error('稳定业务当前不可下单（' + (maapPreview.reason || '无可用推荐基线') + '），请改选统一基线或最新基线。');
+          if (maapPreview.requires_choice && !hasConfirmedMAAPGapSkip(product.product_key, maapPreview)) {
+            throw new Error('稳定业务存在缺失或未收录时段，请勾选“仅下载推荐基线，缺失跳过”，或改选统一基线/最新基线。');
+          }
+        }
+        const gapSkip = Boolean(maapConfig?.mode === 'stable' && maapPreview?.requires_choice && hasConfirmedMAAPGapSkip(product.product_key, maapPreview));
+        return {product, settings, ...interval, band: settings.band, granules, maapConfig, maapPreview, gapSkip};
       } catch (error) { throw new Error([product.satellite, product.data_type].filter(Boolean).join(' · ') + '：' + error.message); }
     });
     const payload = {products: entries.map(entry => entry.product.product_key),
       start: entries.map(entry => entry.start).sort()[0], end: entries.map(entry => entry.end).sort().at(-1),
-      options: Object.fromEntries(entries.map(({product, settings, start, end, band, times, granules}) => [product.product_key, {
+      options: Object.fromEntries(entries.map(({product, settings, start, end, band, times, granules, maapConfig, maapPreview, gapSkip}) => [product.product_key, {
         start, end, band, times: granules.length ? [] : times,
         ...(granules.length ? {granule_ids: granules.map(item => item.id)} : {}),
-        ...(settings.processingBaseline ? {processing_baseline: settings.processingBaseline} : {}),
+        ...(maapConfig ? {
+          baseline_mode: maapConfig.mode,
+          ...(maapConfig.mode === 'uniform' ? {processing_baselines: [...maapConfig.validBaselines]} : {}),
+          ...(maapPreview?.revision ? {baseline_revision: maapPreview.revision} : {}),
+          ...(gapSkip ? {baseline_gap_action: 'skip'} : {}),
+        } : {}),
         ...(settings.processingVersion ? {processing_version: settings.processingVersion} : {}),
         ...(settings.relatedCollections ? {related_collections: true} : {}),
       }]))};
@@ -5890,6 +7006,37 @@ function formatCapacity(bytes) {
   return (i ? Number(bytes.toFixed(bytes >= 10 ? 1 : 2)) : Math.round(bytes)) + ' ' + units[i];
 }
 
+function confirmationBlockingIssue(snapshot) {
+  if (snapshot?.baselineStale) return '基线或覆盖范围已更新，请返回重新预览后再提交。';
+  for (const entry of snapshot?.entries || []) {
+    if (entry.maapConfig?.mode !== 'stable') continue;
+    const opt = snapshot.payload.options[entry.product.product_key] || {};
+    const name = maapProductType(entry.product);
+    if (!entry.maapPreview?.revision) return name + '：稳定业务预览未完成，请返回重新预览后再提交。';
+    if (entry.maapPreview.blocked) return name + '：稳定业务当前不可下单，请返回改选统一基线或最新基线。';
+    if (entry.maapPreview.requires_choice && opt.baseline_gap_action !== 'skip') {
+      return name + '：存在缺失或未收录日期，请勾选“仅下载推荐基线，缺失跳过”，或返回改选统一基线/最新基线。';
+    }
+  }
+  return '';
+}
+
+function updateConfirmSubmitState(snapshot) {
+  const button = $('#dl-confirm-submit');
+  const errorEl = $('#dl-confirm-error');
+  const issue = confirmationBlockingIssue(snapshot);
+  if (issue) {
+    errorEl.textContent = issue;
+    button.disabled = true;
+    return false;
+  }
+  if (errorEl.textContent && !errorEl.textContent.startsWith('提交失败：') && !errorEl.textContent.startsWith('请返回修改：')) {
+    errorEl.textContent = '';
+  }
+  if (snapshot.estimateReady) button.disabled = false;
+  return true;
+}
+
 async function loadDownloadEstimate(snapshot) {
   const controller = new AbortController();
   state.downloads.estimateRequest = controller;
@@ -5899,6 +7046,44 @@ async function loadDownloadEstimate(snapshot) {
   const button = $('#dl-confirm-submit');
   const basisLabels = {official_samples: '官方样本', archive_samples: '归档样本', related_samples: '同类产品粗估', catalog_samples: '目录样本粗估'};
   try {
+    const missingPreviews = snapshot.entries.filter(entry => entry.maapConfig && !entry.maapPreview);
+    if (missingPreviews.length) {
+      let summaryChanged = false;
+      const previewResults = await Promise.all(missingPreviews.map(async entry => {
+        const preview = await requestMAAPPreview(entry.product, {start: entry.start, end: entry.end}, entry.maapConfig, {signal: controller.signal, relatedCollections: Boolean(entry.settings?.relatedCollections)});
+        return {entry, preview};
+      }));
+      if (!current()) return;
+      for (const {entry, preview} of previewResults) {
+        entry.maapPreview = preview;
+        const opt = snapshot.payload.options[entry.product.product_key];
+        if (opt && preview.revision) opt.baseline_revision = preview.revision;
+        if (opt && (preview.baseline_mode !== 'stable' || !preview.requires_choice || preview.blocked)) {
+          delete opt.baseline_gap_action;
+        }
+        const savedProduct = state.downloads.catalog.find(p => p.product_key === entry.product.product_key);
+        const liveSettings = savedProduct && downloadSettings(savedProduct);
+        const liveInterval = savedProduct && safeMAAPInterval(savedProduct, liveSettings);
+        const liveConfig = savedProduct && maapBaselineConfig(savedProduct);
+        if (liveInterval && liveConfig && !maapConfigValidationError(liveConfig) &&
+            maapPreviewSignature(entry.product.product_key, liveInterval.start, liveInterval.end, liveConfig.mode, liveConfig.validBaselines, Boolean(liveSettings.relatedCollections)) === preview.signature) {
+          const nextSaved = {
+            ...(state.downloads.productOptions[entry.product.product_key] || {}),
+            baselinePreview: preview,
+            baselinePreviewState: {signature: preview.signature, status: 'ready'},
+          };
+          const prevConfirm = nextSaved.baselineGapConfirm;
+          if (!prevConfirm || prevConfirm.signature !== preview.signature || prevConfirm.revision !== preview.revision ||
+              preview.baseline_mode !== 'stable' || !preview.requires_choice || preview.blocked) {
+            delete nextSaved.baselineGapConfirm;
+          }
+          state.downloads.productOptions[entry.product.product_key] = nextSaved;
+          updateMAAPCardInPlace(entry.product.product_key);
+        }
+        summaryChanged = true;
+      }
+      if (summaryChanged) $('#dl-confirm-summary').innerHTML = downloadSubmissionSummary(snapshot);
+    }
     const data = await json('/api/v1/download-tasks/estimate', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(snapshot.payload), signal: controller.signal,
@@ -5906,6 +7091,27 @@ async function loadDownloadEstimate(snapshot) {
     if (!current()) return;
     if (!Array.isArray(data.products) || !Number.isFinite(data.estimated_bytes)) throw new Error('容量响应不完整');
     const byProduct = new Map(data.products.map(item => [item.product, item]));
+    let summaryChanged = false;
+    for (const entry of snapshot.entries) {
+      if (!entry.maapConfig) continue;
+      const item = byProduct.get(entry.product.product_key);
+      const rawPreview = item?.baseline_preview || (Array.isArray(item?.segments) ? item : null);
+      if (rawPreview) {
+        const sig = maapPreviewSignature(entry.product.product_key, entry.start, entry.end, entry.maapConfig.mode, entry.maapConfig.validBaselines, Boolean(entry.settings?.relatedCollections));
+        const normalized = normalizeMAAPPreview(rawPreview, entry.maapConfig.mode, entry.maapConfig.validBaselines, sig);
+        if (normalized) {
+          const prevRev = entry.maapPreview?.revision || '';
+          entry.maapPreview = normalized;
+          if (normalized.revision) snapshot.payload.options[entry.product.product_key].baseline_revision = normalized.revision;
+          if (prevRev && prevRev !== normalized.revision) {
+            delete snapshot.payload.options[entry.product.product_key].baseline_gap_action;
+            clearMAAPGapConfirm(entry.product.product_key);
+          }
+          summaryChanged = true;
+        }
+      }
+    }
+    if (summaryChanged) $('#dl-confirm-summary').innerHTML = downloadSubmissionSummary(snapshot);
     let known = 0;
     const rows = snapshot.entries.map(({product}) => {
       const estimate = byProduct.get(product.product_key);
@@ -5922,7 +7128,8 @@ async function loadDownloadEstimate(snapshot) {
       '所选数据约 ' + formatCapacity(data.estimated_bytes);
     total.title = '按所选数据估算，实际新增下载量会随归档复用而减少。';
     button.textContent = missing ? '仍然提交' : '确认提交';
-    button.disabled = false;
+    snapshot.estimateReady = true;
+    updateConfirmSubmitState(snapshot);
   } catch (error) {
     if (!current()) return;
     total.textContent = controller.signal.aborted ? '容量估算超时' : '容量估算暂不可用';
@@ -5931,7 +7138,8 @@ async function loadDownloadEstimate(snapshot) {
       $('#dl-confirm-error').textContent = '请返回修改：' + error.message;
     } else {
       button.textContent = '仍然提交';
-      button.disabled = false;
+      snapshot.estimateReady = true;
+      updateConfirmSubmitState(snapshot);
     }
   } finally {
     clearTimeout(timer);
@@ -5945,18 +7153,33 @@ function downloadSubmissionSummary(snapshot) {
   return '<dl class="download-task-summary"><div><dt>卫星</dt><dd>' + esc(satellites) + '</dd></div>' +
     '<div><dt>时间基准</dt><dd>' + esc([...new Set(entries.map(entry => entry.zone))].join(' / ')) + '</dd></div></dl>' +
     '<h3>产品清单 · ' + products.length + ' 个</h3><ul class="download-confirm-products">' +
-    entries.map(entry => { const {product, band, times, settings} = entry; const version=productVersion(product);
+    entries.map(entry => { const {product, band, times, settings, maapConfig, maapPreview} = entry; const version=productVersion(product);
       const shared = product.shared_asset_family && !settings?.exactCollection;
       const channel = earthcareDistributor(product);
-      const tip = settings && maapAdvice(product,settings);
+      const opt = snapshot.payload.options[product.product_key] || {};
+      const maapWarnings = maapConfig ? maapEffectiveWarnings(maapPreview, maapConfig) : [];
+      const maapHasGap = Boolean(maapPreview?.segments?.some(seg => maapSegmentKind(seg) !== 'covered'));
+      const stableBlocked = Boolean(maapConfig?.mode === 'stable' && maapPreview?.blocked);
+      const stableNeedsChoice = Boolean(maapConfig?.mode === 'stable' && maapPreview?.requires_choice && !maapPreview?.blocked);
+      const confirmedSkip = opt.baseline_gap_action === 'skip';
+      const maapPlan = maapConfig ? '<div class="maap-confirm-plan' + (maapWarnings.length || maapHasGap || stableBlocked || stableNeedsChoice ? ' has-warning' : '') + '">' +
+        '<div class="maap-confirm-plan-head"><span class="maap-mode-pill ' + (stableBlocked ? 'mode-error' : 'mode-' + esc(maapConfig.mode)) + '">' + esc(MAAP_BASELINE_MODES[maapConfig.mode].label) + (maapConfig.mode === 'stable' ? ' · 人工审核推荐' : '') + '</span>' +
+        '<b>' + esc(maapBaselineSummaryText(maapConfig, maapPreview)) + '</b></div>' +
+        (maapPreview ? renderMAAPSegmentedTimeline(maapPreview, maapConfig, {compact: true}) : '<div class="maap-card-meta">正在核对基线分段预览…</div>') +
+        (maapConfig.mode === 'stable' ? '<div class="maap-card-meta">科学质量优先 · 推荐表人工审核 · 绝不自动换版' + (maapPreview?.reviewed_on ? ' · 审核日期 ' + esc(maapPreview.reviewed_on) : '') + '</div>' : '') +
+        (maapPreview?.reason ? '<div class="maap-preview-reason">' + esc(maapPreview.reason) + '</div>' : '') +
+        (stableBlocked ? '<div class="maap-alert danger" role="alert"><span class="maap-alert-text">当前时段稳定业务禁止下单，请返回改选统一基线或最新基线。</span></div>' : '') +
+        (stableNeedsChoice ? '<div class="maap-choice-panel"><span>缺失或未收录日期不会自动换版。' + (confirmedSkip ? '已确认仅下载推荐基线，缺失跳过：' : '请确认跳过缺失，或返回改选模式：') + '</span>' +
+          '<label class="maap-gap-confirm"><input type="checkbox" data-maap-confirm-gap-skip="' + esc(product.product_key) + '"' + (confirmedSkip ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label></div>' : '') +
+        (maapWarnings.length ? '<ul class="maap-warning-list">' + maapWarnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
+        '</div>' : '';
       return '<li><strong>' + esc([product.satellite, product.data_type, version && !shared ? (product.source_id === 'earthcare' ? '目录版本 ' : '版本 ') + version : ''].filter(Boolean).join(' · ')) +
       '</strong><span>' + esc(shared ? downloadCommonProductName(product) : downloadProductName(product)) + '</span><span>' + esc(downloadEntryPeriod(entry)) + '</span>' +
       (channel ? '<span>' + esc([channel, settings?.relatedCollections ? '同产品各集合' : earthcareCollectionOption(product)].filter(Boolean).join(' · ')) + '</span>' : '') +
       '<span>' + esc(entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone)) +
       (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') +
-      (tip ? ' · 处理基线 ' + esc(tip.label) : '') +
       (settings?.processingVersion ? ' · 处理版本 ' + esc(settings.processingVersion) : '') +
-      '</span>' + (tip ? '<span class="dl-advice' + (tip.warning ? ' caution' : '') + '">' + esc(tip.text) + '</span>' : '') +
+      '</span>' + maapPlan +
       '<span class="download-confirm-product-capacity">正在估算容量…</span>' +
       (entry.granules?.length ? '<details><summary>场景明细</summary><div class="download-confirm-granules">' + entry.granules.map(item => '<div>' + esc(downloadGranuleTime(item.start, entry.zone)) + '</div>').join('') + '</div></details>' : '') + '</li>'; }).join('') + '</ul>';
 }
@@ -5976,6 +7199,7 @@ async function confirmDownloadSubmission() {
   const snapshot = state.downloads.confirmation;
   const button = $('#dl-confirm-submit');
   if (!snapshot || state.downloads.submitting || button.disabled || !$('#download-confirm').open) return;
+  if (!updateConfirmSubmitState(snapshot)) return;
   const confirmLabel = button.textContent;
   state.downloads.submitting = true;
   for (const id of ['dl-confirm-submit', 'dl-confirm-cancel', 'dl-confirm-close', 'dl-submit']) $('#' + id).disabled = true;
@@ -5997,11 +7221,24 @@ async function confirmDownloadSubmission() {
     state.downloads.page = 1;
     loadDownloads(true);
   } catch (error) {
+    if (error.status === 409) {
+      snapshot.baselineStale = true;
+      for (const entry of snapshot.entries) {
+        if (entry.maapConfig) {
+          discardMAAPPreview(entry.product.product_key);
+          entry.maapPreview = null;
+          delete snapshot.payload.options[entry.product.product_key]?.baseline_revision;
+          delete snapshot.payload.options[entry.product.product_key]?.baseline_gap_action;
+        }
+      }
+      renderDownloadSelection();
+    }
     $('#dl-confirm-error').textContent = '提交失败：' + error.message;
   } finally {
     state.downloads.submitting = false;
     for (const id of ['dl-confirm-submit', 'dl-confirm-cancel', 'dl-confirm-close']) $('#' + id).disabled = false;
     button.textContent = confirmLabel;
+    if (state.downloads.confirmation === snapshot) updateConfirmSubmitState(snapshot);
     $('#dl-submit').disabled = selectedDownloadProducts().length === 0;
   }
 }
@@ -6104,8 +7341,13 @@ function downloadTaskDetails(task) {
       const zone = ['daily','composite','monthly','annual'].includes(item.time_profile?.kind) ? 'UTC' : state.downloads.displayZone;
       const scenes = Object.entries(item.selection?.scenes || {}).map(([day, times]) =>
         times.map(time => downloadTimestamp(day + 'T' + time + ':00Z', state.downloads.displayZone)).join(' / ')).join('；');
+      const baselineLabel = item.selection?.baseline_mode === 'latest' ? '最新基线'
+        : item.selection?.baseline_mode === 'uniform' ? '统一基线' + (item.selection.processing_baselines?.length ? ' ' + item.selection.processing_baselines.join('、') : '')
+        : item.selection?.baseline_mode === 'stable' ? '稳定业务' + (item.selection.processing_baselines?.length ? ' ' + item.selection.processing_baselines.join(' → ') : '') + (item.selection.baseline_gap_action === 'skip' ? '（缺失跳过）' : '')
+        : item.selection?.processing_baseline ? '处理基线 ' + item.selection.processing_baseline
+        : item.selection?.allowed_baselines?.length ? '处理基线 ' + item.selection.allowed_baselines.join('、') : '';
       const earthcareDetails = [channel, item.selection?.related_collections ? '同产品各集合' : earthcareCollectionLabel(product),
-        item.selection?.processing_baseline ? '处理基线 ' + item.selection.processing_baseline : item.selection?.allowed_baselines?.length ? '处理基线 ' + item.selection.allowed_baselines.join('、') : '',
+        baselineLabel,
         item.selection?.processing_version ? '处理版本 ' + item.selection.processing_version : ''].filter(Boolean);
       return '<div class="download-queue-child"><div class="download-task-product"><strong>' + esc(name) + '</strong>' +
         (item.product_name && item.product_name !== name ? '<span>' + esc(item.product_name) + '</span>' : '') +
@@ -7710,11 +8952,25 @@ function bind() {
     if (step === '2') $('#dl-submit').click();
   });
   $('#download-submit-form').addEventListener('click', event => {
-    const reset = event.target.closest('[data-maap-auto]');
-    if (reset) {
-      const key = reset.dataset.maapAuto;
-      changeDownloadProductOption(key, 'processing-baseline', '');
-      [...document.querySelectorAll('[data-maap-key]')].find(n => n.dataset.maapKey === key)?.focus({preventScroll:true});
+    const sw = event.target.closest('[data-maap-switch]');
+    if (sw) {
+      const targetMode = sw.dataset.maapSwitch;
+      const key = sw.dataset.maapSwitchKey;
+      if (targetMode === 'latest') setMAAPProductBaseline(key, {mode: 'latest'});
+      else if (targetMode === 'uniform') openMAAPPicker({dataset: {maapKey: key}}, 'uniform');
+      return;
+    }
+    const retry = event.target.closest('[data-maap-retry]');
+    if (retry) {
+      const key = retry.dataset.maapRetry;
+      discardMAAPPreview(key);
+      syncMAAPPreviews(new Set([key]));
+      updateMAAPCardInPlace(key);
+      return;
+    }
+    const batch = event.target.closest('[data-maap-batch]');
+    if (batch) {
+      openMAAPPicker(batch);
       return;
     }
     const trigger = event.target.closest('[data-maap-key]');
@@ -7778,6 +9034,11 @@ function bind() {
     }
   });
   $('#dl-selected-products').addEventListener('change', event => {
+    const gapSkipKey = event.target.dataset.maapGapSkip;
+    if (gapSkipKey) {
+      setMAAPGapSkip(gapSkipKey, event.target.checked);
+      return;
+    }
     const field = event.target.dataset.optionField;
     const editor = event.target.closest('[data-download-options]');
     if (field && editor) changeDownloadProductOption(editor.dataset.downloadOptions, field, event.target.value, event.target.checked);
@@ -7818,12 +9079,39 @@ function bind() {
   $('#dl-clear-selection').addEventListener('click', () => {
     for (const controller of downloadGranuleRequests.values()) controller.abort();
     downloadGranuleRequests.clear();
+    clearAllMAAPPreviews();
     state.downloads.selectedProducts.clear();
     state.downloads.productOptions = {};
     renderDownloadSelection();
   });
-  for (const id of ['dl-start','dl-end']) $('#' + id).addEventListener('change', renderDownloadSelection);
+  for (const id of ['dl-start','dl-end']) $('#' + id).addEventListener('change', () => {
+    discardAllStaleMAAPPreviews();
+    renderDownloadSelection();
+  });
   $('#download-submit-form').addEventListener('submit', submitDownload);
+  $('#dl-confirm-summary').addEventListener('change', event => {
+    const key = event.target.dataset?.maapConfirmGapSkip;
+    const snapshot = state.downloads.confirmation;
+    if (!key || !snapshot) return;
+    const opt = snapshot.payload.options[key];
+    const entry = snapshot.entries.find(item => item.product.product_key === key);
+    if (!opt || !entry?.maapPreview) return;
+    if (event.target.checked && entry.maapPreview.baseline_mode === 'stable' && entry.maapPreview.requires_choice && !entry.maapPreview.blocked) {
+      opt.baseline_gap_action = 'skip';
+    } else {
+      delete opt.baseline_gap_action;
+    }
+    const saved = state.downloads.productOptions[key];
+    if (saved && saved.baselinePreview?.signature === entry.maapPreview.signature && saved.baselinePreview?.revision === entry.maapPreview.revision) {
+      if (opt.baseline_gap_action === 'skip') {
+        saved.baselineGapConfirm = {action: 'skip', signature: entry.maapPreview.signature, revision: entry.maapPreview.revision};
+      } else {
+        delete saved.baselineGapConfirm;
+      }
+      updateMAAPCardInPlace(key);
+    }
+    updateConfirmSubmitState(snapshot);
+  });
   $('#dl-confirm-submit').addEventListener('click', confirmDownloadSubmission);
   $('#dl-confirm-cancel').addEventListener('click', closeDownloadConfirmation);
   $('#dl-confirm-close').addEventListener('click', closeDownloadConfirmation);

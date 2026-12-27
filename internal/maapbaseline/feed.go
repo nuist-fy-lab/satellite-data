@@ -27,8 +27,6 @@ type Revision struct {
 	ValidFrom  string `json:"valid_from"`
 }
 
-const DownloadLimit = 3
-
 type Period struct {
 	Revision
 	Processor string `json:"processor"`
@@ -42,21 +40,18 @@ type Snapshot struct {
 	Products  map[string][]Revision `json:"products"`
 	Stale     bool                  `json:"stale"`
 }
-type Feed struct{ current atomic.Pointer[Snapshot] }
+type Feed struct {
+	current atomic.Pointer[Snapshot]
+	path    string
+}
 
 func (f *Feed) Snapshot() *Snapshot { return f.current.Load() }
 
 var productCode = regexp.MustCompile(`^[A-Z0-9_]{10}$`)
 var baselineCode = regexp.MustCompile(`^[A-Z]{2}$`)
 
-func parse(page []byte, history map[string][]Period) (map[string][]Revision, error) {
-	var traces []struct {
-		Legend     struct{ Text string } `json:"legendgrouptitle"`
-		Base       []string
-		X          []int64
-		Y          []string
-		CustomData [][]string
-	}
+func chartData(page []byte) (json.RawMessage, error) {
+	var traces json.RawMessage
 	// The document includes Plotly's own source before the final chart call.
 	i := bytes.LastIndex(page, []byte("Plotly.newPlot("))
 	if i < 0 {
@@ -65,6 +60,20 @@ func parse(page []byte, history map[string][]Period) (map[string][]Revision, err
 	_, data, ok := bytes.Cut(page[i:], []byte(","))
 	if !ok || json.NewDecoder(bytes.NewReader(data)).Decode(&traces) != nil {
 		return nil, errors.New("invalid timeline")
+	}
+	return traces, nil
+}
+
+func parse(data []byte, history map[string][]Period) (map[string][]Revision, error) {
+	var traces []struct {
+		Legend     struct{ Text string } `json:"legendgrouptitle"`
+		Base       []string
+		X          []int64
+		Y          []string
+		CustomData [][]string
+	}
+	if err := json.Unmarshal(data, &traces); err != nil {
+		return nil, err
 	}
 	out := map[string][]Revision{}
 	for _, trace := range traces {
@@ -115,8 +124,8 @@ func parse(page []byte, history map[string][]Period) (map[string][]Revision, err
 			return strings.Compare(a.Code, b.Code)
 		})
 		// Some processors can be deployed more than once under the same code.
-		latest := make([]Revision, 0, DownloadLimit)
-		for i := len(revs) - 1; i >= 0 && len(latest) < DownloadLimit; i-- {
+		latest := make([]Revision, 0, len(revs))
+		for i := len(revs) - 1; i >= 0; i-- {
 			if !slices.ContainsFunc(latest, func(r Revision) bool { return r.Code == revs[i].Code }) {
 				latest = append(latest, revs[i])
 			}
@@ -160,8 +169,21 @@ func (f *Feed) refresh(ctx context.Context, client *http.Client, v *validator) e
 	if len(page) > maxBytes {
 		return errors.New("oversized timeline")
 	}
+	data, err := chartData(page)
+	if err != nil {
+		return err
+	}
+	if err := f.publish(data, time.Now().UTC(), false); err != nil {
+		return err
+	}
+	*v = validator{resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")}
+	return nil
+}
+
+func (f *Feed) publish(data []byte, at time.Time, restored bool) error {
+	old := f.Snapshot()
 	history := map[string][]Period{}
-	products, err := parse(page, history)
+	products, err := parse(data, history)
 	if err != nil {
 		return err
 	}
@@ -169,26 +191,38 @@ func (f *Feed) refresh(ctx context.Context, client *http.Client, v *validator) e
 	if len(products) < 30 {
 		return errors.New("incomplete MAAP timeline")
 	}
+	previous := fallback
 	if old != nil {
-		for key := range old.Products {
-			if _, ok := products[key]; !ok {
-				return errors.New("missing MAAP product")
-			}
+		previous = old.Products
+	}
+	for key := range previous {
+		if _, ok := products[key]; !ok {
+			return errors.New("missing MAAP product")
 		}
 	}
-	if old == nil || old.Stale {
+	if !restored && f.path != "" {
+		if err := saveChart(f.path, data); err != nil {
+			return err
+		}
+	}
+	if !restored && (old == nil || old.Stale) {
 		slog.Info("MAAP baseline timeline synchronized", "products", len(products))
 	}
-	f.current.Store(&Snapshot{CheckedAt: time.Now().UTC(), Products: products, History: history})
-	*v = validator{resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")}
+	f.current.Store(&Snapshot{CheckedAt: at, Products: products, History: history, Stale: restored})
 	return nil
 }
 
-func (f *Feed) Run(ctx context.Context) {
+func (f *Feed) Start(ctx context.Context, path string) {
+	f.restore(path)
+	f.path = path
+	go f.run(ctx)
+}
+
+func (f *Feed) run(ctx context.Context) {
 	client := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var v validator
 	for {
-		delay := 5 * time.Minute
+		var delay time.Duration
 		if err := f.refresh(ctx, client, &v); err != nil && ctx.Err() == nil {
 			if old := f.Snapshot(); old != nil && !old.Stale {
 				copy := *old
@@ -196,7 +230,10 @@ func (f *Feed) Run(ctx context.Context) {
 				f.current.Store(&copy)
 			}
 			slog.Warn("MAAP timeline refresh failed; retaining previous selection")
-			delay = time.Minute
+			delay = 30 * time.Minute
+		}
+		if delay == 0 {
+			delay = untilSync(time.Now())
 		}
 		select {
 		case <-ctx.Done():

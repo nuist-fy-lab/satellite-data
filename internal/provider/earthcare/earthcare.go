@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
+	"github.com/nuist-fy-lab/satellite-data/internal/maapbaseline"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
@@ -295,6 +296,7 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 			}
 			granule, ok := featureGranule(feature, key)
 			if !ok || !granule.End.After(q.Start) || !granule.Start.Before(q.End) ||
+				(q.BaselineMode == "stable" && (len(q.AllowedBaselines) == 0 || q.BaselineSchedule.CodeAt(granule.Start.UTC().Format(time.DateOnly)) != processingBaseline(granule))) ||
 				(q.ProcessingBaseline != "" && processingBaseline(granule) != q.ProcessingBaseline) ||
 				(len(q.AllowedBaselines) > 0 && !slices.Contains(q.AllowedBaselines, processingBaseline(granule))) ||
 				(q.ProcessingVersion != "" && granule.Metadata["processing_version"] != q.ProcessingVersion) {
@@ -319,6 +321,18 @@ func (p *Provider) Search(ctx context.Context, q model.Query) ([]model.Granule, 
 		if page.NumberReturned == 0 {
 			break
 		}
+	}
+	// An alternative baseline can arrive on a later page. Old queued
+	// requests with an empty mode retain their original all-matching policy.
+	if q.BaselineMode == "latest" {
+		best := map[string]string{}
+		for _, g := range out {
+			k := maapbaseline.Observation(g.Start, g.ID)
+			best[k] = maapbaseline.Pick(q.AllowedBaselines, []string{best[k], processingBaseline(g)})
+		}
+		out = slices.DeleteFunc(out, func(g model.Granule) bool {
+			return processingBaseline(g) != best[maapbaseline.Observation(g.Start, g.ID)]
+		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
 	return out, nil

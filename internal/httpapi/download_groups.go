@@ -34,15 +34,19 @@ func (s *Server) estimateDownloadTask(w http.ResponseWriter, r *http.Request) {
 }
 
 type downloadProductOptions struct {
-	Start              string               `json:"start"`
-	End                string               `json:"end"`
-	Band               *int                 `json:"band"`
-	Times              *[]string            `json:"times"`
-	Scenes             *map[string][]string `json:"scenes"`
-	GranuleIDs         json.RawMessage      `json:"granule_ids"`
-	RelatedCollections bool                 `json:"related_collections"`
-	ProcessingBaseline string               `json:"processing_baseline"`
-	ProcessingVersion  string               `json:"processing_version"`
+	Start               string               `json:"start"`
+	End                 string               `json:"end"`
+	Band                *int                 `json:"band"`
+	Times               *[]string            `json:"times"`
+	Scenes              *map[string][]string `json:"scenes"`
+	GranuleIDs          json.RawMessage      `json:"granule_ids"`
+	RelatedCollections  bool                 `json:"related_collections"`
+	BaselineMode        string               `json:"baseline_mode"`
+	ProcessingBaselines []string             `json:"processing_baselines"`
+	BaselineGapAction   string               `json:"baseline_gap_action"`
+	BaselineRevision    string               `json:"baseline_revision"`
+	ProcessingBaseline  string               `json:"processing_baseline"`
+	ProcessingVersion   string               `json:"processing_version"`
 }
 
 func parseGranuleIDs(raw json.RawMessage) ([]string, error) {
@@ -185,6 +189,7 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 		}
 		selection, err := s.store.DownloadSelection(source, key, downloadfilter.Selection{
 			Band: band, Times: times, Scenes: scenes, GranuleIDs: granuleIDs,
+			BaselineMode: options.BaselineMode, ProcessingBaselines: options.ProcessingBaselines, BaselineRevision: options.BaselineRevision, BaselineGapAction: options.BaselineGapAction,
 			RelatedCollections: options.RelatedCollections, ProcessingBaseline: options.ProcessingBaseline, ProcessingVersion: options.ProcessingVersion,
 		})
 		if err != nil {
@@ -223,6 +228,10 @@ func (s *Server) submitDownloadTask(w http.ResponseWriter, r *http.Request, task
 		owner = "local"
 	}
 	group, created, err := s.store.EnqueueDownloadGroup(r.Context(), owner, start, end, specs)
+	if errors.Is(err, state.ErrBaselineChanged) || errors.Is(err, state.ErrBaselineChoice) {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -273,4 +282,46 @@ func (s *Server) downloadGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"groups": items})
+}
+
+func (s *Server) previewMAAP(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.orderUser(w, r); !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		Product string   `json:"product_key"`
+		Start   string   `json:"start"`
+		End     string   `json:"end"`
+		Mode    string   `json:"baseline_mode"`
+		Codes   []string `json:"processing_baselines"`
+		Related bool     `json:"related_collections"`
+	}
+	if err := decodeRequestJSON(w, r, &req); err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	start, err := parseTime(req.Start)
+	until, endErr := parseTime(req.End)
+	if err != nil || endErr != nil || !until.After(start) {
+		writeError(w, 400, errors.New("invalid UTC interval"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	products, err := s.store.DownloadTaskProductsByKey(ctx, []string{req.Product})
+	if err != nil {
+		writeError(w, 503, errors.New("目录暂不可用"))
+		return
+	}
+	if len(products) != 1 || products[0].ProductKey != req.Product || products[0].SourceID != "earthcare" {
+		writeError(w, 400, errors.New("请选择 EarthCARE MAAP 产品"))
+		return
+	}
+	p, _, err := s.store.PreviewMAAP(ctx, req.Product, start, until, downloadfilter.Selection{BaselineMode: req.Mode, ProcessingBaselines: req.Codes, RelatedCollections: req.Related})
+	if err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
 }

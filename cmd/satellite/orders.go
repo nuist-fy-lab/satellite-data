@@ -43,7 +43,12 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 	end := set.String("end", "", "last UTC date (inclusive for submit; exclusive for create)")
 	day := set.String("day", "", "one UTC date")
 	band := set.Int("band", 0, "band for products with a band profile")
-	baseline := set.String("processing-baseline", "", "EarthCARE processing baseline, such as BA or BC")
+	baselineMode := set.String("baseline-mode", "", "MAAP: latest, uniform or stable")
+	preview := set.Bool("preview-baselines", false, "print one MAAP preview without placing an order")
+	revision := set.String("baseline-revision", "", "revision from the single-product preview")
+	gapAction := set.String("baseline-gap-action", "", "stable: skip missing observations after reviewing preview")
+	var baselines commaValues
+	set.Var(&baselines, "processing-baseline", "MAAP baseline codes, repeat or separate with commas (uniform)")
 	related := set.Bool("related-collections", false, "include other access collections for the selected EarthCARE product")
 	hourly := set.Bool("hourly", false, "select every UTC hour")
 	jsonOutput := set.Bool("json", false, "print JSON")
@@ -138,9 +143,35 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 			times = append(times, fmt.Sprintf("%02d:00", hour))
 		}
 	}
+	if *preview || *revision != "" || *baselineMode == "stable" {
+		if len(products) > 1 || !strings.Contains(key, "_MAAP:") {
+			return errors.New("baseline preview and revision require one MAAP product")
+		}
+		if *baselineMode == "" {
+			*baselineMode = "latest"
+			if len(baselines) > 0 {
+				*baselineMode = "uniform"
+			}
+		}
+		if *preview && (*revision != "" || *gapAction != "") {
+			return errors.New("do not combine preview with order confirmation")
+		}
+		if !*preview && *baselineMode == "stable" && *revision == "" {
+			return errors.New("run --preview-baselines first, then supply --baseline-revision")
+		}
+	}
 	requested := downloadfilter.Selection{
+		BaselineRevision: *revision, BaselineGapAction: *gapAction,
 		Band: *band, Times: times, Scenes: scenes,
-		RelatedCollections: *related, ProcessingBaseline: *baseline,
+		RelatedCollections: *related, BaselineMode: *baselineMode,
+	}
+	if len(baselines) == 1 && *baselineMode == "" {
+		requested.ProcessingBaseline = baselines[0]
+	} else if len(baselines) > 0 {
+		if requested.BaselineMode == "" {
+			requested.BaselineMode = "uniform"
+		}
+		requested.ProcessingBaselines = baselines
 	}
 	selection, err := requested.Normalize(sourceID, key)
 	if err != nil {
@@ -198,8 +229,30 @@ func (c *client) dataOrder(args []string, inclusive bool) error {
 	if selection.RelatedCollections {
 		collectionOptions["related_collections"] = true
 	}
+	if selection.BaselineMode != "" {
+		collectionOptions["baseline_mode"] = selection.BaselineMode
+	}
+	if len(selection.ProcessingBaselines) > 0 {
+		collectionOptions["processing_baselines"] = selection.ProcessingBaselines
+	}
 	if selection.ProcessingBaseline != "" {
 		collectionOptions["processing_baseline"] = selection.ProcessingBaseline
+	}
+	if *preview {
+		collectionOptions["product_key"] = key
+		collectionOptions["start"] = startValue
+		collectionOptions["end"] = endValue
+		var result json.RawMessage
+		if err := c.post("/api/v1/downloads/maap-baselines/preview", collectionOptions, &result); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	if *revision != "" {
+		collectionOptions["baseline_revision"] = *revision
+	}
+	if *gapAction != "" {
+		collectionOptions["baseline_gap_action"] = *gapAction
 	}
 	body := map[string]any{
 		"start": startValue, "end": endValue,

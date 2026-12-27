@@ -64,6 +64,24 @@ func TestRelatedCollectionsPreserveProcessingBaselineAndShareIdenticalAssets(t *
 	if err != nil || len(result) != 1 || processingBaseline(result[0]) != "BC" {
 		t.Fatalf("latest two: %+v %v", result, err)
 	}
+	query.AllowedBaselines = []string{"BA", "BC"}
+	query.BaselineMode = "latest"
+	result, err = p.Search(t.Context(), query)
+	if err != nil || len(result) != 1 || processingBaseline(result[0]) != "BC" {
+		t.Fatalf("newest per frame: %+v %v", result, err)
+	}
+	query.BaselineMode = "stable"
+	query.BaselineSchedule = model.BaselineSchedule{{From: "2025-01-01", Code: "BA"}, {From: "2026-07-13", Code: "BC"}}
+	result, err = p.Search(t.Context(), query)
+	if err != nil || len(result) != 1 || processingBaseline(result[0]) != "BA" {
+		t.Fatalf("stable per frame: %+v %v", result, err)
+	}
+	query.BaselineSchedule[0].Code = "BD"
+	result, err = p.Search(t.Context(), query)
+	if err != nil || len(result) != 0 {
+		t.Fatalf("unexpected fallback: %+v %v", result, err)
+	}
+	query.BaselineMode = ""
 	query.AllowedBaselines = nil
 	result, err = p.Search(t.Context(), query)
 	if err != nil || len(result) != 2 {

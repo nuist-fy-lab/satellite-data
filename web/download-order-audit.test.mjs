@@ -32,7 +32,10 @@ test('grouped EarthCARE collections keep source and baseline choices in the orde
   await h.context.submitDownload({preventDefault() {}});
   const option = h.run(`state.downloads.confirmation.payload.options['${calval}']`);
   assert.equal(option.related_collections, true);
-  assert.equal(option.processing_baseline, 'BC');
+  assert.equal(option.baseline_mode, 'uniform');
+  assert.deepEqual([...option.processing_baselines], ['BC']);
+  assert.equal(option.processing_baseline, undefined);
+  assert.match(option.baseline_revision, /^rev-uniform-BC-/);
 });
 
 test('verified EarthCARE access aliases share one card but CALIPSO releases remain selectable', async () => {
@@ -84,7 +87,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.match(filters, /分发渠道.*ESA MAAP.*JAXA G-Portal/);
   assert.match(filters, /访问集合.*16042001.*Cal\/Val · EarthCAREL2InstChecked_MAAP/);
   assert.match(filters, /目录版本.*value="2\.0".*value="4\.0"/);
-  assert.match(filters, /处理基线<\/span><button[^>]*aria-haspopup="dialog"[^>]*data-maap-key=""/);
+  assert.match(filters, /可用基线<\/span><button[^>]*aria-haspopup="dialog"[^>]*data-maap-key=""/);
   assert.match(filters, /处理版本<select[^>]*>.*value="vCb"/);
   h.context.selectDownloadProduct(open, true);
   h.run("state.downloads.filters.version=new Set(['2.0']);");
@@ -101,21 +104,29 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.doesNotMatch(h.element('#dl-product-results').innerHTML, /EarthCAREL2Validated_MAAP/);
   h.context.selectDownloadResults(true);
   assert.deepEqual([...h.run('state.downloads.selectedProducts')], [calval]);
+  // Selecting under a catalog baseline filter must NOT override the order mode from latest.
+  assert.equal(h.run(`maapBaselineConfig(state.downloads.catalog[1]).mode`), 'latest');
+  h.context.setMAAPProductBaseline(calval, {mode: 'uniform', baselines: ['CB']});
   h.run('state.downloads.filters.collection.clear()');
   h.context.changeDownloadBaseline('BD');
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [open]);
-  assert.equal(h.run('state.downloads.productOptions[state.downloads.catalog[1].product_key].processingBaseline'), 'CB');
+  assert.deepEqual([...h.run(`maapBaselineConfig(state.downloads.catalog[1]).validBaselines`)], ['CB']);
   h.context.changeDownloadBaseline('');
-  assert.match(h.element('#dl-selected-products').innerHTML, /data-maap-key="earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B"[^>]*>.*<b>CB<\/b>/);
+  assert.match(h.element('#dl-selected-products').innerHTML, /data-maap-key="earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B"/);
+  assert.match(h.element('#dl-selected-products').innerHTML, /统一基线.*CB/);
   h.element('#dl-start').value = h.element('#dl-end').value = '2026-01-01';
   await h.context.submitDownload({preventDefault() {}});
   const options = h.run(`state.downloads.confirmation.payload.options['${calval}']`);
-  assert.equal(options.processing_baseline, 'CB');
+  assert.equal(options.baseline_mode, 'uniform');
+  assert.deepEqual([...options.processing_baselines], ['CB']);
+  assert.equal(options.processing_baseline, undefined);
   assert.equal(options.related_collections, undefined);
   assert.match(h.element('#dl-confirm-summary').innerHTML, /ESA MAAP · Cal\/Val · EarthCAREL2InstChecked_MAAP/);
-  assert.match(h.element('#dl-confirm-summary').innerHTML, /处理基线 CB/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /统一基线.*CB/);
   assert.match(h.context.downloadTaskDetails({downloads:[{source_id:'earthcare',collection_id:calval,
-    selection:options}]}), /ESA MAAP · Cal\/Val · 处理基线 CB/);
+    selection:options}]}), /ESA MAAP · Cal\/Val · 统一基线 CB/);
+  assert.match(h.context.downloadTaskDetails({downloads:[{source_id:'earthcare',collection_id:calval,
+    selection:{processing_baseline:'CB'}}]}), /ESA MAAP · Cal\/Val · 处理基线 CB/);
   h.run("state.downloads.filters.distributor=new Set(['JAXA G-Portal']);");
   h.context.refreshDownloadFilters();
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [jaxa]);
@@ -232,16 +243,34 @@ test('catalog and history retry interrupted reads once', async () => {
 });
 
 function harness() {
-  const nodes = new Map(), requests = [];
+  const nodes = new Map(), requests = [], previewRequests = [];
   const element = key => {
-    if (!nodes.has(key)) nodes.set(key, {value:'', innerHTML:'', textContent:'', disabled:false,
+    if (!nodes.has(key)) nodes.set(key, {value:'', innerHTML:'', textContent:'', disabled:false, hidden:false, dataset:{},
       classList:{add(){},remove(){},toggle(){},contains(){return false;}},
-      querySelectorAll(){return [];}, addEventListener(){}, showModal(){this.open=true;}, close(){this.open=false;}});
+      querySelector(){return null;}, querySelectorAll(){return [];}, addEventListener(){},
+      setAttribute(){}, getAttribute(){return null;}, focus(){}, scrollIntoView(){},
+      showModal(){this.open=true;}, close(){this.open=false;}});
     return nodes.get(key);
   };
   const context = vm.createContext({document:{querySelector:element,querySelectorAll:()=>[]},
     window:{addEventListener(){}}, localStorage:{getItem(){return null;},setItem(){}},
     fetch:async (url,options={}) => {
+      if (url === '/api/v1/downloads/maap-baselines/preview') {
+        const body = JSON.parse(options.body);
+        previewRequests.push(body);
+        const baselines = body.baseline_mode === 'uniform' ? (body.processing_baselines || []) : ['BD'];
+        return {ok:true,json:async()=>({
+          baseline_mode:body.baseline_mode,
+          processing_baselines:body.baseline_mode === 'uniform' ? baselines : (body.baseline_mode === 'stable' ? ['BD'] : []),
+          segments:[{start:body.start,end:body.end,baselines,missing:[]}],
+          warnings:[],
+          requires_choice:false,
+          blocked:false,
+          reviewed_on:body.baseline_mode === 'stable' ? '2026-12-27' : '',
+          revision:`rev-${body.baseline_mode}-${baselines.join('-') || 'def'}-${body.related_collections ? 'rel' : 'one'}-${body.start.slice(0,10)}-${body.end.slice(0,10)}`,
+          reason:body.baseline_mode === 'stable' ? '科学质量优先，人工审核推荐' : '按所选策略匹配',
+        })};
+      }
       if (url === '/api/v1/download-tasks/estimate') {
         const {products} = JSON.parse(options.body);
         return {ok:true,json:async()=>({estimated_bytes:products.length * 1000, products:products.map(product=>({product,bytes:1000,basis:'official_samples'}))})};
@@ -252,7 +281,7 @@ function harness() {
     AbortController,setTimeout,clearTimeout,console});
   vm.runInContext(app,context);
   vm.runInContext('loadDownloads = () => {}',context);
-  return {context,element,requests,run:source=>vm.runInContext(source,context)};
+  return {context,element,requests,previewRequests,run:source=>vm.runInContext(source,context)};
 }
 
 test('shared controls require matching instrument, scan cadence and complete band definitions', () => {
@@ -723,75 +752,514 @@ test('download egress separates proxy protocols from per-source throughput and r
     [['vwan7 · Hysteria2', 2, '轮询份额 3/6']]);
 });
 
-test('MAAP dialog refreshes the product window and pins an explicit choice', async () => {
+test('MAAP dialog filter mode refreshes all official available baselines without altering order mode', async () => {
   const h = harness();
   const key = 'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B';
-  const product = {source_id:'earthcare', product_key:key, data_type:'ACM_CAP_2B', processing_baselines:['BA','BC'],time_profile:{kind:'observation'}};
-  const feed = {checked_at:'2026-12-26T04:00:00Z',products:{ACM_CAP_2B:[
+  const product = {source_id:'earthcare', product_key:key, data_type:'ACM_CAP_2B', processing_baselines:['BA','BC'], time_profile:{kind:'observation'}};
+  const feed = {checked_at:'2026-12-26T04:00:00Z', products:{ACM_CAP_2B:[
+    {code:'AA',deployment:'2024-09-01',valid_from:'2024-07-25'},
+    {code:'BA',deployment:'2025-07-08',valid_from:'2024-07-25'},
     {code:'BC',deployment:'2025-11-18',valid_from:'2025-11-18'},
-    {code:'BD',deployment:'2026-11-25',valid_from:'2024-07-25'}]}};
+    {code:'BD',deployment:'2026-11-25',valid_from:'2026-11-25'}]}};
   h.context.fetch = async url => {
-    assert.equal(url,'/api/v1/downloads/maap-baselines');
-    return {ok:true,json:async()=>feed};
+    assert.equal(url, '/api/v1/downloads/maap-baselines');
+    return {ok:true, json:async()=>feed};
   };
   h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
-  const list=h.element('#maap-choices');
-  list.querySelector=()=>null;
-  h.element('#maap-close').focus=()=>{};
-  h.context.openMAAPPicker({dataset:{maapKey:key}});
-  assert.equal(h.element('#maap-picker').open,true);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.match(list.innerHTML,/data-maap-code="BD".*部署 2026-11-25 · 官方观测起始日 2024-07-25.*最新.*data-maap-code="BC"/);
-  assert.doesNotMatch(list.innerHTML,/data-maap-code="BA"/);
+  const list = h.element('#maap-choices');
+  h.context.openMAAPPicker({dataset:{maapKey:''}});
+  assert.equal(h.element('#maap-picker').open, true);
+  assert.equal(h.element('#maap-order-panel').hidden, true);
+  assert.equal(list.hidden, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(list.innerHTML, /data-maap-code="BD".*部署 2026-11-25 · 官方观测起始日 2026-11-25.*最新.*data-maap-code="BC".*data-maap-code="BA".*data-maap-code="AA"/);
+  assert.doesNotMatch(list.innerHTML, /自动|近三版|最近三版|最多三版/);
   list.onclick({target:{closest:()=>({dataset:{maapCode:'BD'}})}});
-  assert.equal(h.element('#maap-picker').open,false);
-  assert.equal(h.run(`state.downloads.productOptions['${key}'].processingBaseline`),'BD');
-  const alias = {...product,product_key:key.replace('Validated','InstChecked')};
-  const choices=h.context.maapChoiceList([product,alias],feed,'BC',false,'acm');
-  assert.equal((choices.match(/data-maap-code="BC"/g)||[]).length,1);
-  assert.match(choices,/data-maap-code="BC" aria-pressed="true"/);
-  assert.match(h.context.maapChoiceList([product],feed,'',true,'xyz'),/没有匹配/);
+  assert.equal(h.element('#maap-picker').open, false);
+  assert.equal(h.context.selectedDownloadBaseline(), 'BD');
+  assert.equal(h.run(`maapBaselineConfig(state.downloads.catalog[0]).mode`), 'latest');
+  const alias = {...product, product_key:key.replace('Validated','InstChecked')};
+  const choices = h.context.maapChoiceList([product,alias], feed, 'BC', 'acm');
+  assert.equal((choices.match(/data-maap-code="BC"/g) || []).length, 1);
+  assert.match(choices, /data-maap-code="BC" aria-pressed="true"/);
+  assert.match(h.context.maapChoiceList([product], feed, '', 'xyz'), /没有匹配/);
 });
 
-test('MAAP deployment bars include history but only the latest three available codes can be ordered', () => {
+test('MAAP deployment timeline preserves history and exposes all official available baselines', () => {
   const h = harness();
   const periods = ['AA','AB','AC','AD','AE'].map((code,i) => ({
     code, deployment:'2025-0'+(i+1)+'-01', end:'2025-0'+(i+2)+'-01', valid_from:'2024-07-25',
     processor:'AC', version:'1.0', available:i!==1
   }));
-  const feed = {products:{ACM_CAP_2B:periods.slice(-3)},history:{ACM_CAP_2B:periods}};
+  const feed = {products:{ACM_CAP_2B:periods.filter(p=>p.available)}, history:{ACM_CAP_2B:periods}};
   const types = new Set(['ACM_CAP_2B','AUX_OTH_1D']);
   const chart = h.context.maapTimeline(types, feed, 'acm');
-  assert.equal(chart.end,'2025-06-01');
-  assert.equal((chart.html.match(/class="pick"/g)||[]).length,3);
-  assert.match(chart.html,/class="off" aria-label="ACM_CAP_2B  ·  AB/);
-  assert.match(chart.html,/class="past" aria-label="ACM_CAP_2B  ·  AA/);
-  assert.equal(h.context.maapTimeline(types,feed,'xyz'),null);
-  const options = h.context.maapChoiceList([{product_key:'earthcare:X_MAAP:ACM_CAP_2B'}],feed,'',true);
-  assert.match(options,/最近三版.*data-maap-code="AE".*data-maap-code="AD".*data-maap-code="AC"/);
-  assert.doesNotMatch(options,/data-maap-code="A[AB]"/);
+  assert.equal(chart.end, '2025-06-01');
+  assert.equal((chart.html.match(/class="pick"/g) || []).length, 4);
+  assert.match(chart.html, /class="off" aria-label="ACM_CAP_2B  ·  AB/);
+  assert.match(chart.html, /class="pick" aria-label="ACM_CAP_2B  ·  AA/);
+  assert.equal(h.context.maapTimeline(types, feed, 'xyz'), null);
+  const options = h.context.maapChoiceList([{source_id:'earthcare', product_key:'earthcare:X_MAAP:ACM_CAP_2B'}], feed, '');
+  assert.match(options, /data-maap-code="AE".*data-maap-code="AD".*data-maap-code="AC".*data-maap-code="AA"/);
+  assert.doesNotMatch(options, /自动|近三版|最近三版|最多三版|data-maap-code="AB"/);
 });
 
-test('MAAP guidance explains a partial year, keeps the manual choice and allows returning to automatic', () => {
+test('MAAP default latest mode omits processing_baselines and legacy processing_baseline', async () => {
   const h = harness();
   const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
-  const product = {source_id:'earthcare',product_key:key,processing_baselines:['BA','BC','BD'],time_profile:{kind:'observation'}};
-  const feed = {products:{AC__TC__2B:[
-    {code:'BA',valid_from:'2024-07-25'}, {code:'BC',valid_from:'2025-11-18'}, {code:'BD',valid_from:'2026-11-25'}]}};
-  h.run(`maapFeed=${JSON.stringify(feed)};state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', processing_baselines:['AA','BA','BC','BD'], time_profile:{kind:'observation'}};
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2025-01-01';
+  h.element('#dl-end').value = '2025-12-31';
   h.context.renderDownloadSelection();
-  assert.match(h.element('#dl-next').textContent,/起止日期/);
-  h.element('#dl-start').value='2025-01-01';
-  h.element('#dl-end').value='2025-12-31';
-  h.context.changeDownloadProductOption(key,'processing-baseline','BC');
-  const html=h.element('#dl-selected-products').innerHTML;
-  assert.match(html,/2025-01-01 至 2025-11-17.*尝试 BA.*改为自动/);
-  assert.equal(h.context.downloadSettings(product).processingBaseline,'BC');
-  const range = h.context.downloadProductInterval(product,h.context.downloadSettings(product));
-  const choices = h.context.maapChoiceList([product],feed,'BC',true,'',range);
-  assert.match(choices,/BD.*早于起始日.*BC.*可能缺前段/);
-  h.context.changeDownloadProductOption(key,'processing-baseline','');
-  assert.match(h.element('#dl-selected-products').innerHTML,/可能匹配 BA、BC.*多个版本/);
-  assert.match(h.element('#dl-next').textContent,/官方时间线.*预览后再确认提交/);
-  assert.equal(h.context.maapAdvice({...product,product_key:'earthcare:GPortal:AC__TC__2B'},{}),null);
+  await new Promise(resolve => setImmediate(resolve));
+  const card = h.element('#dl-selected-products').innerHTML;
+  assert.match(card, /最新基线/);
+  assert.doesNotMatch(card, /自动|近三版|最近三版|最多三版/);
+  assert.equal(h.previewRequests.length, 1);
+  assert.deepEqual(h.previewRequests[0], {
+    product_key:key,
+    start:'2025-01-01T00:00:00.000Z',
+    end:'2026-01-01T00:00:00.000Z',
+    baseline_mode:'latest',
+    related_collections:false,
+  });
+  await h.context.submitDownload({preventDefault(){}});
+  const option = h.run(`state.downloads.confirmation.payload.options['${key}']`);
+  assert.equal(option.baseline_mode, 'latest');
+  assert.equal(option.processing_baselines, undefined);
+  assert.equal(option.processing_baseline, undefined);
+  assert.equal(option.baseline_revision, 'rev-latest-BD-one-2025-01-01-2026-01-01');
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /最新基线/);
+});
+
+test('MAAP uniform multi-select warns on missing, empty, and unknown segments and blocks empty submit', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', processing_baselines:['AA','BA','BC','BD'], time_profile:{kind:'observation'}};
+  const origFetch = h.context.fetch;
+  h.context.fetch = async (url, options) => {
+    if (url === '/api/v1/downloads/maap-baselines/preview') {
+      const body = JSON.parse(options.body);
+      h.previewRequests.push(body);
+      return {ok:true, json:async()=>({
+        baseline_mode:'uniform',
+        processing_baselines:body.processing_baselines,
+        segments:[
+          {start:'2025-01-01T00:00:00Z', end:'2025-06-01T00:00:00Z', baselines:[], missing:['BC','BD']},
+          {start:'2025-06-01T00:00:00Z', end:'2025-11-18T00:00:00Z', baselines:['BC'], missing:['BD']},
+          {start:'2025-11-18T00:00:00Z', end:'2026-01-01T00:00:00Z', baselines:[], missing:[], unknown:true},
+        ],
+        warnings:['2025-01-01 至 2025-05-31 无所选基线文件'],
+        revision:'rev-gap-1',
+        reason:'严格匹配 BC、BD，不回退至 AA/BA',
+      })};
+    }
+    return origFetch(url, options);
+  };
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2025-01-01';
+  h.element('#dl-end').value = '2025-12-31';
+
+  h.context.setMAAPProductBaseline(key, {mode:'uniform', baselines:[]});
+  await h.context.submitDownload({preventDefault(){}});
+  assert.match(h.element('#dl-submit-status').textContent, /至少需勾选 1 个基线/);
+  assert.equal(h.run('state.downloads.confirmation'), null);
+
+  h.context.setMAAPProductBaseline(key, {mode:'uniform', baselines:['AA','BA','BC','BD']});
+  await new Promise(resolve => setImmediate(resolve));
+  const card = h.element('#dl-selected-products').innerHTML;
+  assert.match(card, /统一基线/);
+  assert.match(card, /AA、BA、BC、BD/);
+  assert.match(card, /seg-empty/);
+  assert.match(card, /seg-partial/);
+  assert.match(card, /seg-unknown/);
+  assert.match(card, /绝不自动补其他基线/);
+  assert.match(card, /未收录/);
+
+  await h.context.submitDownload({preventDefault(){}});
+  const opt = h.run(`state.downloads.confirmation.payload.options['${key}']`);
+  assert.equal(opt.baseline_mode, 'uniform');
+  assert.deepEqual([...opt.processing_baselines], ['AA','BA','BC','BD']);
+  assert.equal(opt.processing_baseline, undefined);
+  assert.equal(opt.baseline_revision, 'rev-gap-1');
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /绝不自动补其他基线/);
+});
+
+test('MAAP stable mode follows reviewed principles and omits processing_baselines', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', processing_baselines:['BA','BC','BD'], time_profile:{kind:'observation'}};
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2025-07-01';
+  h.element('#dl-end').value = '2025-10-01';
+  h.context.setMAAPProductBaseline(key, {mode:'stable'});
+  await new Promise(resolve => setImmediate(resolve));
+  const card = h.element('#dl-selected-products').innerHTML;
+  assert.match(card, /稳定业务 · 人工审核推荐/);
+  assert.match(card, /科学质量优先 · 推荐表人工审核 · 绝不自动换版/);
+  assert.match(card, /2026-12-27/);
+  assert.doesNotMatch(card, /60\s*天/);
+  assert.equal(h.previewRequests[0].processing_baselines, undefined);
+  assert.equal(h.previewRequests[0].related_collections, false);
+  await h.context.submitDownload({preventDefault(){}});
+  const opt = h.run(`state.downloads.confirmation.payload.options['${key}']`);
+  assert.equal(opt.baseline_mode, 'stable');
+  assert.equal(opt.processing_baselines, undefined);
+  assert.equal(opt.processing_baseline, undefined);
+  assert.equal(opt.baseline_gap_action, undefined);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /科学质量优先 · 推荐表人工审核 · 绝不自动换版/);
+  assert.match(h.context.downloadTaskDetails({downloads:[{source_id:'earthcare',collection_id:key,
+    selection:{baseline_mode:'stable',processing_baselines:['BC','BD'],baseline_gap_action:'skip'}}]}), /稳定业务 BC → BD（缺失跳过）/);
+});
+
+test('MAAP discards stale previews on date, timezone, and mode changes and ignores out-of-order responses', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', processing_baselines:['BA','BC','BD'], time_profile:{kind:'observation'}};
+  const pending = [];
+  h.context.fetch = (url, options) => {
+    if (url === '/api/v1/downloads/maap-baselines/preview') {
+      const body = JSON.parse(options.body);
+      h.previewRequests.push(body);
+      return new Promise(resolve => pending.push({body, resolve}));
+    }
+    return Promise.resolve({ok:true, json:async()=>({estimated_bytes:1000, products:[{product:key, bytes:1000, basis:'official_samples'}]})});
+  };
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2025-01-01';
+  h.element('#dl-end').value = '2025-01-31';
+  h.context.renderDownloadSelection();
+  // Change range before first preview finishes -> triggers second request and aborts first
+  h.element('#dl-end').value = '2025-02-28';
+  h.context.discardAllStaleMAAPPreviews();
+  h.context.renderDownloadSelection();
+  assert.equal(pending.length, 2);
+  pending[1].resolve({ok:true, json:async()=>({
+    baseline_mode:'latest', processing_baselines:[], segments:[{start:pending[1].body.start,end:pending[1].body.end,baselines:['BC'],missing:[]}],
+    warnings:[], revision:'rev-feb', reason:'二月范围',
+  })});
+  await new Promise(resolve => setImmediate(resolve));
+  pending[0].resolve({ok:true, json:async()=>({
+    baseline_mode:'latest', processing_baselines:[], segments:[{start:pending[0].body.start,end:pending[0].body.end,baselines:['BA'],missing:[]}],
+    warnings:[], revision:'rev-jan-stale', reason:'过期响应',
+  })});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselinePreview.revision`), 'rev-feb');
+
+  // Timezone change shifts UTC half-open interval -> discards rev-feb immediately
+  h.context.setDownloadTimezone('BJT');
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselinePreview`), undefined);
+  assert.equal(pending.length, 3);
+  assert.equal(pending[2].body.start, '2024-12-31T16:00:00.000Z');
+
+  // Mode change discards preview immediately
+  h.context.setMAAPProductBaseline(key, {mode:'stable'});
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselinePreview`), undefined);
+
+  // Custom date override discards preview immediately
+  h.context.changeDownloadProductOption(key, 'start', '2025-02-01T00:00');
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselinePreview`), undefined);
+});
+
+test('MAAP migrates legacy single-select processingBaseline state without sending legacy field', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', processing_baselines:['BA','BC','BD'], time_profile:{kind:'observation'}};
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];
+    state.downloads.selectedProducts.add('${key}');
+    state.downloads.productOptions['${key}']={processingBaseline:'BC'};`);
+  h.element('#dl-start').value = '2025-01-01';
+  h.element('#dl-end').value = '2025-01-02';
+  const cfg = h.run(`maapBaselineConfig(state.downloads.catalog[0])`);
+  assert.equal(cfg.mode, 'uniform');
+  assert.deepEqual([...cfg.validBaselines], ['BC']);
+  assert.equal(cfg.legacy, true);
+  assert.match(h.context.maapProductGuide(product, h.context.downloadSettings(product)), /已按旧单选迁移为统一基线/);
+  await h.context.submitDownload({preventDefault(){}});
+  const opt = h.run(`state.downloads.confirmation.payload.options['${key}']`);
+  assert.equal(opt.baseline_mode, 'uniform');
+  assert.deepEqual([...opt.processing_baselines], ['BC']);
+  assert.equal(opt.processing_baseline, undefined);
+});
+
+test('MAAP batch dialog configures multiple selected products and validates compatibility', async () => {
+  const h = harness();
+  const k1 = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const k2 = 'earthcare:EarthCAREL2Products_MAAP:ALL_RAD_2B';
+  h.run(`state.downloads.catalog=[
+    {source_id:'earthcare', product_key:'${k1}', data_type:'AC__TC__2B', processing_baselines:['BA','BC','BD'], time_profile:{kind:'observation'}},
+    {source_id:'earthcare', product_key:'${k2}', data_type:'ALL_RAD_2B', processing_baselines:['BA','BB'], time_profile:{kind:'observation'}},
+  ];state.downloads.selectedProducts=new Set(['${k1}','${k2}']);`);
+  h.element('#dl-start').value = '2025-12-01';
+  h.element('#dl-end').value = '2025-12-05';
+  h.context.renderDownloadSelection();
+  const batchBar = h.element('#dl-maap-batch');
+  assert.equal(batchBar.hidden, false);
+  assert.match(batchBar.innerHTML, /MAAP 基线 · 2 个产品/);
+  assert.match(batchBar.innerHTML, /批量配置基线/);
+
+  const modeCards = h.element('#maap-mode-cards');
+  const uniformList = h.element('#maap-uniform-list');
+  h.context.openMAAPPicker({dataset:{maapBatch:'1'}});
+  assert.equal(h.element('#maap-picker').open, true);
+  assert.equal(h.element('#maap-order-panel').hidden, false);
+  assert.equal(h.element('#maap-actions').hidden, false);
+
+  // Switch to uniform with only BD selected (unsupported by ALL_RAD_2B) -> apply disabled
+  modeCards.onchange({target:{name:'maap-mode', value:'uniform'}});
+  uniformList.onchange({target:{name:'maap-uniform-code', value:'BD', checked:true}});
+  assert.equal(h.element('#maap-apply').disabled, true);
+  assert.match(h.element('#maap-uniform-error').textContent, /ALL_RAD_2B/);
+
+  // Add BA (supported by both) -> apply enabled and updates both products
+  uniformList.onchange({target:{name:'maap-uniform-code', value:'BA', checked:true}});
+  assert.equal(h.element('#maap-apply').disabled, false);
+  await new Promise(resolve => setImmediate(resolve));
+  h.element('#maap-apply').onclick();
+  assert.equal(h.element('#maap-picker').open, false);
+  assert.deepEqual([...h.run(`maapBaselineConfig(state.downloads.catalog[0]).validBaselines`)], ['BA','BD']);
+  assert.deepEqual([...h.run(`maapBaselineConfig(state.downloads.catalog[1]).validBaselines`)], ['BA']);
+});
+
+test('MAAP estimate response can enrich confirmation preview and baseline_revision', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', processing_baselines:['BA','BC','BD'], time_profile:{kind:'observation'}};
+  const origFetch = h.context.fetch;
+  h.context.fetch = async (url, options) => {
+    if (url === '/api/v1/download-tasks/estimate') {
+      return {ok:true, json:async()=>({
+        estimated_bytes:2048,
+        products:[{
+          product:key,
+          bytes:2048,
+          basis:'official_samples',
+          baseline_preview:{
+            baseline_mode:'latest',
+            processing_baselines:[],
+            segments:[{start:'2025-11-18T00:00:00Z', end:'2025-11-20T00:00:00Z', baselines:['BC'], missing:[]}],
+            warnings:[],
+            revision:'rev-from-estimate',
+            reason:'来自服务端预估',
+          },
+        }],
+      })};
+    }
+    return origFetch(url, options);
+  };
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2025-11-18';
+  h.element('#dl-end').value = '2025-11-19';
+  await h.context.submitDownload({preventDefault(){}});
+  assert.equal(h.run(`state.downloads.confirmation.payload.options['${key}'].baseline_revision`), 'rev-from-estimate');
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /来自服务端预估/);
+});
+
+test('MAAP historical and preview timelines keep short segments fully readable outside the bar', () => {
+  const h = harness();
+  const feed = {
+    products:{ATL_NOM_1B:[
+      {code:'BA', deployment:'2025-06-24', valid_from:'2024-07-25'},
+      {code:'BF', deployment:'2026-07-13', valid_from:'2026-07-13'},
+      {code:'CA', deployment:'2026-07-15', valid_from:'2024-08-02'},
+    ]},
+    history:{ATL_NOM_1B:[
+      {code:'BA', deployment:'2025-06-24', end:'2026-07-13', valid_from:'2024-07-25', processor:'AT', version:'1', available:true},
+      {code:'BF', deployment:'2026-07-13', end:'2026-07-15', valid_from:'2026-07-13', processor:'AT', version:'2', available:true},
+      {code:'CA', deployment:'2026-07-15', end:'2026-12-27', valid_from:'2024-08-02', processor:'AT', version:'3', available:true},
+    ]},
+  };
+  const chart = h.context.maapTimeline(new Set(['ATL_NOM_1B']), feed);
+  assert.match(chart.html, /class="pick short"[^>]*><\/button>/);
+  assert.equal(chart.shortItems.length, 1);
+  assert.equal(chart.shortItems[0].code, 'BF');
+  assert.match(chart.shortHtml, /maap-short-chip tone-pick/);
+  assert.match(chart.shortHtml, /<b>BF<\/b><span>2026-07-13 ~ 2026-07-15<\/span>/);
+
+  const preview = {
+    baseline_mode:'latest',
+    processing_baselines:[],
+    segments:[
+      {start:'2025-01-01T00:00:00Z', end:'2025-12-29T00:00:00Z', baselines:['BA'], missing:[]},
+      {start:'2025-12-29T00:00:00Z', end:'2025-12-31T00:00:00Z', baselines:['BF'], missing:[]},
+      {start:'2025-12-31T00:00:00Z', end:'2026-01-01T00:00:00Z', baselines:['CA'], missing:[], unknown:true},
+    ],
+    warnings:[], revision:'r-short', reason:'含短片段与推测段',
+  };
+  const full = h.context.renderMAAPSegmentedTimeline(preview, {mode:'latest'}, {interactive:true});
+  assert.doesNotMatch(full, /flex-grow/);
+  assert.match(full, /maap-short-callout/);
+  assert.match(full, /<b>BF<\/b><span>2025-12-29 ~ 2025-12-30 UTC<\/span>/);
+  assert.match(full, /CA（推测）/);
+  assert.match(full, /seg-unknown-inferred/);
+  const compact = h.context.renderMAAPSegmentedTimeline(preview, {mode:'latest'}, {compact:true});
+  assert.match(compact, /maap-seg-pills/);
+  assert.match(compact, /data-short-seg="1"[^>]*><i[^>]*><\/i><b>BF<\/b><span>2025-12-29 ~ 2025-12-30 UTC<\/span>/);
+  assert.match(compact, /CA（推测）/);
+});
+
+test('MAAP preview sends related_collections matching order and refreshes when toggled', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', collection_family:'EarthCAREL2:AC__TC__2B', processing_baselines:['BA','BC','BD'], time_profile:{kind:'observation'}};
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2025-07-01';
+  h.element('#dl-end').value = '2025-07-02';
+  h.context.renderDownloadSelection();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.previewRequests.length, 1);
+  assert.equal(h.previewRequests[0].related_collections, false);
+  h.context.changeDownloadProductOption(key, 'related-collections', '', true);
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselinePreview`), undefined);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.previewRequests.length, 2);
+  assert.equal(h.previewRequests[1].related_collections, true);
+  await h.context.submitDownload({preventDefault(){}});
+  assert.equal(h.run(`state.downloads.confirmation.payload.options['${key}'].related_collections`), true);
+  assert.match(h.run(`state.downloads.confirmation.payload.options['${key}'].baseline_revision`), /-rel-/);
+});
+
+test('MAAP stable blocked forbids ordering and offers uniform or latest switch', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', processing_baselines:['BA','BC','BD'], time_profile:{kind:'observation'}};
+  const origFetch = h.context.fetch;
+  h.context.fetch = async (url, options) => {
+    if (url === '/api/v1/downloads/maap-baselines/preview') {
+      const body = JSON.parse(options.body);
+      h.previewRequests.push(body);
+      return {ok:true, json:async()=>({
+        baseline_mode:'stable', processing_baselines:['BD'],
+        segments:[{start:body.start, end:body.end, baselines:[], missing:['BD']}],
+        warnings:['当前时段没有可下载的推荐基线'], requires_choice:true, blocked:true,
+        reviewed_on:'2026-12-27', revision:'rev-blocked', reason:'当前时段无审核通过的可用推荐基线',
+      })};
+    }
+    return origFetch(url, options);
+  };
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2025-01-01';
+  h.element('#dl-end').value = '2025-01-02';
+  h.context.setMAAPProductBaseline(key, {mode:'stable'});
+  await new Promise(resolve => setImmediate(resolve));
+  const card = h.element('#dl-selected-products').innerHTML;
+  assert.match(card, /稳定业务当前不可下单/);
+  assert.match(card, /改选统一基线/);
+  assert.match(card, /改为最新基线/);
+  await h.context.submitDownload({preventDefault(){}});
+  assert.match(h.element('#dl-submit-status').textContent, /不可下单/);
+  assert.equal(h.run('state.downloads.confirmation'), null);
+
+  // Picker modal also disables apply button when blocked
+  h.context.openMAAPPicker({dataset:{maapKey:key}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.element('#maap-apply').disabled, true);
+  assert.match(h.element('#maap-preview-body').innerHTML, /禁止下单/);
+});
+
+test('MAAP stable requires_choice demands explicit skip confirmation and resets on state changes', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
+  const product = {source_id:'earthcare', product_key:key, data_type:'AC__TC__2B', collection_family:'EarthCAREL2:AC__TC__2B', processing_baselines:['BA','BC','BD'], time_profile:{kind:'observation'}};
+  let revSeq = 0;
+  const origFetch = h.context.fetch;
+  h.context.fetch = async (url, options) => {
+    if (url === '/api/v1/downloads/maap-baselines/preview') {
+      const body = JSON.parse(options.body);
+      h.previewRequests.push(body);
+      revSeq++;
+      return {ok:true, json:async()=>({
+        baseline_mode:body.baseline_mode,
+        processing_baselines:body.baseline_mode === 'stable' ? ['BD','BC'] : [],
+        segments:[
+          {start:body.start, end:body.end, baselines:['BC'], missing:['BD']},
+        ],
+        warnings:['推荐基线有部分日期缺失'],
+        requires_choice:body.baseline_mode === 'stable',
+        blocked:false,
+        reviewed_on:'2026-12-27',
+        revision:`rev-choice-${revSeq}`,
+        reason:'科学质量优先，人工审核顺序 BD → BC',
+      })};
+    }
+    return origFetch(url, options);
+  };
+  h.run(`state.downloads.catalog=[${JSON.stringify(product)}];state.downloads.selectedProducts.add('${key}')`);
+  h.element('#dl-start').value = '2025-07-01';
+  h.element('#dl-end').value = '2025-07-02';
+  h.context.setMAAPProductBaseline(key, {mode:'stable'});
+  await new Promise(resolve => setImmediate(resolve));
+  const card = h.element('#dl-selected-products').innerHTML;
+  assert.match(card, /仅下载推荐基线，缺失跳过/);
+  assert.match(card, /推荐 BD → BC/);
+
+  // Blocked without checking skip confirmation
+  await h.context.submitDownload({preventDefault(){}});
+  assert.match(h.element('#dl-submit-status').textContent, /仅下载推荐基线，缺失跳过/);
+  assert.equal(h.run('state.downloads.confirmation'), null);
+
+  // Confirm skip -> submits baseline_gap_action:"skip" + matching baseline_revision
+  h.context.setMAAPGapSkip(key, true);
+  await h.context.submitDownload({preventDefault(){}});
+  const opt = h.run(`state.downloads.confirmation.payload.options['${key}']`);
+  assert.equal(opt.baseline_mode, 'stable');
+  assert.equal(opt.baseline_gap_action, 'skip');
+  assert.equal(opt.baseline_revision, 'rev-choice-1');
+  assert.equal(opt.processing_baselines, undefined);
+  assert.equal(opt.processing_baseline, undefined);
+  h.context.closeDownloadConfirmation();
+
+  // Toggling related_collections clears confirmation and triggers fresh preview
+  h.context.changeDownloadProductOption(key, 'related-collections', '', true);
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselineGapConfirm`), undefined);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselinePreview.revision`), 'rev-choice-2');
+  await h.context.submitDownload({preventDefault(){}});
+  assert.equal(h.run('state.downloads.confirmation'), null);
+
+  // Date change also clears confirmation
+  h.context.setMAAPGapSkip(key, true);
+  assert.ok(h.run(`state.downloads.productOptions['${key}'].baselineGapConfirm`));
+  h.element('#dl-end').value = '2025-07-03';
+  h.context.discardAllStaleMAAPPreviews();
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselineGapConfirm`), undefined);
+
+  // Mode change and deselection clear confirmation
+  h.context.renderDownloadSelection();
+  await new Promise(resolve => setImmediate(resolve));
+  h.context.setMAAPGapSkip(key, true);
+  assert.ok(h.run(`state.downloads.productOptions['${key}'].baselineGapConfirm`));
+  h.context.setMAAPProductBaseline(key, {mode:'latest'});
+  assert.equal(h.run(`state.downloads.productOptions['${key}'].baselineGapConfirm`), undefined);
+});
+
+test('MAAP recommendation button explains reviewed periods without selecting a mode', async () => {
+  const h = harness();
+  const key = 'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B';
+  const policies = JSON.parse(await readFile(new URL('../internal/maapbaseline/stable.json', import.meta.url), 'utf8'));
+  const feed = {products:{ACM_CAP_2B:[{code:'BA'}, {code:'BC'}, {code:'BD'}]}, recommendations:policies};
+  const html = await readFile(new URL('./static/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="maap-rationale-toggle"[^>]*aria-controls="maap-rationale">\s*<svg[^>]+><use href="\/icons.svg#help"\/><\/svg>推荐依据/);
+  h.run(`state.downloads.catalog=[{product_key:'${key}',source_id:'earthcare',processing_baselines:['BA','BC','BD'],time_profile:{kind:'observation'}}];
+    state.downloads.selectedProducts.add('${key}');maapFeed=${JSON.stringify(feed)}`);
+  h.element('#dl-start').value = '2025-11-01';
+  h.element('#dl-end').value = '2025-12-01';
+  h.context.openMAAPPicker({dataset:{maapKey:key}});
+  const toggle = h.element('#maap-rationale-toggle');
+  const panel = h.element('#maap-rationale');
+  assert.equal(panel.hidden, true);
+  toggle.onclick();
+  const content = h.element('#maap-rationale-products').innerHTML;
+  assert.equal(panel.hidden, false);
+  assert.ok(content.includes(policies.ACM_CAP_2B.reviewed_on));
+  assert.ok(content.includes(policies.ACM_CAP_2B.reason));
+  assert.match(content, /<b>BA<\/b>.*2024-07-25.*<b>BC<\/b>.*2025-11-18/);
+  assert.doesNotMatch(content, /<b>BD<\/b>|CPR_NOM_1B/);
+  toggle.onclick();
+  assert.equal(panel.hidden, true);
+  assert.equal(h.run('maapBaselineConfig(state.downloads.catalog[0]).mode'), 'latest');
+  h.element('#maap-close').onclick();
+  const mixed = h.context.maapRationaleHTML(['ACM_CAP_2B', 'UNKNOWN'],feed);
+  assert.match(mixed, /UNKNOWN.*暂无经人工审核/);
 });

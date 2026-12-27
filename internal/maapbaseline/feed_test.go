@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -19,17 +21,21 @@ func TestTimeline(t *testing.T) {
  {"legendgrouptitle":{"text":"Unavailable Baselines"},"x":[86400000],"y":["P"],"base":["2026-04-01T00:00:00"],"customdata":[["ACM_CAP_2B","13","CA","2026-04-01T00:00:00"]]}
  ],{})`
 	history := map[string][]Period{}
-	got, err := parse([]byte(data), history)
+	raw, err := chartData([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parse(raw, history)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, product := range []string{"ACM_CAP_2B", "AC__TC__2B"} {
 		rs := got[product]
 		if product == "ACM_CAP_2B" {
-			if len(rs) != 3 || rs[0].Code != "BA" {
+			if len(rs) != 4 || rs[0].Code != "AD" || rs[1].Code != "BA" {
 				t.Fatal(rs)
 			}
-			rs = rs[1:]
+			rs = rs[2:]
 		}
 		if len(rs) != 2 || rs[0].Code != "BD" || rs[0].ValidFrom != "2024-07-25" || rs[1].Code != "BC" {
 			t.Fatal(rs)
@@ -38,7 +44,7 @@ func TestTimeline(t *testing.T) {
 	if r := history["ACM_CAP_2B"]; len(r) != 6 || r[5].Available || r[5].End != "2026-04-02" {
 		t.Fatal(r)
 	}
-	if got["ACM_CAP_2B"][2].Deployment != "2026-03-01" {
+	if got["ACM_CAP_2B"][3].Deployment != "2026-03-01" {
 		t.Fatal("duplicate selected")
 	}
 }
@@ -72,7 +78,7 @@ func TestOfficialFile(t *testing.T) {
 	if file == "" {
 		t.Skip("optional full-size ESA chart fixture")
 	}
-	var f Feed
+	f := Feed{path: filepath.Join(t.TempDir(), "timeline.json")}
 	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 		body, err := os.Open(file)
 		return &http.Response{StatusCode: 200, Body: body, Header: http.Header{}}, err
@@ -81,5 +87,10 @@ func TestOfficialFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := f.Snapshot()
+	var restored Feed
+	restored.restore(f.path)
+	if cached := restored.Snapshot(); cached == nil || !cached.Stale || !reflect.DeepEqual(cached.Products, snap.Products) || !reflect.DeepEqual(cached.History, snap.History) {
+		t.Fatal("lost last good chart across restart")
+	}
 	t.Log(len(snap.Products), snap.Products["ACM_CAP_2B"], snap.Products["CPR_NOM_1B"])
 }

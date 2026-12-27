@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
@@ -102,19 +104,54 @@ func ForProduct(source, collection string) *Profile {
 // Selection is optional; an empty selection retains the original full-range behavior.
 // Times are UTC scan-start minutes, not the time at which a download begins.
 type Selection struct {
-	Band               int                 `json:"band,omitempty"`
-	Times              []string            `json:"times,omitempty"`
-	Scenes             map[string][]string `json:"scenes,omitempty"`
-	GranuleIDs         []string            `json:"granule_ids,omitempty"`
-	RelatedCollections bool                `json:"related_collections,omitempty"`
-	AllowedBaselines   []string            `json:"allowed_baselines,omitempty"`
-	ProcessingBaseline string              `json:"processing_baseline,omitempty"`
-	ProcessingVersion  string              `json:"processing_version,omitempty"`
+	Band                int                    `json:"band,omitempty"`
+	Times               []string               `json:"times,omitempty"`
+	Scenes              map[string][]string    `json:"scenes,omitempty"`
+	GranuleIDs          []string               `json:"granule_ids,omitempty"`
+	RelatedCollections  bool                   `json:"related_collections,omitempty"`
+	BaselineMode        string                 `json:"baseline_mode,omitempty"`
+	ProcessingBaselines []string               `json:"processing_baselines,omitempty"`
+	BaselineGapAction   string                 `json:"baseline_gap_action,omitempty"`
+	BaselineSchedule    model.BaselineSchedule `json:"baseline_schedule,omitempty"`
+	BaselineRevision    string                 `json:"baseline_revision,omitempty"`
+	AllowedBaselines    []string               `json:"allowed_baselines,omitempty"`
+	ProcessingBaseline  string                 `json:"processing_baseline,omitempty"`
+	ProcessingVersion   string                 `json:"processing_version,omitempty"`
 }
 
 func (s Selection) Normalize(source, collection string) (Selection, error) {
 	s.ProcessingBaseline = strings.ToUpper(strings.TrimSpace(s.ProcessingBaseline))
 	s.ProcessingVersion = strings.TrimSpace(s.ProcessingVersion)
+	if s.BaselineGapAction != "" && (s.BaselineMode != "stable" || s.BaselineGapAction != "skip") {
+		return Selection{}, errors.New("无效的基线缺失处理方式")
+	}
+	if s.BaselineMode != "" || len(s.ProcessingBaselines) > 0 || s.BaselineRevision != "" {
+		if source != "earthcare" || !strings.Contains(collection, "_MAAP:") || s.ProcessingBaseline != "" || s.ProcessingVersion != "" {
+			return Selection{}, errors.New("基线模式仅适用于 EarthCARE MAAP，不能同时指定旧版单选参数")
+		}
+		switch s.BaselineMode {
+		case "latest", "stable":
+			if len(s.ProcessingBaselines) != 0 {
+				return Selection{}, errors.New("仅统一基线模式允许指定基线")
+			}
+		case "uniform":
+			if len(s.ProcessingBaselines) == 0 || len(s.ProcessingBaselines) > 676 {
+				return Selection{}, errors.New("统一基线模式需要选择基线")
+			}
+			s.ProcessingBaselines = slices.Clone(s.ProcessingBaselines)
+			for i, b := range s.ProcessingBaselines {
+				b = strings.ToUpper(strings.TrimSpace(b))
+				if len(b) != 2 || b[0] < 'A' || b[0] > 'Z' || b[1] < 'A' || b[1] > 'Z' {
+					return Selection{}, errors.New("处理基线应为两个英文字母")
+				}
+				s.ProcessingBaselines[i] = b
+			}
+			slices.Sort(s.ProcessingBaselines)
+			s.ProcessingBaselines = slices.Compact(s.ProcessingBaselines)
+		default:
+			return Selection{}, errors.New("请选择最新基线、统一基线或稳定业务")
+		}
+	}
 	if source != "earthcare" && (s.RelatedCollections || s.ProcessingBaseline != "" || s.ProcessingVersion != "") {
 		return Selection{}, errors.New("related collections and processing revisions are supported for EarthCARE")
 	}

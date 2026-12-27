@@ -107,9 +107,10 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 	mux.HandleFunc("GET /api/v1/downloads", s.downloads)
 	mux.HandleFunc("GET /api/v1/downloads/updates", s.downloadUpdates)
 	mux.HandleFunc("GET /api/v1/downloads/catalog", s.downloadCatalog)
+	mux.HandleFunc("POST /api/v1/downloads/maap-baselines/preview", s.previewMAAP)
 	mux.HandleFunc("GET /api/v1/downloads/maap-baselines", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, s.store.MAAPTimeline.Snapshot())
+		writeJSON(w, http.StatusOK, s.store.MAAPTimeline.Catalog())
 	})
 	mux.HandleFunc("GET /api/v1/downloads/available-times", s.availableTimes)
 	mux.HandleFunc("GET /api/v1/downloads/{id}", s.download)
@@ -503,18 +504,22 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	var payload struct {
-		Source             string                     `json:"source"`
-		Collection         string                     `json:"collection"`
-		Product            string                     `json:"product"`
-		Start              string                     `json:"start"`
-		End                string                     `json:"end"`
-		Band               int                        `json:"band"`
-		Times              []string                   `json:"times"`
-		Scenes             map[string][]string        `json:"scenes"`
-		Inputs             map[string]json.RawMessage `json:"inputs"`
-		RelatedCollections bool                       `json:"related_collections"`
-		ProcessingBaseline string                     `json:"processing_baseline"`
-		ProcessingVersion  string                     `json:"processing_version"`
+		Source              string                     `json:"source"`
+		Collection          string                     `json:"collection"`
+		Product             string                     `json:"product"`
+		Start               string                     `json:"start"`
+		End                 string                     `json:"end"`
+		Band                int                        `json:"band"`
+		Times               []string                   `json:"times"`
+		Scenes              map[string][]string        `json:"scenes"`
+		Inputs              map[string]json.RawMessage `json:"inputs"`
+		RelatedCollections  bool                       `json:"related_collections"`
+		BaselineMode        string                     `json:"baseline_mode"`
+		ProcessingBaselines []string                   `json:"processing_baselines"`
+		BaselineGapAction   string                     `json:"baseline_gap_action"`
+		BaselineRevision    string                     `json:"baseline_revision"`
+		ProcessingBaseline  string                     `json:"processing_baseline"`
+		ProcessingVersion   string                     `json:"processing_version"`
 	}
 	if err := decoder.Decode(&payload); err != nil {
 		writeError(w, http.StatusBadRequest, errors.New("invalid download request JSON"))
@@ -567,6 +572,7 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	selection, err := s.store.DownloadSelection(payload.Source, payload.Collection, downloadfilter.Selection{
 		Band: payload.Band, Times: payload.Times, Scenes: payload.Scenes,
+		BaselineMode: payload.BaselineMode, ProcessingBaselines: payload.ProcessingBaselines, BaselineRevision: payload.BaselineRevision, BaselineGapAction: payload.BaselineGapAction,
 		RelatedCollections: payload.RelatedCollections, ProcessingBaseline: payload.ProcessingBaseline, ProcessingVersion: payload.ProcessingVersion,
 	})
 	if err != nil {
@@ -588,7 +594,9 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		Source: payload.Source, Provider: providerID, Collection: payload.Collection, Selection: selection, Inputs: payload.Inputs,
 	}})
 	if err != nil {
-		if onDemand {
+		if errors.Is(err, state.ErrBaselineChanged) || errors.Is(err, state.ErrBaselineChoice) {
+			writeError(w, http.StatusConflict, err)
+		} else if onDemand {
 			writeReanalysisError(w, err)
 		} else {
 			writeError(w, http.StatusInternalServerError, err)

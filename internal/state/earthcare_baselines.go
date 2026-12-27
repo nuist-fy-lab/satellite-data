@@ -15,7 +15,7 @@ var earthcareBaselineCode = regexp.MustCompile(`^[A-Z]{2}$`)
 var earthcareProcessingVersionCode = regexp.MustCompile(`^v[A-Z][a-z]$`)
 
 // Calendar reads can request the union of a year's archived revisions.
-// Keep download selection validation separate and single-valued.
+// Download selection is validated separately against the official timeline.
 func earthCARERevisionFilter(alias, baseline, version string) (string, []any, error) {
 	baseline = strings.ToUpper(strings.TrimSpace(baseline))
 	version = strings.TrimSpace(version)

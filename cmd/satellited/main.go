@@ -165,7 +165,7 @@ func main() {
 		os.Exit(1)
 	}
 	linkMonitor.Run(ctx)
-	go store.MAAPTimeline.Run(ctx)
+	store.MAAPTimeline.Start(ctx, filepath.Join(filepath.Dir(defaultStateDB()), "maap-baselines.json"))
 	archiveIndexer := indexer.New(registry, store, *archiveRoot,
 		os.Getenv("SATELLITED_EARTHCARE_ARCHIVE"), os.Getenv("SATELLITED_ERA5_ARCHIVE"), os.Getenv("SATELLITED_HIMAWARI_ARCHIVE"))
 	archiveIndexer.Run(ctx)

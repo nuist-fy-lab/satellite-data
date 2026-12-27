@@ -105,10 +105,12 @@ type downloadRequest struct {
 	ProviderID   string `json:"provider_id"`
 	CollectionID string `json:"collection_id"`
 	Selection    struct {
-		Band               int      `json:"band"`
-		Times              []string `json:"times"`
-		RelatedCollections bool     `json:"related_collections,omitempty"`
-		ProcessingBaseline string   `json:"processing_baseline,omitempty"`
+		Band                int      `json:"band"`
+		Times               []string `json:"times"`
+		RelatedCollections  bool     `json:"related_collections,omitempty"`
+		BaselineMode        string   `json:"baseline_mode,omitempty"`
+		ProcessingBaselines []string `json:"processing_baselines,omitempty"`
+		ProcessingBaseline  string   `json:"processing_baseline,omitempty"`
 	} `json:"selection"`
 	Start              time.Time `json:"start"`
 	End                time.Time `json:"end"`
@@ -261,7 +263,9 @@ func printDownload(item downloadRequest) {
 	fmt.Printf("#%-5d %-11s %-10s files=%d/%d failed=%d auth=%d cursor=%s band=%d times=%d %s\n",
 		item.ID, item.SourceID, item.State, item.FilesDone, item.AssetsQueued,
 		item.FilesFailed, item.FilesWaitingAuth, item.Cursor.Format(time.RFC3339), item.Selection.Band, len(item.Selection.Times), item.CollectionID)
-	if item.Selection.RelatedCollections || item.Selection.ProcessingBaseline != "" {
+	if item.Selection.BaselineMode != "" {
+		fmt.Printf("  baseline-mode=%s processing-baselines=%s related-collections=%t\n", item.Selection.BaselineMode, strings.Join(item.Selection.ProcessingBaselines, ","), item.Selection.RelatedCollections)
+	} else if item.Selection.RelatedCollections || item.Selection.ProcessingBaseline != "" {
 		fmt.Printf("  processing-baseline=%s related-collections=%t\n", item.Selection.ProcessingBaseline, item.Selection.RelatedCollections)
 	}
 	if item.LastError != "" {
@@ -380,7 +384,7 @@ func usage() {
   satellite download submit --source goes18 --collection goes18:ABI-L1b-RadF --start 2023-06-01 --end 2023-06-30 --band 6 --hourly [--json]
   satellite download submit --product SOURCE:PRODUCT --product SOURCE:OTHER --day YYYY-MM-DD [--json]
   satellite download submit --product modis:COLLECTION --product modis:OTHER --start YYYY-MM-DD --end YYYY-MM-DD --scenes-file scenes.json [--json]
-  satellite download submit --product earthcare:EarthCAREL2Products_MAAP:AC__TC__2B --day YYYY-MM-DD [--processing-baseline BC] [--related-collections]
+  satellite download submit --product earthcare:EarthCAREL2Products_MAAP:AC__TC__2B --day YYYY-MM-DD [--baseline-mode latest|uniform|stable] [--preview-baselines | --baseline-revision REV] [--baseline-gap-action skip] [--processing-baseline BA,BC] [--related-collections]
   satellite download batch-status --id 1 [--json]
   satellite download submit --product era5:reanalysis-era5-single-levels --start 2024-01-01 --end 2024-01-02 --variable 2m_temperature --area 32.25,-118.75,32,-118.5 [--json]
   satellite download list [--limit 50] [--json]
