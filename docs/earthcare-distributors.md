@@ -72,7 +72,7 @@ satellite download submit --product earthcare:EarthCAREL2Validated_MAAP:AC__TC__
 
 ## 固定出口
 
-EarthCARE 的文件下载和目录查询（ESA MAAP STAC、JAXA G-Portal CSW）固定使用下载出口配置中的 `east-hpc` 线路，不回退到节点直连或 VWAN。配置缺少该线路时查询直接报错。修改该线路的地址后需要重启 `satellited`，目录查询才会使用新地址。MAAP 查询 20 秒内没有响应时断开，并在同一线路重试一次。未配置下载出口的开发环境使用进程默认网络。ESA 基线表的每日同步仍使用控制面的默认出口。
+EarthCARE 的文件下载、目录查询（ESA MAAP STAC、JAXA G-Portal CSW）和 ESA 基线表每日同步固定使用下载出口配置中的 `east-hpc` 线路，不回退到节点直连或 VWAN。配置缺少该线路时直接报错，基线表沿用上次成功结果。修改该线路的地址后需要重启 `satellited`，目录查询和基线同步才会使用新地址。MAAP 查询 20 秒内没有响应时断开，并在同一线路重试一次。未配置下载出口的开发环境使用进程默认网络。
 
 ## 凭据与归档
 

@@ -212,14 +212,23 @@ func (f *Feed) publish(data []byte, at time.Time, restored bool) error {
 	return nil
 }
 
-func (f *Feed) Start(ctx context.Context, path string) {
+// Start synchronizes over the route of the given EarthCARE client. Nil uses
+// the process default.
+func (f *Feed) Start(ctx context.Context, path string, route *http.Client) {
 	f.restore(path)
 	f.path = path
-	go f.run(ctx)
+	go f.run(ctx, feedClient(route))
 }
 
-func (f *Feed) run(ctx context.Context) {
+func feedClient(route *http.Client) *http.Client {
 	client := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if route != nil {
+		client.Transport = route.Transport
+	}
+	return client
+}
+
+func (f *Feed) run(ctx context.Context, client *http.Client) {
 	var v validator
 	for {
 		var delay time.Duration

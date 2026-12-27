@@ -127,7 +127,8 @@ func main() {
 		slog.Error("configure satellite download SSH egress", "error", err)
 		os.Exit(1)
 	}
-	registry, err := app.NewRegistryWithClients(central.NewCloudSatMetadataClient(runtimeConfig.CentralSocket), egressConfig.EarthCAREClient())
+	earthcareClient := egressConfig.EarthCAREClient()
+	registry, err := app.NewRegistryWithClients(central.NewCloudSatMetadataClient(runtimeConfig.CentralSocket), earthcareClient)
 	if err != nil {
 		slog.Error("initialize providers", "error", err)
 		os.Exit(1)
@@ -165,7 +166,7 @@ func main() {
 		os.Exit(1)
 	}
 	linkMonitor.Run(ctx)
-	store.MAAPTimeline.Start(ctx, filepath.Join(filepath.Dir(defaultStateDB()), "maap-baselines.json"))
+	store.MAAPTimeline.Start(ctx, filepath.Join(filepath.Dir(defaultStateDB()), "maap-baselines.json"), earthcareClient)
 	archiveIndexer := indexer.New(registry, store, *archiveRoot,
 		os.Getenv("SATELLITED_EARTHCARE_ARCHIVE"), os.Getenv("SATELLITED_ERA5_ARCHIVE"), os.Getenv("SATELLITED_HIMAWARI_ARCHIVE"))
 	archiveIndexer.Run(ctx)

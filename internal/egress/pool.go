@@ -110,8 +110,8 @@ func (c *Config) DirectProxy() string {
 	return ""
 }
 
-// EarthCAREClient queries the EarthCARE catalogues over the same fixed route
-// as the downloads. A configured site never falls back to another route. Nil
+// EarthCAREClient reaches the EarthCARE catalogues and the ESA baseline
+// timeline over the same fixed route as the downloads. A configured site never falls back to another route. Nil
 // means no egress is configured and the provider default applies.
 func (c *Config) EarthCAREClient() *http.Client {
 	if c == nil {
@@ -344,7 +344,8 @@ type routeSelection struct {
 
 const primaryThroughput = "primary_throughput"
 
-// EarthCARE uses one fixed route for downloads and catalogue queries.
+// EarthCARE uses one fixed route for downloads, catalogue queries and the
+// daily baseline timeline.
 const earthcareRoute = "east-hpc"
 
 func routeAllowedForSource(source string, route Route) bool {
