@@ -80,5 +80,122 @@
     "reason": "依据偏弱：JAXA 的已知问题说明尚未核实。CB 是目前唯一可用的版本，减少了云误判和反演噪声。",
     "evidence": "weak",
     "periods": [{"from":"2024-07-25","code":"CB"}]
+  },
+  "CPR_CD__2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "与 CPR_FMR_2A 同属 C-PRO 处理器，BE 更新天线指向校正。地基站检验显示多普勒速度偏差很小。2024-12-06 之前的多普勒速度可能受污染且无法重处理修正，不推荐。",
+    "periods": [{"from":"2024-12-06","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-08-04","code":"BD"},{"from":"2026-10-22","code":"BE"}]
+  },
+  "CPR_ECO_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "CC 已覆盖全部历史数据，并修复处理问题。多次回波标志经激光雷达资料检验，能识别大多数虚假回波。使用前检查该标志。",
+    "periods": [{"from":"2024-06-12","code":"CC"}]
+  },
+  "CPR_CLP_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：尚未找到 CB 的定量验证，JAXA 的已知问题说明也未核实。CB 已覆盖历史数据，改进微物理反演，部分变量名已更改。",
+    "evidence": "weak",
+    "periods": [{"from":"2024-06-12","code":"CB"}]
+  },
+  "MSI_NOM_1B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BA 经在轨定标，与 FCI 的相对偏差小于 1%。BD 修正 SWIR1 增益，CA 只更换高程模型。跨轨方向的辐射精度尚未完全验证。",
+    "periods": [{"from":"2024-07-16","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-04-23","code":"BD"},{"from":"2026-07-15","code":"CA"}]
+  },
+  "MSI_RGR_1C": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BA 经在轨定标，与 FCI 的相对偏差小于 1%。BD 修正 SWIR1 增益，CA 只更换高程模型。跨轨方向的辐射精度尚未完全验证。",
+    "periods": [{"from":"2024-07-16","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-04-23","code":"BD"},{"from":"2026-07-15","code":"CA"}]
+  },
+  "MSI_CM__2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：尚未找到各版本的在轨定量验证。BC 修复地表参数映射，BD 改进夜间和雪上云识别。雪和海冰的地表设置到 2026-09-08 才修复。优先使用高质量像元。",
+    "evidence": "weak",
+    "periods": [{"from":"2025-11-18","code":"BC"},{"from":"2026-06-09","code":"BD"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "MSI_COP_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：尚未找到各版本的在轨定量验证。BC 修复地表参数映射，雪和海冰的地表设置到 2026-09-08 才修复。反射率超过 1 时没有反演结果。优先使用高质量像元。",
+    "evidence": "weak",
+    "periods": [{"from":"2025-11-18","code":"BC"},{"from":"2026-06-09","code":"BD"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "MSI_AOT_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：ESA 说明参数尚未优化，也未找到各版本的偏差数值。CA 沿用 BC 的算法。只用 quality_status 为 0 的像元，并避开云边缘。",
+    "evidence": "weak",
+    "periods": [{"from":"2025-11-18","code":"BC"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "MSI_CLP_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：尚未找到 CA 的定量验证。CA 采用替代定标并已覆盖历史数据。高海拔地区没有云光学厚度。",
+    "evidence": "weak",
+    "periods": [{"from":"2024-07-17","code":"CA"}]
+  },
+  "BBR_NOM_1B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BA 修正短波增益，CA 只更换高程模型。与 CERES 初步比较，短波约高 1.5%，长波约低 1.5%。不要依赖产品质量标志，也不要使用帧边缘的附加数据。",
+    "periods": [{"from":"2024-06-26","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-07-15","code":"CA"}]
+  },
+  "BBR_SNG_1B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BA 修正短波增益，CA 只更换高程模型。与 CERES 初步比较，短波约高 1.5%，长波约低 1.5%。不要依赖产品质量标志，也不要使用帧边缘的附加数据。",
+    "periods": [{"from":"2024-06-26","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-07-15","code":"CA"}]
+  },
+  "ACM_COM_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：ESA 说明液态云的不确定性仍然很大，也未找到定量验证。BD 用雷达反射率约束强对流区的冰水廓线。",
+    "evidence": "weak",
+    "periods": [{"from":"2026-08-04","code":"BD"}]
+  },
+  "ACM_CLP_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：尚未找到 BB 的定量验证，JAXA 的已知问题说明也未核实。BB 已覆盖历史数据，改进云掩膜、云类型和微物理反演，部分变量名已更改。",
+    "evidence": "weak",
+    "periods": [{"from":"2024-07-30","code":"BB"}]
+  },
+  "AM__ACD_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：尚未找到在轨定量验证。BD 修正极区网格问题，CA 沿用同一算法。使用前检查质量标志。",
+    "evidence": "weak",
+    "periods": [{"from":"2026-08-04","code":"BD"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "ACM_RT__2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：已公布的辐射闭合结果早于 BD，短波仅 48% 的样本达到 10 W/m² 目标。BD 修正一维计算使用的太阳天顶角。不要使用状态 8 的数据。",
+    "evidence": "weak",
+    "periods": [{"from":"2026-11-11","code":"BD"}]
+  },
+  "ALL_3D__2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：尚未找到在轨定量验证。BD 修复帧边缘伪影。距星下点超过 15 km 时需谨慎使用。",
+    "evidence": "weak",
+    "periods": [{"from":"2026-08-04","code":"BD"}]
+  },
+  "ALL_DF__2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：已公布的辐射闭合结果早于 BD。BD 的有效通量算法与 BMA_FLX_2B 一致，并补充质量状态。不要使用状态 8 的数据。",
+    "evidence": "weak",
+    "periods": [{"from":"2026-11-11","code":"BD"}]
+  },
+  "ALL_RAD_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：现有定量验证只针对 BA。BB 已覆盖历史数据，修正长波计算误用海面反射率订正的问题。",
+    "evidence": "weak",
+    "periods": [{"from":"2024-07-30","code":"BB"}]
+  },
+  "BM__RAD_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BD 传递 L1 无效标志，并避免算出错误的 MSI 短波辐亮度，CA 沿用同一算法。更早版本的质量状态不可靠，不推荐。使用前检查质量状态。",
+    "periods": [{"from":"2026-08-04","code":"BD"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "BMA_FLX_2B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BD 改进短波通量合成、误差和质量状态，BE 修复通量缺值，CA 与 BE 相同。积雪和海冰上的天底短波通量仍有异常尖峰，使用前检查质量状态。",
+    "periods": [{"from":"2026-09-08","code":"BD"},{"from":"2026-10-22","code":"BE"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "AUX_JSG_1D": {
+    "reviewed_on": "2026-12-27",
+    "reason": "公共网格产品，应与同期 L2 产品配套使用。BC 改进雷达缺口填补，CA 修复填补时网格点过近的问题。",
+    "periods": [{"from":"2024-06-12","code":"BA"},{"from":"2025-11-18","code":"BC"},{"from":"2026-07-15","code":"CA"}]
   }
 }
