@@ -5609,6 +5609,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
     renderFilter();
     list.scrollTop = 0;
     dialog.showModal();
+    renderHistory(); // The dialog now has its real width.
     const selected = list.querySelector('[aria-pressed="true"]');
     (selected || closeBtn)?.focus?.({preventScroll: true});
     selected?.scrollIntoView?.({block: 'nearest'});
@@ -5943,6 +5944,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
     };
     renderOrderDialog();
     dialog.showModal();
+    renderHistory(); // The dialog now has its real width.
     const checkedRadio = modeCards.querySelector('input[type="radio"]:checked');
     (checkedRadio || closeBtn)?.focus?.({preventScroll: true});
     refreshDraftPreview();
