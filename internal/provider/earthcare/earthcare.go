@@ -162,7 +162,7 @@ func (p *Provider) Collections(ctx context.Context) ([]model.Collection, error) 
 				"CPR_CLP_2A", "CPR_ECO_2A", "MSI_CLP_2A",
 			)
 		case "EarthCAREL2Validated_MAAP":
-			productTypes = append(productTypes, "ACM_CAP_2B", "ACM_COM_2B", "ACM_RT__2B", "ALL_3D__2B", "ALL_DF__2B")
+			productTypes = append(productTypes, "ACM_CAP_2B", "ACM_COM_2B", "ACM_RT__2B", "ALL_3D__2B", "ALL_DF__2B", "BMA_FLX_2B")
 		case "EarthCAREAuxiliary_MAAP":
 			productTypes = append(productTypes, "AUX_ORBPRE", "AUX_ORBRES", "GEO_ATTOBS", "GEO_ORBOBS")
 		case "EarthCAREOrbitData_MAAP":

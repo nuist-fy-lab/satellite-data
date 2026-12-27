@@ -157,7 +157,7 @@ G-Portal 样本为 2026-11-30，空白用「—」表示该平台目录清单中
 | `BBR_NOM_1B` | 16031000 | 0 | L1 Cal/Val、L1 公开 |
 | `BBR_SNG_1B` | — | — | L1 Cal/Val、L1 公开 |
 | `BBR_SOL_1B` | — | — | L1 Cal/Val |
-| `BMA_FLX_2B` | 16082001 | 0 | ESA L2 Cal/Val、ESA L2 Commissioning |
+| `BMA_FLX_2B` | 16082001 | 0 | ESA L2 Cal/Val、ESA L2 Commissioning、ESA L2 公开 |
 | `BM__RAD_2B` | 16092000 | 0 | ESA L2 Cal/Val、ESA L2 Commissioning、ESA L2 公开 |
 | `CPR_APC_2A` | — | — | ESA L2 Cal/Val、ESA L2 Commissioning、ESA L2 公开 |
 | `CPR_CD__2A` | 16002003 | 89 | ESA L2 Cal/Val、ESA L2 Commissioning、ESA L2 公开 |

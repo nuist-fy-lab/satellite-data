@@ -176,11 +176,12 @@ func TestCollectionsIncludesSearchableJAXAProductsOmittedByMAAP(t *testing.T) {
 			}
 		}
 	}
-	if len(collections) != 32+len(jaxaDatasets) || counts["earthcare:EarthCAREL2Products_MAAP"] != 1 {
+	if len(collections) != 33+len(jaxaDatasets) || counts["earthcare:EarthCAREL2Products_MAAP"] != 1 {
 		t.Fatalf("unexpected collections: %+v", counts)
 	}
 	for _, key := range []string{
 		"earthcare:EarthCAREL2Validated_MAAP:ALL_3D__2B",
+		"earthcare:EarthCAREL2Validated_MAAP:BMA_FLX_2B",
 		"earthcare:EarthCAREAuxiliary_MAAP:GEO_ATTOBS",
 		"earthcare:EarthCAREOrbitData_MAAP:AUX_ORBPRE",
 		"earthcare:GPortal:AUX__3D",
