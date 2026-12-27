@@ -794,11 +794,14 @@ test('MAAP deployment timeline preserves history and exposes all official availa
   const feed = {products:{ACM_CAP_2B:periods.filter(p=>p.available)}, history:{ACM_CAP_2B:periods}};
   const types = new Set(['ACM_CAP_2B','AUX_OTH_1D']);
   const chart = h.context.maapTimeline(types, feed, 'acm');
-  assert.equal(chart.end, '2025-06-01');
-  assert.equal((chart.html.match(/class="pick"/g) || []).length, 4);
-  assert.match(chart.html, /class="off" aria-label="ACM_CAP_2B  ·  AB/);
-  assert.match(chart.html, /class="pick" aria-label="ACM_CAP_2B  ·  AA/);
-  assert.equal(h.context.maapTimeline(types, feed, 'xyz'), null);
+  const tones = value => [...value.matchAll(/class="(\w+)" aria-label="(\w\w)/g)].map(m => m[2] + ':' + m[1]);
+  assert.deepEqual(tones(chart), ['AA:older','AB:off','AC:older','AD:older','AE:frontier']);
+  const reviewed = codes => tones(h.context.maapTimeline(types, {...feed, recommendations:{ACM_CAP_2B:{periods:codes.map(code => ({code}))}}}));
+  assert.deepEqual(reviewed(['AC','AD']), ['AA:older','AB:off','AC:stable','AD:stable','AE:frontier']);
+  assert.deepEqual(reviewed(['AE']), ['AA:older','AB:off','AC:older','AD:older','AE:stable']);
+  assert.match(chart, /class="off" aria-label="AB　2025-02-01 至 2025-03-01　已停用"/);
+  assert.match(chart, /class="older" aria-label="AA　2025-01-01 至 2025-02-01　旧版"/);
+  assert.equal(h.context.maapTimeline(types, feed, 'xyz'), '');
   const options = h.context.maapChoiceList([{source_id:'earthcare', product_key:'earthcare:X_MAAP:ACM_CAP_2B'}], feed, '');
   assert.match(options, /data-maap-code="AE".*data-maap-code="AD".*data-maap-code="AC".*data-maap-code="AA"/);
   assert.doesNotMatch(options, /自动|近三版|最近三版|最多三版|data-maap-code="AB"/);
@@ -1056,7 +1059,7 @@ test('MAAP estimate response can enrich confirmation preview and baseline_revisi
   assert.match(h.element('#dl-confirm-summary').innerHTML, /来自服务端预估/);
 });
 
-test('MAAP historical and preview timelines keep short segments fully readable outside the bar', () => {
+test('MAAP historical and preview timelines label every segment, however short', () => {
   const h = harness();
   const feed = {
     products:{ATL_NOM_1B:[
@@ -1071,11 +1074,12 @@ test('MAAP historical and preview timelines keep short segments fully readable o
     ]},
   };
   const chart = h.context.maapTimeline(new Set(['ATL_NOM_1B']), feed);
-  assert.match(chart.html, /class="pick short"[^>]*><\/button>/);
-  assert.equal(chart.shortItems.length, 1);
-  assert.equal(chart.shortItems[0].code, 'BF');
-  assert.match(chart.shortHtml, /maap-short-chip tone-pick/);
-  assert.match(chart.shortHtml, /<b>BF<\/b><span>2026-07-13 ~ 2026-07-15<\/span>/);
+  const bars = [...chart.matchAll(/left:([\d.]+)%;width:([\d.]+)%">([A-Z]{2})</g)].map(m => [m[3], Number(m[1]), Number(m[2])]);
+  assert.deepEqual(bars.map(b => b[0]), ['BA', 'BF', 'CA']);
+  for (const [i, [code, left, width]] of bars.entries()) {
+    assert.ok(width >= 24 / 600 * 100 - 1e-9, code + ' has no room for its code');
+    assert.ok(Math.abs(left + width - (bars[i + 1]?.[1] ?? 100)) < 1e-9, code + ' overlaps or leaves a gap');
+  }
 
   const preview = {
     baseline_mode:'latest',
@@ -1089,8 +1093,7 @@ test('MAAP historical and preview timelines keep short segments fully readable o
   };
   const full = h.context.renderMAAPSegmentedTimeline(preview, {mode:'latest'}, {interactive:true});
   assert.doesNotMatch(full, /flex-grow/);
-  assert.match(full, /maap-short-callout/);
-  assert.match(full, /<b>BF<\/b><span>2025-12-29 ~ 2025-12-30 UTC<\/span>/);
+  assert.match(full, /2025-12-29 ~ 2025-12-30 UTC<\/span><span class="maap-seg-chip seg-c1">BF</);
   assert.match(full, /CA（推测）/);
   assert.match(full, /seg-unknown-inferred/);
   const compact = h.context.renderMAAPSegmentedTimeline(preview, {mode:'latest'}, {compact:true});

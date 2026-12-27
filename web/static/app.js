@@ -5129,14 +5129,12 @@ function renderMAAPSegmentedTimeline(preview, config, {compact = false, interact
     return {kind, tone, barText, codeText};
   };
   const summaryLabel = segments.map(maapSegmentDetailText).join('；');
-  const shortItems = [];
   const meta = segments.map((seg, i) => {
     const pct = validBounds ? ((times[i].e - times[i].s) / total * 100) : (100 / segments.length);
     const visual = segVisual(seg);
     const isShort = pct < Math.max(14, visual.barText.length * 4.5);
     const range = maapFormatSegmentRange(seg.start, seg.end);
     const detail = maapSegmentDetailText(seg);
-    if (isShort) shortItems.push({i, ...visual, range, detail});
     return {seg, i, pct, isShort, range, detail, ...visual};
   });
   const bars = meta.map(m => {
@@ -5158,16 +5156,11 @@ function renderMAAPSegmentedTimeline(preview, config, {compact = false, interact
   }
   const axis = validBounds ? '<div class="maap-seg-axis"><span>' + esc(new Date(min).toISOString().slice(0, 10) + ' UTC') + '</span><span>' +
     esc(new Date(max - 1).toISOString().slice(0, 10) + ' UTC') + '</span></div>' : '';
-  const shortCallout = shortItems.length ? '<div class="maap-short-callout" aria-label="短片段完整标注"><span class="maap-short-callout-label">短片段完整标注</span>' +
-    shortItems.map(m => interactive
-      ? '<button type="button" class="maap-short-chip ' + m.tone + '" data-maap-seg="' + m.i + '" aria-label="' + esc(m.detail) + '"><i aria-hidden="true"></i><b>' + esc(m.codeText) + '</b><span>' + esc(m.range) + '</span></button>'
-      : '<span class="maap-short-chip ' + m.tone + '"><i aria-hidden="true"></i><b>' + esc(m.codeText) + '</b><span>' + esc(m.range) + '</span></span>'
-    ).join('') + '</div>' : '';
   const rows = '<ul class="maap-seg-rows">' + meta.map(m => {
     const chip = m.kind === 'unknown' ? '<span class="maap-seg-chip unknown">未收录</span>'
       : m.kind === 'unknown_inferred' ? m.seg.baselines.map(code => '<span class="maap-seg-chip unknown">' + esc(code) + '（推测）</span>').join('')
       : m.kind === 'empty' ? '<span class="maap-seg-chip empty">无文件</span>'
-      : m.seg.baselines.map(code => '<span class="maap-seg-chip">' + esc(code) + '</span>').join('');
+      : m.seg.baselines.map(code => '<span class="maap-seg-chip ' + m.tone + '">' + esc(code) + '</span>').join('');
     const note = m.kind === 'unknown' ? '未收录日期，供数以目录为准'
       : m.kind === 'unknown_inferred' ? '未收录日期，实际以目录为准'
       : m.kind === 'empty' ? (m.seg.missing.length ? '缺失 ' + m.seg.missing.join('、') + ' · 绝不补其他基线' : '无可用文件')
@@ -5176,7 +5169,7 @@ function renderMAAPSegmentedTimeline(preview, config, {compact = false, interact
       chip + (note ? '<span class="maap-seg-note">' + esc(note) + '</span>' : '') + '</li>';
   }).join('') + '</ul>';
   return '<div class="maap-seg-timeline"><div class="maap-seg-bar"' + (interactive ? ' role="group" aria-label="分段预览时间轴"' : ' role="img" aria-label="' + esc(summaryLabel) + '"') + '>' +
-    bars + '</div>' + axis + shortCallout + (interactive ? '<div class="maap-seg-inspect" role="status">点选分段或下方标注查看完整 UTC 区间与缺失情况</div>' : '') + rows + '</div>';
+    bars + '</div>' + axis + (interactive ? '<div class="maap-seg-inspect" role="status"></div>' : '') + rows + '</div>';
 }
 
 function maapProductGuide(product, settings) {
@@ -5331,53 +5324,63 @@ function maapChoiceList(products, feed, value, query = '', interval = null) {
   }).join('');
 }
 
-function maapTimeline(types, feed, query = '') {
+// One proportional time axis that always fits the given width. Withdrawn
+// versions collapse into one bar and the axis starts near the first usable one.
+// Colours: the reviewed stable baselines, the newest one when it is not among
+// them, and every other version ESA still offers.
+const MAAP_TONES = {stable: '稳定推荐', frontier: '前沿', older: '旧版'};
+function maapTimeline(types, feed, query = '', width = 600) {
   const search = query.trim().toUpperCase();
-  const rows = [...types].sort().filter(type => {
+  const names = [...types].sort().filter(type => {
     const periods = feed?.history?.[type];
     return periods?.length && (type.includes(search) || periods.some(r => r.code.includes(search)));
   });
-  if (!rows.length) return null;
-  const periods = rows.flatMap(type => feed.history[type]);
-  const first = new Date(Math.min(...periods.map(r => Date.parse(r.deployment))));
-  const start = Date.UTC(first.getUTCFullYear(), Math.floor(first.getUTCMonth()/3)*3);
-  const end = Math.max(...periods.map(r => Date.parse(r.end)));
-  const pos = date => (date - start) / (end - start) * 100;
-  const SHORT_BAR_PCT = 5.5;
-  let ticks = '';
-  for (const d = new Date(start); d < end; d.setUTCMonth(d.getUTCMonth()+3)) {
-    const label = pos(d) < 93 ? d.toISOString().slice(0,7).replace('-', '.') : '';
-    ticks += '<span style="left:' + pos(d) + '%">' + label + '</span>';
+  if (!names.length) return '';
+  const rows = names.map(type => {
+    const bars = [];
+    for (const r of [...feed.history[type]].sort((a,b) => a.deployment.localeCompare(b.deployment))) {
+      const last = bars.at(-1);
+      if (!r.available && last && !last.available) Object.assign(last, {to: r.code, end: r.end});
+      else bars.push({...r, to: r.code});
+    }
+    const stable = new Set(feed.recommendations?.[type]?.periods?.map(p => p.code));
+    const newest = bars.findLast(r => r.available);
+    for (const r of bars) r.tone = !r.available ? 'off' : stable.has(r.code) ? 'stable' : r === newest ? 'frontier' : 'older';
+    return {type, bars};
+  });
+  const all = rows.flatMap(row => row.bars);
+  const end = Math.max(...all.map(r => Date.parse(r.end)));
+  const usable = all.filter(r => r.available);
+  const first = Math.min(...(usable.length ? usable : all).map(r => Date.parse(r.deployment)));
+  const start = Math.max(Math.min(...all.map(r => Date.parse(r.deployment))), first - (end - first) * .08);
+  const pos = date => Math.max(0, (date - start) / (end - start) * 100);
+  const least = 24 / width * 100;
+  const tick = new Date(start);
+  const step = width < 420 ? 6 : 3;
+  tick.setUTCDate(1);
+  tick.setUTCHours(0, 0, 0, 0);
+  tick.setUTCMonth(Math.floor(tick.getUTCMonth() / step) * step + step);
+  let labels = '', lines = '';
+  for (; tick < end; tick.setUTCMonth(tick.getUTCMonth() + step)) {
+    const month = tick.getUTCMonth();
+    const label = !labels || !month ? tick.getUTCFullYear() + (month ? '.' + (month + 1) : '') : month + 1 + '月';
+    if (pos(tick) < 100 - 48 / width * 100) labels += '<span style="left:' + pos(tick) + '%">' + label + '</span>';
+    lines += '<u style="left:' + pos(tick) + '%"></u>';
   }
-  const shortItems = [];
-  const row = (name, bars) => '<div class="maap-track"><b>' + esc(name) + '</b><div>' + ticks + bars + '</div></div>';
-  const chart = rows.map(type => {
-    const bars = [...feed.history[type]].sort((a,b) => a.deployment.localeCompare(b.deployment)).map(r => {
-      const active = r.available && feed.products[type]?.some(v => v.code === r.code && v.deployment === r.deployment);
-      const tone = active ? 'pick' : r.available ? 'past' : 'off';
-      const status = active ? '可选' : r.available ? '历史可用' : '不可用';
-      const endLabel = Date.parse(r.end) === end ? ' 至图示截止日 ' : ' 至 ';
-      const detail = [type, r.code + ' · ' + status, r.processor + ' / ' + r.version,
-        r.deployment + endLabel + r.end, '官方观测起始日 ' + r.valid_from].join('  ·  ');
-      const left = pos(Date.parse(r.deployment)), width = pos(Date.parse(r.end)) - left;
-      const short = width < SHORT_BAR_PCT;
-      if (short) shortItems.push({type, code: r.code, deployment: r.deployment, end: r.end, tone, detail});
-      return '<button type="button" class="' + tone + (short ? ' short' : '') +
-        '" aria-label="' + esc(detail) + '" style="left:' + left + '%;width:' + width + '%">' +
-        (short ? '' : esc(r.code)) + '</button>';
-    }).join('');
-    return row(type, bars);
+  return '<div class="maap-axis" aria-hidden="true">' + labels + '</div>' + rows.map(({type, bars}) => {
+    // Very short periods get just enough room for their code; neighbours yield.
+    const edges = bars.map(r => pos(Date.parse(r.deployment)));
+    edges.push(100);
+    for (let i = 1; i < bars.length; i++) edges[i] = Math.max(edges[i], edges[i - 1] + least);
+    for (let i = bars.length - 1; i > 0; i--) edges[i] = Math.min(edges[i], edges[i + 1] - least);
+    return (names.length > 1 ? '<b>' + esc(type) + '</b>' : '') + '<div class="maap-track">' + lines + bars.map((r, i) => {
+      const code = r.to === r.code ? r.code : r.code + '–' + r.to;
+      const range = Date.parse(r.end) === end ? r.deployment + ' 起' : r.deployment + ' 至 ' + r.end;
+      const detail = (names.length > 1 ? type + '　' : '') + code + '　' + range + '　' + (MAAP_TONES[r.tone] || '已停用');
+      return '<button type="button" class="' + r.tone + '" aria-label="' + esc(detail) +
+        '" style="left:' + edges[i] + '%;width:' + (edges[i + 1] - edges[i]) + '%">' + (r.available ? esc(r.code) : '') + '</button>';
+    }).join('') + '</div>';
   }).join('');
-  const shortHtml = shortItems.length
-    ? '<span class="maap-short-callout-label">短片段完整标注</span>' +
-      shortItems.map(item =>
-        '<button type="button" class="maap-short-chip tone-' + item.tone + '" data-maap-short-detail="' + esc(item.detail) +
-        '" aria-label="' + esc(item.detail) + '"><i aria-hidden="true"></i><b>' +
-        esc(rows.length > 1 ? item.type + ' · ' + item.code : item.code) + '</b><span>' +
-        esc(item.deployment + ' ~ ' + item.end) + '</span></button>'
-      ).join('')
-    : '';
-  return {html:row('产品 / UTC','') + chart, shortHtml, shortItems, end:new Date(end).toISOString().slice(0,10)};
 }
 
 function setMAAPProductBaseline(key, {mode, baselines = [], preview = null, gapSkip = false}) {
@@ -5477,7 +5480,6 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
   const previewBody = $('#maap-preview-body');
   const history = $('#maap-history');
   const chart = $('#maap-chart');
-  const historyShort = $('#maap-history-short');
   const detail = $('#maap-period');
   const advice = $('#maap-advice');
   const actions = $('#maap-actions');
@@ -5511,10 +5513,9 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
 
   const inspectHistory = event => {
     const bar = event.target.closest?.('button');
-    if (bar && detail) detail.textContent = bar.dataset?.maapShortDetail || bar.getAttribute('aria-label');
+    if (bar && detail) detail.textContent = bar.getAttribute('aria-label');
   };
   chart.onpointerover = chart.onfocusin = chart.onclick = inspectHistory;
-  if (historyShort) historyShort.onpointerover = historyShort.onfocusin = historyShort.onclick = inspectHistory;
 
   const returnFocus = () => {
     const target = isBatch ? document.querySelector('[data-maap-batch]')
@@ -5531,23 +5532,18 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
       new Date(synced).toLocaleString('zh-CN', {hour12: false}) + (official < types.size ? ' · 含索引补充' : '') : '使用目录快照';
   };
 
-  const renderHistory = (query = '') => {
-    const timeline = maapTimeline(types, maapFeed, query);
-    history.hidden = !timeline;
-    if (timeline) {
-      chart.innerHTML = timeline.html;
-      chart.scrollLeft = chart.scrollWidth;
-      chart.scrollTop = 0;
-      if (historyShort) {
-        historyShort.innerHTML = timeline.shortHtml || '';
-        historyShort.hidden = !timeline.shortHtml;
-      }
-      detail.textContent = '点选时间轴色块' + (timeline.shortHtml ? '或下方短片段标注' : '') + '查看详情 · 官方图表截至 ' + timeline.end;
-    } else if (historyShort) {
-      historyShort.innerHTML = '';
-      historyShort.hidden = true;
-    }
+  let historyQuery = '';
+  const renderHistory = (query = historyQuery) => {
+    historyQuery = query;
+    const html = maapTimeline(types, maapFeed, query, chart.clientWidth || undefined);
+    history.hidden = !html;
+    chart.innerHTML = html;
+    detail.textContent = '';
+    $('#maap-legend').innerHTML = Object.entries(MAAP_TONES).filter(([tone]) => html.includes('class="' + tone + '"'))
+      .map(([tone, label]) => '<span class="' + tone + '">' + label + '</span>').join('');
   };
+  // The panel only has a width once it is open.
+  history.ontoggle = () => { if (history.open) renderHistory(); };
 
   const controller = new AbortController();
   maapRequest?.abort();
@@ -5613,7 +5609,6 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
     renderFilter();
     list.scrollTop = 0;
     dialog.showModal();
-    chart.scrollLeft = chart.scrollWidth;
     const selected = list.querySelector('[aria-pressed="true"]');
     (selected || closeBtn)?.focus?.({preventScroll: true});
     selected?.scrollIntoView?.({block: 'nearest'});
@@ -5948,7 +5943,6 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
     };
     renderOrderDialog();
     dialog.showModal();
-    if (!history.hidden && history.open) chart.scrollLeft = chart.scrollWidth;
     const checkedRadio = modeCards.querySelector('input[type="radio"]:checked');
     (checkedRadio || closeBtn)?.focus?.({preventScroll: true});
     refreshDraftPreview();

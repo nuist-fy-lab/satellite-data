@@ -243,13 +243,14 @@ window.earthcareFilterLayoutFixture = function() {
     $('#dl-earthcare-processing_baseline').click();
     const dialog = $('#maap-picker');
     const popup = {
-      timeline:!!dialog.querySelector('#maap-chart button.pick') && $('#maap-chart').clientHeight>0,
+      timeline:!!dialog.querySelector('#maap-chart button.stable') && $('#maap-chart').clientHeight>0,
       open:dialog.open, codes:[...dialog.querySelectorAll('[data-maap-code]')].map(el=>el.dataset.maapCode),
       fits:dialog.offsetWidth<=innerWidth+1 && dialog.scrollWidth<=dialog.clientWidth+1 &&
         $('#maap-choices').scrollWidth<=$('#maap-choices').clientWidth+1
     };
-    const shortCode = $('#maap-history-short .maap-short-chip b');
-    const shortFits = shortCode?.textContent==='BC' && shortCode.clientWidth>0 && shortCode.scrollWidth<=shortCode.clientWidth+1;
+    const bars = [...document.querySelectorAll('#maap-chart button')];
+    const shortFits = bars.length===2 && bars.every(bar=>bar.offsetWidth>=20 && bar.scrollWidth<=bar.offsetWidth) &&
+      $('#maap-chart').scrollWidth<=$('#maap-chart').clientWidth+1;
     $('#maap-close').click();
     openMAAPPicker({dataset:{maapKey:state.downloads.catalog[0].product_key}});
     const help = $('#maap-rationale-toggle');

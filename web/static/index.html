@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=65">
+  <link rel="stylesheet" href="/styles.css?v=66">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -475,9 +475,8 @@
             </div>
             <div id="maap-choices" role="group" aria-label="目录可用基线筛选" hidden></div>
             <details id="maap-history" class="maap-history" hidden>
-              <summary class="maap-legend"><strong>官方部署历史时间线</strong><span class="pick">可选</span><span class="past">历史可用</span><span class="off">不可用</span></summary>
+              <summary class="maap-legend"><strong>官方部署历史</strong><span id="maap-legend"></span></summary>
               <div id="maap-chart" tabindex="0" role="region" aria-label="ESA 官方部署时间线"></div>
-              <div id="maap-history-short" class="maap-short-callout" hidden></div>
               <div id="maap-period" role="status"></div>
             </details>
           </div>
@@ -724,6 +723,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=e24e48ad7e82"></script>
+  <script type="module" src="/app.js?v=ca754d9ef65f"></script>
 </body>
 </html>
