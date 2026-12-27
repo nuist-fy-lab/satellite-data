@@ -25,6 +25,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider/goes"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	"github.com/nuist-fy-lab/satellite-data/internal/state"
 )
 
@@ -71,6 +72,10 @@ func (i *Indexer) RecordArchiveEvent(ctx context.Context, event archiveevent.Eve
 	}
 	if _, err := hex.DecodeString(event.SHA256); err != nil {
 		return err
+	}
+	// Consume delayed notifications for removed companions without re-indexing them.
+	if event.SourceID == "earthcare" && sourceaccess.ExcludedEarthCAREAsset(event.Filename, event.ReferenceURL, "") {
+		return nil
 	}
 	if event.AdoptedLocal && (event.SourceID != "earthcare" || event.ReferenceURL == "" || event.AssetID == "" || event.Size <= 0) {
 		return errors.New("invalid EarthCARE local archive event")
@@ -632,7 +637,7 @@ func (i *Indexer) collectGOESArchiveDay(days map[state.ArchiveProductDay]*goesAr
 
 func (i *Indexer) earthCAREArchiveDay(file state.LocalFile) (state.ArchiveProductDay, bool) {
 	root := i.sharedRoots[0]
-	if root == "" || file.State == "error" {
+	if root == "" || file.State == "error" || sourceaccess.ExcludedEarthCAREFilename(file.Filename) {
 		return state.ArchiveProductDay{}, false
 	}
 	rel, err := filepath.Rel(root, file.Path)
@@ -701,6 +706,9 @@ func (i *Indexer) walkArchiveRoot(ctx context.Context, root string, shared bool,
 					return walkErr
 				}
 				err := i.store.VisitKnownLocalFilesBelow(ctx, path, func(file state.LocalFile) error {
+					if root == i.sharedRoots[0] && sourceaccess.ExcludedEarthCAREFilename(file.Filename) {
+						return nil
+					}
 					file.State = "unverified"
 					file.Detail = "directory inaccessible; previously indexed metadata only"
 					if root == i.sharedRoots[1] {
@@ -732,6 +740,9 @@ func (i *Indexer) walkArchiveRoot(ctx context.Context, root string, shared bool,
 			return nil
 		}
 		name := entry.Name()
+		if root == i.sharedRoots[0] && sourceaccess.ExcludedEarthCAREFilename(name) {
+			return nil
+		}
 		if strings.HasSuffix(name, ".part") || strings.Contains(name, ".part.") || strings.HasSuffix(name, ".lock") ||
 			strings.HasSuffix(name, ".tmp") || strings.HasPrefix(name, ".") {
 			return nil

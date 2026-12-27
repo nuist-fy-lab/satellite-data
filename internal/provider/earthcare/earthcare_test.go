@@ -168,7 +168,7 @@ func TestCollectionsIncludesSearchableJAXAProductsOmittedByMAAP(t *testing.T) {
 	}
 }
 
-func TestScienceAssetsIgnoreHeadersByFilenameOrURL(t *testing.T) {
+func TestScienceAssetsExcludeHeadersAndJPEGPreviews(t *testing.T) {
 	data := func(name, href string) map[string]any {
 		return map[string]any{"href": "https://example.invalid/" + href, "roles": []any{"data"}, "file:local_path": name}
 	}
@@ -177,12 +177,15 @@ func TestScienceAssetsIgnoreHeadersByFilenameOrURL(t *testing.T) {
 		"other":        data("metadata", "product%2EHDR?download=1"),
 		"zip":          {"href": "https://example.invalid/product.zip", "roles": []any{"data", "archive"}},
 	}
+	raw["quicklook"] = data("product.BID.JpEg", "download")
+	raw["browse"] = data("preview", "scene%2EJPG?download=1")
+	raw["mime"] = data("unnamed", "download")
+	raw["mime"]["type"] = "Image/JPEG; charset=binary"
 	if got := scienceAssets(raw); len(got) != 0 {
-		t.Fatalf("header-only item: %+v", got)
+		t.Fatalf("companion-only item: %+v", got)
 	}
 	raw["enclosure_hdr"] = data("product.h5", "product.h5?ref=product.HDR")
-	raw["quicklook"] = data("product.jpeg", "product.jpeg")
-	if got := scienceAssets(raw); len(got) != 2 || got[0].Name != "product.h5" || got[1].Name != "product.jpeg" {
+	if got := scienceAssets(raw); len(got) != 1 || got[0].Name != "product.h5" {
 		t.Fatalf("unexpected selection: %+v", got)
 	}
 	if got := scienceAssets(map[string]map[string]any{"zip": raw["zip"]}); len(got) != 1 || got[0].Name != "product.zip" {

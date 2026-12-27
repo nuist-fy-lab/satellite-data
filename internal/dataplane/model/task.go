@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
+)
 
 const ArchiveAdoptedLocal = "adopted_local"
 
@@ -17,6 +21,10 @@ type TaskSpec struct {
 	Size         int64  `json:"size,omitempty"`
 	ETag         string `json:"etag,omitempty"`
 	MediaType    string `json:"media_type,omitempty"`
+}
+
+func (spec TaskSpec) ExcludedEarthCAREAsset() bool {
+	return spec.SourceID == "earthcare" && sourceaccess.ExcludedEarthCAREAsset(spec.Name, spec.URL, spec.MediaType)
 }
 
 type Task struct {

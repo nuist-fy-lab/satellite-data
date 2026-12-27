@@ -34,19 +34,6 @@ func IsJAXAAssetURL(u *url.URL) bool {
 		jaxaAssetPath.MatchString(u.Path) && !strings.Contains(u.Path, "//")
 }
 
-// IsEarthCAREHeader checks the actual filename and URL path. MAAP's asset
-// keys can be interchanged between the HDF5 file and its XML sidecar.
-func IsEarthCAREHeader(name, rawURL string) bool {
-	if strings.EqualFold(path.Ext(strings.TrimSpace(name)), ".hdr") {
-		return true
-	}
-	if rawURL == "" {
-		return false
-	}
-	u, err := url.Parse(rawURL)
-	return err == nil && strings.EqualFold(path.Ext(u.Path), ".hdr")
-}
-
 func EarthCAREAccessKey(collection string) string {
 	if strings.HasPrefix(collection, JAXACollectionPrefix) {
 		return JAXAAccessKey

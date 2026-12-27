@@ -516,8 +516,8 @@ func providerActiveTransfers(counts map[string]int) int {
 }
 
 func (r *Runtime) ValidateTask(spec model.TaskSpec) error {
-	if spec.SourceID == "earthcare" && sourceaccess.IsEarthCAREHeader(spec.Name, spec.URL) {
-		return errors.New("EarthCARE HDR downloads are disabled")
+	if spec.ExcludedEarthCAREAsset() {
+		return sourceaccess.ErrEarthCAREExcluded
 	}
 	provider, ok := r.Provider(spec.SourceID)
 	if !ok {
@@ -750,6 +750,12 @@ func (r *Runtime) releaseWaitingAuth(ctx context.Context, source string) {
 }
 
 func (r *Runtime) handleTransferError(ctx context.Context, provider config.Provider, task model.Task, route access.Route, cause error) {
+	if errors.Is(cause, sourceaccess.ErrEarthCAREExcluded) {
+		if err := r.store.SkipEarthCARECompanion(context.WithoutCancel(ctx), task.ID); err != nil {
+			slog.Warn("skip excluded EarthCARE response", "task", task.ID, "error", err)
+		}
+		return
+	}
 	if errors.Is(cause, access.ErrCentralUnavailable) {
 		if err := r.store.DeferTransfer(context.WithoutCancel(ctx), task, access.ErrCentralUnavailable, centralRetryDelay); err != nil {
 			slog.Warn("defer transfer after central connection failure", "provider", provider.SourceID, "task", task.ID, "error", err)
@@ -864,6 +870,15 @@ func (r *Runtime) verifyLoop(ctx context.Context, source string, worker int) {
 		archiveTask.RelativeDir = r.ArchiveRelativeDir(task.SourceID, task.RelativeDir)
 		result, err := transfer.PromoteWithOfficial(archiveTask, archiveRoot, official, provider.ArchiveRoot != "" || r.cfg.ArchiveGroupWritable)
 		if err != nil {
+			if errors.Is(err, sourceaccess.ErrEarthCAREExcluded) {
+				if skipErr := r.store.SkipEarthCARECompanion(context.WithoutCancel(ctx), task.ID); skipErr != nil {
+					slog.Warn("skip excluded EarthCARE staging file", "task", task.ID, "error", skipErr)
+				} else if removeErr := transfer.RemoveStaging(task.ID, task.StagingPath); removeErr != nil {
+					slog.Warn("remove excluded EarthCARE staging file", "task", task.ID, "error", removeErr)
+				}
+				poll.Reset(25 * time.Millisecond)
+				continue
+			}
 			var collision *transfer.CollisionError
 			if errors.As(err, &collision) {
 				_ = r.store.RetryVerification(context.WithoutCancel(ctx), task.ID, err, time.Hour)

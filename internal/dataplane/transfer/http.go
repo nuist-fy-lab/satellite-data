@@ -367,6 +367,17 @@ func (h *HTTP) segmentSizeFor(task model.Task) int64 {
 	return satelliteSegmentSize
 }
 
+func excludedResponse(task model.Task, resp *http.Response) bool {
+	if task.SourceID != "earthcare" || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false
+	}
+	var target string
+	if resp.Request != nil && resp.Request.URL != nil {
+		target = resp.Request.URL.Path
+	}
+	return sourceaccess.ExcludedEarthCAREAsset(target, "", resp.Header.Get("Content-Type"))
+}
+
 func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot string, authorizer auth.Authorizer, onProgress ...func(int64)) (DownloadResult, error) {
 	requestCtx := ctx
 	var cancel context.CancelCauseFunc
@@ -479,6 +490,9 @@ func (h *HTTP) Download(ctx context.Context, task model.Task, downloadRoot strin
 		watchdog.Pulse()
 	}
 	defer resp.Body.Close()
+	if excludedResponse(task, resp) {
+		return DownloadResult{}, sourceaccess.ErrEarthCAREExcluded
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return DownloadResult{}, &HTTPError{Status: resp.StatusCode, RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
@@ -705,6 +719,9 @@ func PromoteWithOfficial(task model.Task, archiveRoot string, official []Officia
 }
 
 func promoteVerified(task model.Task, archiveRoot string, official []OfficialChecksum, hashFile func(string, []OfficialChecksum) (string, error), groupWritable ...bool) (PromoteResult, error) {
+	if task.ExcludedEarthCAREAsset() {
+		return PromoteResult{}, sourceaccess.ErrEarthCAREExcluded
+	}
 	name, err := safeName(task.Name)
 	if err != nil {
 		return PromoteResult{}, err
@@ -739,6 +756,23 @@ func promoteVerified(task model.Task, archiveRoot string, official []OfficialChe
 	var checked archivepublish.FileVersion
 	if task.SourceID == "earthcare" {
 		checked = archivepublish.Version(source)
+		// An opaque URL can return a JPEG under a science filename. Inspect
+		// only its signature, preserving the streamed checksum.
+		if info.Size() >= 3 {
+			f, err := os.Open(source)
+			if err != nil {
+				return PromoteResult{}, err
+			}
+			var sig [3]byte
+			_, err = io.ReadFull(f, sig[:])
+			f.Close()
+			if err != nil {
+				return PromoteResult{}, err
+			}
+			if sig == [3]byte{0xff, 0xd8, 0xff} {
+				return PromoteResult{}, sourceaccess.ErrEarthCAREExcluded
+			}
+		}
 	}
 	proof, reuse := takeReadback(task)
 	if reuse && checked.Inode != 0 && source != target && checked.Matches(source) {
@@ -1028,6 +1062,9 @@ func safeRelativeDir(value string) (string, error) {
 }
 
 func taskURL(task model.Task) error {
+	if task.ExcludedEarthCAREAsset() {
+		return sourceaccess.ErrEarthCAREExcluded
+	}
 	parsed, err := url.Parse(task.URL)
 	if err != nil {
 		return err

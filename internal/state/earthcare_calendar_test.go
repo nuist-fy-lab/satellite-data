@@ -22,7 +22,7 @@ func TestEarthCAREYearForBaselineDoesNotMixBaselines(t *testing.T) {
 	}
 	day := time.Date(2025, 2, 2, 0, 0, 0, 0, time.UTC)
 	granules := []model.Granule{
-		{ID: "earthcare:ECA_EXBC_ACM_CAP_2B_bc", SourceID: "earthcare", CollectionID: product, Start: day, Assets: []model.Asset{{ID: "bc", Name: "bc.h5", URL: "https://example.test/bc", Size: 10}, {ID: "header", Name: "bc.HDR", URL: "https://example.test/bc.HDR", Size: 1}}},
+		{ID: "earthcare:ECA_EXBC_ACM_CAP_2B_bc", SourceID: "earthcare", CollectionID: product, Start: day, Assets: []model.Asset{{ID: "bc", Name: "bc.h5", URL: "https://example.test/bc", Size: 10}, {ID: "header", Name: "bc.HDR", URL: "https://example.test/bc.HDR", Size: 1}, {ID: "preview", Name: "bc.BID.JPEG", URL: "https://example.test/bc.BID.JPEG", Size: 2}}},
 		{ID: "earthcare:ECA_EXBD_ACM_CAP_2B_bd", SourceID: "earthcare", CollectionID: product, Start: day, Assets: []model.Asset{{ID: "bd", Name: "bd.h5", URL: "https://example.test/bd", Size: 20}}},
 	}
 	if err := s.SaveOfficialBatch(ctx, WorkBatch{Product: product, Days: []string{day.Format(time.DateOnly)}}, granules); err != nil {
@@ -34,6 +34,10 @@ func TestEarthCAREYearForBaselineDoesNotMixBaselines(t *testing.T) {
 	}
 	if _, err := s.writer.ExecContext(ctx, `INSERT INTO local_slots(product_key,slot_ts,path,filename,size,mtime_ns,state,updated_at) VALUES(?,?,?,?,?,?,?,?)`, product, day.Format(time.RFC3339), path, "bc.h5", 10, 1, "ok", day.Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
+	}
+	plain, err := s.Day(ctx, product, "2025-02-02")
+	if err != nil || plain.OfficialDay == nil || plain.OfficialDay.AssetCount != 2 {
+		t.Fatalf("plain day %+v %v", plain, err)
 	}
 	both, err := s.YearForBaseline(ctx, product, "BD,BC", 2025)
 	if err != nil || len(both.Days) != 1 || both.Days[0].LocalOKCount != 1 || both.Days[0].OfficialCount != 2 || both.Days[0].Status != "partial" {
@@ -164,6 +168,9 @@ func TestPendingMAAPInventoryIsNotVerifiedCoverage(t *testing.T) {
 		if _, err := s.writer.ExecContext(t.Context(), `INSERT INTO local_files(path,filename,size,mtime_ns,state,updated_at) VALUES(?,?,10,1,'unverified','')`, path, item+".h5"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := s.writer.ExecContext(t.Context(), `INSERT INTO local_files(path,filename,size,mtime_ns,state,updated_at) SELECT path||'.JPEG',filename||'.JPEG',size,mtime_ns,state,updated_at FROM local_files`); err != nil {
+		t.Fatal(err)
 	}
 	pending, err := s.PendingMAAPFiles(t.Context())
 	if err != nil || len(pending["AC__CLP_2B"]) != 1 || pending["AC__CLP_2B"]["2025-10-25"]["BB"] != 1 {

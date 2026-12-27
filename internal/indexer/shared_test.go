@@ -64,7 +64,7 @@ func TestMAAPItemDirectorySuppliesObservationDayForCompanionAsset(t *testing.T) 
 	root := filepath.Join(t.TempDir(), "earthcare")
 	i := New(nil, nil, filepath.Dir(root), root)
 	item := "ECA_JXCB_AC__CLP_2B_20250101T010203Z_20260101T010203Z_03863D"
-	name := "preview.jpeg"
+	name := "companion.nc"
 	record := state.LocalFile{Filename: name, Path: filepath.Join(root, "EarthCARE", "MAAP", "Synergy", "L2B", "AC__CLP_2B", "CB", "2025", "01", "01", item, name)}
 	if day, ok := i.earthCAREArchiveDay(record); !ok || day.Distributor != "MAAP" || day.ProductType != "AC__CLP_2B" || day.Day != "2025-01-01" {
 		t.Fatalf("unexpected MAAP item archive day: %+v (%t)", day, ok)
@@ -482,5 +482,21 @@ func TestUnreadableSharedDirectoryDoesNotRemainVerified(t *testing.T) {
 	status, err := store.ArchiveScanStatus(t.Context())
 	if err != nil || status.Files != 1 || status.Unverified != 1 || status.Verified != 0 || len(status.SkippedPaths) != 1 {
 		t.Fatalf("inaccessible archive should retain only unverified metadata: %+v (%v)", status, err)
+	}
+}
+
+func TestEarthCAREScanOmitsPreviews(t *testing.T) {
+	root := t.TempDir()
+	i := New(nil, nil, filepath.Dir(root), root)
+	for _, name := range []string{"a.HDR", "a.BID.JPEG", "b.jPg", "scene.h5"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seen []string
+	var warnings []string
+	err := i.walkArchiveRoot(t.Context(), root, true, func(f state.ScannedLocalFile) error { seen = append(seen, f.Filename); return nil }, &warnings)
+	if err != nil || len(seen) != 1 || seen[0] != "scene.h5" {
+		t.Fatalf("files %v error %v", seen, err)
 	}
 }

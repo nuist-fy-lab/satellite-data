@@ -136,14 +136,14 @@ func TestSelectionValidationAndOtherProviders(t *testing.T) {
 	}
 }
 
-func TestExcludeOnlyEarthCAREHeaders(t *testing.T) {
+func TestExcludeEarthCARECompanions(t *testing.T) {
 	var s Selection
 	for _, c := range []string{"earthcare:GPortal:test", "earthcare:test_MAAP:test"} {
-		if s.MatchesAsset("earthcare", c, "sample.HdR") || !s.MatchesAsset("earthcare", c, "sample.h5") || !s.MatchesAsset("earthcare", c, "sample.HDR.jpeg") {
+		if s.MatchesAsset("earthcare", c, "sample.HdR") || !s.MatchesAsset("earthcare", c, "sample.h5") || s.MatchesAsset("earthcare", c, "sample.HDR.jpeg") || s.MatchesAsset("earthcare", c, "preview.JPG") || !s.MatchesAsset("earthcare", c, "sample.jpeg.h5") {
 			t.Fatal(c)
 		}
 	}
-	if !s.MatchesAsset("other", "other:test", "sample.HDR") {
+	if !s.MatchesAsset("other", "other:test", "sample.HDR") || !s.MatchesAsset("other", "other:test", "preview.jpeg") {
 		t.Fatal("filter applies outside EarthCARE")
 	}
 }

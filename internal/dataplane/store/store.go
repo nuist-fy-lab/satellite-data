@@ -206,8 +206,8 @@ func (s *Store) Recover(ctx context.Context) error {
 	// Retire sidecars queued by older releases before transfer workers start.
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE tasks SET state='skipped',next_attempt_ns=0,updated_at=?
-		WHERE source_id='earthcare' AND state IN ('queued','downloading','retry_wait','waiting_auth','archive_check','archive_checking','archive_review')
-		  AND lower(substr(trim(filename),-4))='.hdr'`, now); err != nil {
+		WHERE source_id='earthcare' AND state IN ('queued','downloading','retry_wait','waiting_auth','archive_check','archive_checking','archive_review','promoting','verifying','verify_wait')
+          AND `+sourceaccess.EarthCAREExcludedSQL("filename"), now); err != nil {
 		return err
 	}
 	if _, err := s.db.ExecContext(ctx, `
@@ -251,8 +251,8 @@ func (s *Store) enqueue(ctx context.Context, spec model.TaskSpec, initialState s
 }
 
 func (s *Store) persistTask(ctx context.Context, spec model.TaskSpec, initialState string) (model.Task, bool, error) {
-	if spec.SourceID == "earthcare" && sourceaccess.IsEarthCAREHeader(spec.Name, spec.URL) {
-		return model.Task{}, false, errors.New("EarthCARE HDR downloads are disabled")
+	if spec.ExcludedEarthCAREAsset() {
+		return model.Task{}, false, sourceaccess.ErrEarthCAREExcluded
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -373,6 +373,9 @@ func equivalentCollectionTask(ctx context.Context, tx *sql.Tx, spec model.TaskSp
 // shared and cannot be silently replaced by a separate local archive.
 // The caller must hash-verify the indexed local file before invoking this.
 func (s *Store) AdoptVerified(ctx context.Context, spec model.TaskSpec, path, digest string, size int64) (model.Task, bool, error) {
+	if spec.ExcludedEarthCAREAsset() {
+		return model.Task{}, false, sourceaccess.ErrEarthCAREExcluded
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return model.Task{}, false, err
@@ -467,14 +470,22 @@ func (s *Store) claimTransfer(ctx context.Context, sourceID string, archiveOnly 
 	}
 	// Pass a coalesced burst to another idle worker before starting I/O.
 	s.transfers.Notify(sourceID)
+	return s.claimedTask(ctx, id)
+}
+
+func (s *Store) claimedTask(ctx context.Context, id int64) (model.Task, bool, error) {
 	task, err := s.Task(ctx, id)
 	// Old tasks may have a display title instead of the URL's filename.
-	if err == nil && sourceID == "earthcare" && sourceaccess.IsEarthCAREHeader(task.Name, task.URL) {
-		_, err = s.db.ExecContext(ctx, `UPDATE tasks SET state='skipped',started_at='',updated_at=?
-			WHERE id=? AND state IN ('downloading','archive_checking')`, stamp(now), id)
-		return model.Task{}, false, err
+	if err == nil && task.ExcludedEarthCAREAsset() {
+		return model.Task{}, false, s.SkipEarthCARECompanion(ctx, id)
 	}
 	return task, err == nil, err
+}
+
+func (s *Store) SkipEarthCARECompanion(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET state='skipped',started_at='',last_error='',updated_at=?
+		WHERE id=? AND source_id='earthcare' AND state IN ('downloading','archive_checking','promoting')`, stamp(time.Now()), id)
+	return err
 }
 
 func (s *Store) ClaimVerify(ctx context.Context, sourceID string) (model.Task, bool, error) {
@@ -514,8 +525,7 @@ func (s *Store) ClaimVerify(ctx context.Context, sourceID string) (model.Task, b
 	}
 	// Pass a coalesced burst to another idle worker before starting I/O.
 	s.verifications.Notify(sourceID)
-	task, err := s.Task(ctx, id)
-	return task, err == nil, err
+	return s.claimedTask(ctx, id)
 }
 
 // Preserve the first transfer start across retries, independently of the claim timestamp.
@@ -804,7 +814,7 @@ func (s *Store) RetryTask(ctx context.Context, id int64) error {
 		    THEN 'archive_check' ELSE 'queued' END,
 		    next_attempt_ns=0,last_error='',missing_404_count=0,first_404_at='',updated_at=?
 		WHERE id=? AND state IN ('failed','retry_wait','verify_wait','waiting_auth','archive_check','archive_review')
-		  AND (source_id<>'earthcare' OR lower(substr(trim(filename),-4))<>'.hdr') RETURNING source_id`, legacyArchiveHoldNS, now, id).Scan(&source)
+		  AND (source_id<>'earthcare' OR NOT `+sourceaccess.EarthCAREExcludedSQL("filename")+`) RETURNING source_id`, legacyArchiveHoldNS, now, id).Scan(&source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("task is not retryable")
 	}

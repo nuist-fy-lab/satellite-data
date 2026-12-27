@@ -402,7 +402,7 @@ func scienceAssets(raw map[string]map[string]any) []model.Asset {
 		archive := hasRole(item["roles"], "archive")
 		// Filtering out a sidecar must not trigger a download of the full ZIP.
 		hasIndividual = hasIndividual || !archive
-		if sourceaccess.IsEarthCAREHeader(name, href) {
+		if sourceaccess.ExcludedEarthCAREAsset(name, href, anyString(item["type"])) {
 			continue
 		}
 		asset := model.Asset{

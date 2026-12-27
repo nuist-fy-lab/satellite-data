@@ -374,7 +374,7 @@ func TestMAAPDownloadWindow(t *testing.T) {
 	}
 }
 
-func TestRecoverEarthCAREOrdersWithoutHeaders(t *testing.T) {
+func TestRecoverEarthCAREOrdersWithoutCompanions(t *testing.T) {
 	var summary DownloadTransferSummary
 	summary.Add(3, []downloader.TaskStatus{{State: "skipped", LastError: "obsolete"}, {State: "done"}})
 	if summary.Total != 2 || summary.Known != 1 || summary.Done != 1 || summary.LastError != "" {
@@ -393,8 +393,8 @@ func TestRecoverEarthCAREOrdersWithoutHeaders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		refs := []DownloaderTaskRef{{ID: 1, Key: "hdr", Filename: "product.hDr"}, {ID: 2, Key: "h5", Filename: "product.h5"}}
-		if err = s.AdvanceDownloadRequest(ctx, r.ID, r.End, 1, refs[:i+1], true); err != nil {
+		refs := []DownloaderTaskRef{{ID: 1, Key: "hdr", Filename: "product.hDr"}, {ID: 3, Key: "jpg", Filename: "quicklook.JpEg"}, {ID: 2, Key: "h5", Filename: "product.h5"}}
+		if err = s.AdvanceDownloadRequest(ctx, r.ID, r.End, 1, refs[:i+2], true); err != nil {
 			t.Fatal(err)
 		}
 		if err = s.RecoverDownloadRequests(ctx); err != nil {

@@ -195,12 +195,18 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 		}
 		return ""
 	}
+	matchesAsset := func(asset model.Asset) bool {
+		if request.SourceID == "earthcare" && sourceaccess.ExcludedEarthCAREAsset(asset.Name, asset.URL, asset.MediaType) {
+			return false
+		}
+		return request.Selection.MatchesAsset(request.SourceID, request.CollectionID, asset.Name)
+	}
 	observations := make(map[string][]time.Time)
 	if !coverage {
 		// Estimate the scan phase using only the selected bands in each mode.
 		for _, granule := range granules {
 			for _, asset := range granule.Assets {
-				if request.Selection.MatchesAsset(request.SourceID, request.CollectionID, asset.Name) {
+				if matchesAsset(asset) {
 					mode := scanMode(granule)
 					observations[mode] = append(observations[mode], granule.Start)
 					break
@@ -243,7 +249,7 @@ func (c *Coordinator) advanceDiscovery(ctx context.Context, request state.Downlo
 		}
 		matched := false
 		for _, asset := range granule.Assets {
-			if !request.Selection.MatchesAsset(request.SourceID, request.CollectionID, asset.Name) {
+			if !matchesAsset(asset) {
 				continue
 			}
 			relativeDir, layoutErr := archiveRelativeDirForAsset(request.SourceID, product, granule, asset)

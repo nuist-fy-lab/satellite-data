@@ -13,8 +13,8 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
-const auditPending = ` f.state='unverified' AND f.size>0
- AND lower(f.filename) NOT LIKE '%.hdr'
+var auditPending = ` f.state='unverified' AND f.size>0
+ AND NOT ` + sourceaccess.EarthCAREExcludedSQL("f.filename") + `
  AND NOT EXISTS (SELECT 1 FROM verified_archive_files v WHERE v.path=f.path AND v.size=f.size AND v.mtime_ns=f.mtime_ns)
  AND NOT EXISTS (SELECT 1 FROM earthcare_local_archive_files v WHERE v.path=f.path AND v.size=f.size AND v.mtime_ns=f.mtime_ns)`
 
@@ -88,7 +88,7 @@ func auditItem(root, file string) string {
 // Multiple access collections may expose one physical asset. Require an
 // exact size from at least one, and reject conflicting sizes or URLs.
 func (s *Store) earthCAREAuditAsset(ctx context.Context, root string, f earthcarearchive.AuditFile) (string, string, error) {
-	if !filepath.IsAbs(root) || filepath.Clean(f.Path) != f.Path || f.Size <= 0 {
+	if sourceaccess.ExcludedEarthCAREFilename(f.Path) || !filepath.IsAbs(root) || filepath.Clean(f.Path) != f.Path || f.Size <= 0 {
 		return "", "", nil
 	}
 	name := filepath.Base(f.Path)

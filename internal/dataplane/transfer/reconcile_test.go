@@ -212,3 +212,20 @@ func TestConcurrentEarthCAREChecksReadOnce(t *testing.T) {
 		t.Fatalf("read %d bytes, want %d", total.Load(), task.Size)
 	}
 }
+
+func TestNeverPromoteEarthCAREJPEG(t *testing.T) {
+	root := t.TempDir()
+	task := model.Task{TaskSpec: model.TaskSpec{SourceID: "earthcare", Name: "quicklook.BID.jpeg", URL: "https://example.invalid/preview", RelativeDir: "EarthCARE/MAAP"}, StagingPath: filepath.Join(root, "stage")}
+	if err := os.WriteFile(task.StagingPath, []byte("preview"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskURL(task); err == nil {
+		t.Fatal("accepted download")
+	}
+	if _, err := Promote(task, root); err == nil {
+		t.Fatal("promoted JPEG")
+	}
+	if _, err := os.Stat(filepath.Join(root, task.RelativeDir, task.Name)); !os.IsNotExist(err) {
+		t.Fatal("archive created")
+	}
+}

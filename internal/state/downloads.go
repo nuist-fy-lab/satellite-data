@@ -11,6 +11,7 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 const downloadSchema = `
@@ -135,7 +136,7 @@ func (s *Store) RecoverDownloadRequests(ctx context.Context) error {
 	if err := recoverERA5Batches(ctx, tx); err != nil {
 		return err
 	}
-	if err := detachEarthCAREHeaders(ctx, tx); err != nil {
+	if err := detachExcludedEarthCAREAssets(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -148,12 +149,12 @@ func (s *Store) RecoverDownloadRequests(ctx context.Context) error {
 
 // Older orders can still reference sidecars that the downloader retires at
 // startup. Only update open orders. The monitor recounts the remaining tasks.
-func detachEarthCAREHeaders(ctx context.Context, tx *sql.Tx) error {
+func detachExcludedEarthCAREAssets(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `
 		DELETE FROM download_request_tasks WHERE request_id IN (
 		  SELECT id FROM download_requests WHERE source_id='earthcare'
 		    AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
-		) AND lower(trim(filename)) LIKE '%.hdr' RETURNING request_id`)
+		) AND `+sourceaccess.EarthCAREExcludedSQL("filename")+` RETURNING request_id`)
 	if err != nil {
 		return err
 	}

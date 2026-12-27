@@ -26,6 +26,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	_ "github.com/nuist-fy-lab/satellite-data/internal/pgcompat"
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	_ "modernc.org/sqlite"
 )
 
@@ -1479,7 +1480,15 @@ func (s *Store) Day(ctx context.Context, product, day string) (DayResponse, erro
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return DayResponse{}, err
 	}
-	officialRows, err := s.db.QueryContext(ctx, dayOfficialSlotsQuery, product, day)
+	officialQuery := dayOfficialSlotsQuery
+	if productInfo.SourceID == "earthcare" {
+		// Recount old catalogue rows so removed companions cannot keep a slot partial.
+		officialQuery = `SELECT slot_ts,granule_id,count(*),sum(size),min(filename) FROM official_assets
+ WHERE product_key=? AND substr(slot_ts,1,10)=? AND NOT ` + sourceaccess.EarthCAREExcludedSQL("filename") + `
+ GROUP BY slot_ts,granule_id ORDER BY slot_ts,granule_id`
+		od.GranuleCount, od.AssetCount = 0, 0
+	}
+	officialRows, err := s.db.QueryContext(ctx, officialQuery, product, day)
 	if err != nil {
 		return DayResponse{}, err
 	}
@@ -1489,6 +1498,10 @@ func (s *Store) Day(ctx context.Context, product, day string) (DayResponse, erro
 		if err := officialRows.Scan(&item.SlotTS, &item.GranuleID, &item.AssetCount, &item.TotalSize, &item.RepresentativeFilename); err != nil {
 			officialRows.Close()
 			return DayResponse{}, err
+		}
+		if productInfo.SourceID == "earthcare" {
+			od.GranuleCount++
+			od.AssetCount += item.AssetCount
 		}
 		officialBy[item.SlotTS] = append(officialBy[item.SlotTS], item)
 	}
@@ -1503,6 +1516,9 @@ func (s *Store) Day(ctx context.Context, product, day string) (DayResponse, erro
 		if err := localRows.Scan(&item.SlotTS, &item.Filename, &item.Size, &item.State, &item.Detail, &item.Path); err != nil {
 			localRows.Close()
 			return DayResponse{}, err
+		}
+		if productInfo.SourceID == "earthcare" && sourceaccess.ExcludedEarthCAREFilename(item.Filename) {
+			continue
 		}
 		localBy[item.SlotTS] = append(localBy[item.SlotTS], item)
 	}
@@ -1930,7 +1946,7 @@ func (s *Store) recomputeDayTx(ctx context.Context, tx *sql.Tx, product, day, no
 	axis := slotaxis.Resolve(sourceID, product, cadence)
 	assetFilter := ""
 	if sourceID == "earthcare" {
-		assetFilter = " AND lower(filename) NOT LIKE '%.hdr'"
+		assetFilter = " AND NOT " + sourceaccess.EarthCAREExcludedSQL("filename")
 	}
 	rows, err := tx.QueryContext(ctx, `
 		WITH official AS (

@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 // PendingMAAPFiles counts physical files once per product and observation day.
 // A canonical path is inventory evidence only. It never creates a local slot.
 func (s *Store) PendingMAAPFiles(ctx context.Context) (map[string]map[string]map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT path FROM local_files WHERE state='unverified'
- AND filename>='ECA' AND filename<'ECB' AND lower(filename) NOT LIKE '%.hdr' AND path LIKE '%/EarthCARE/MAAP/%'`)
+ AND filename>='ECA' AND filename<'ECB' AND NOT `+sourceaccess.EarthCAREExcludedSQL("filename")+` AND path LIKE '%/EarthCARE/MAAP/%'`)
 	if err != nil {
 		return nil, err
 	}

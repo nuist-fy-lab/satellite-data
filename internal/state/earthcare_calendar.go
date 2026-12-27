@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/slotaxis"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 // YearForRevision calculates a product calendar for selected MAAP baselines or
@@ -30,8 +31,8 @@ func (s *Store) YearForRevision(ctx context.Context, product, baseline, version 
 	if err != nil {
 		return YearResponse{}, err
 	}
-	// Historical official inventories still list XML sidecars.
-	predicate += " AND lower(a.filename) NOT LIKE '%.hdr'"
+	// Historical official inventories still list sidecars and previews.
+	predicate += " AND NOT " + sourceaccess.EarthCAREExcludedSQL("a.filename")
 	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 	end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 	args := make([]any, 0, 9+len(revisionArgs))
@@ -250,7 +251,7 @@ func (s *Store) DayForRevision(ctx context.Context, product, day, baseline, vers
 	if err != nil {
 		return DayResponse{}, err
 	}
-	predicate += " AND lower(a.filename) NOT LIKE '%.hdr'"
+	predicate += " AND NOT " + sourceaccess.EarthCAREExcludedSQL("a.filename")
 	profile := ProfileFor(productInfo)
 	var od OfficialDay
 	var granules, assets int

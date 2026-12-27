@@ -19,6 +19,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/auth"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/spoolbudget"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 	"golang.org/x/sys/unix"
 )
 
@@ -95,6 +96,10 @@ func (h *HTTP) downloadSegments(ctx context.Context, task model.Task, path, read
 	probe, err := h.probeRange(ctx, task, a, earthCARERangeProbeTimeout)
 	if err != nil {
 		return DownloadResult{}, err
+	}
+	if excludedResponse(task, probe) {
+		probe.Body.Close()
+		return DownloadResult{}, sourceaccess.ErrEarthCAREExcluded
 	}
 	tag, hasValidator := rangeValidator(probe.Header)
 	start, end, size, ok := parseContentRange(probe.Header.Get("Content-Range"))
@@ -295,6 +300,9 @@ func (p segmentPlan) run(ctx context.Context, fetch func(context.Context, int64,
 }
 
 func retrySegment(err error) bool {
+	if errors.Is(err, sourceaccess.ErrEarthCAREExcluded) {
+		return false
+	}
 	var status *HTTPError
 	if errors.As(err, &status) {
 		return status.Status >= 500 && status.RetryAfter == 0
@@ -383,6 +391,9 @@ func (h *HTTP) segmentAttempt(ctx context.Context, task model.Task, a auth.Autho
 		return "", err
 	}
 	defer resp.Body.Close()
+	if excludedResponse(task, resp) {
+		return "", sourceaccess.ErrEarthCAREExcluded
+	}
 	if resp.StatusCode == 200 && !matchesRangeValidator(resp.Header, tag) && (resp.Header.Get("ETag") != "" || resp.Header.Get("Last-Modified") != "") {
 		return "", &IntegrityError{Detail: "object changed during segmented transfer"}
 	}

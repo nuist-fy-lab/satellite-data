@@ -251,7 +251,7 @@ func (s Selection) NextSceneDay(cursor, end time.Time) (time.Time, bool) {
 }
 
 func (s Selection) MatchesAsset(source, collection, filename string) bool {
-	if source == "earthcare" && sourceaccess.IsEarthCAREHeader(filename, "") {
+	if source == "earthcare" && sourceaccess.ExcludedEarthCAREFilename(filename) {
 		return false
 	}
 	if s.Band == 0 {

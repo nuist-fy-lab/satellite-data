@@ -18,6 +18,7 @@ import (
 
 	"github.com/nuist-fy-lab/satellite-data/internal/archivepublish"
 	"github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 func TestSafeRelativeDir(t *testing.T) {
@@ -542,5 +543,31 @@ func TestPromoteRecoversRenamedArchiveBeforeDatabaseCommit(t *testing.T) {
 	published, err := os.Stat(first.Path)
 	if err != nil || !os.SameFile(original, published) {
 		t.Fatalf("archive did not retain the verified inode: %v", err)
+	}
+}
+
+func TestEarthCAREJPEGResponseAndStaging(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		_, _ = w.Write([]byte{0xff, 0xd8, 0xff, 0xd9})
+	}))
+	defer server.Close()
+	task := model.Task{ID: 1, TaskSpec: model.TaskSpec{SourceID: "earthcare", Name: "scene.h5", URL: server.URL, RelativeDir: "EarthCARE/MAAP"}}
+	for _, size := range []int64{0, 128 << 20} {
+		task.Size = size
+		if _, err := NewHTTP(server.Client()).Download(t.Context(), task, t.TempDir(), nil); !errors.Is(err, sourceaccess.ErrEarthCAREExcluded) {
+			t.Fatalf("size %d: %v", size, err)
+		}
+	}
+	root := t.TempDir()
+	task.StagingPath = filepath.Join(root, "staging")
+	if err := os.WriteFile(task.StagingPath, []byte{0xff, 0xd8, 0xff, 0xd9}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Promote(task, root); !errors.Is(err, sourceaccess.ErrEarthCAREExcluded) {
+		t.Fatalf("mislabelled JPEG: %v", err)
 	}
 }

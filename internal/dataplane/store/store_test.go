@@ -471,7 +471,7 @@ func TestEarthCAREClaimPrioritizesLargeDataAssets(t *testing.T) {
 	defer state.Close()
 	ctx := context.Background()
 	assets := []model.TaskSpec{
-		{Key: "earthcare-preview", SourceID: "earthcare", CollectionID: "maap", Name: "product.jpeg", URL: "https://example.invalid/preview", RelativeDir: "earthcare", Size: 4 << 10},
+		{Key: "earthcare-small", SourceID: "earthcare", CollectionID: "maap", Name: "small.zip", URL: "https://example.invalid/small.zip", RelativeDir: "earthcare", Size: 4 << 10},
 		{Key: "earthcare-h5", SourceID: "earthcare", CollectionID: "maap", Name: "product.h5", URL: "https://example.invalid/product", RelativeDir: "earthcare", Size: 128 << 20},
 	}
 	for _, asset := range assets {
@@ -705,7 +705,7 @@ func TestERA5DownloadTimesSurviveRetry(t *testing.T) {
 	}
 }
 
-func TestRetireEarthCAREHeaders(t *testing.T) {
+func TestRetireEarthCARECompanions(t *testing.T) {
 	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "tasks.db"))
 	if err != nil {
@@ -716,19 +716,26 @@ func TestRetireEarthCAREHeaders(t *testing.T) {
 	if _, _, err := s.Enqueue(ctx, spec); err == nil {
 		t.Fatal("accepted header")
 	}
+	spec.Name = "product.BID.JpEg"
+	if _, _, err := s.Enqueue(ctx, spec); err == nil {
+		t.Fatal("accepted preview")
+	}
+	if _, _, err := s.AdoptVerified(ctx, spec, "product.BID.JpEg", "", 1); err == nil {
+		t.Fatal("adopted preview")
+	}
 	spec.Name = "product.h5"
 	spec.URL = "https://example.invalid/product.HDR?token=example"
 	if _, _, err := s.EnqueueArchiveCheck(ctx, spec); err == nil {
 		t.Fatal("accepted HDR URL")
 	}
 	spec.URL = "https://example.invalid/product.h5"
-	for _, st := range []string{"queued", "retry_wait", "downloading", "archive_check", "archive_checking", "waiting_auth", "failed", "done"} {
+	for _, st := range []string{"queued", "retry_wait", "downloading", "archive_check", "archive_checking", "waiting_auth", "verifying", "verify_wait", "promoting", "failed", "done"} {
 		spec.Key = st
 		task, _, err := s.Enqueue(ctx, spec)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.db.ExecContext(ctx, "UPDATE tasks SET filename='old.HDR',state=? WHERE id=?", st, task.ID); err != nil {
+		if _, err = s.db.ExecContext(ctx, "UPDATE tasks SET filename='old.JPG',state=? WHERE id=?", st, task.ID); err != nil {
 			t.Fatal(err)
 		}
 		if err = s.Recover(ctx); err != nil {
@@ -750,7 +757,7 @@ func TestRetireEarthCAREHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.db.ExecContext(ctx, "UPDATE tasks SET url='https://example.invalid/sidecar%2EHDR' WHERE id=?", task.ID); err != nil {
+	if _, err = s.db.ExecContext(ctx, "UPDATE tasks SET url='https://example.invalid/sidecar%2EJPEG' WHERE id=?", task.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := s.ClaimTransfer(ctx, "earthcare"); ok || err != nil {
