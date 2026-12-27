@@ -22,7 +22,7 @@ func TestEarthCAREYearForBaselineDoesNotMixBaselines(t *testing.T) {
 	}
 	day := time.Date(2025, 2, 2, 0, 0, 0, 0, time.UTC)
 	granules := []model.Granule{
-		{ID: "earthcare:ECA_EXBC_ACM_CAP_2B_bc", SourceID: "earthcare", CollectionID: product, Start: day, Assets: []model.Asset{{ID: "bc", Name: "bc.h5", URL: "https://example.test/bc", Size: 10}}},
+		{ID: "earthcare:ECA_EXBC_ACM_CAP_2B_bc", SourceID: "earthcare", CollectionID: product, Start: day, Assets: []model.Asset{{ID: "bc", Name: "bc.h5", URL: "https://example.test/bc", Size: 10}, {ID: "header", Name: "bc.HDR", URL: "https://example.test/bc.HDR", Size: 1}}},
 		{ID: "earthcare:ECA_EXBD_ACM_CAP_2B_bd", SourceID: "earthcare", CollectionID: product, Start: day, Assets: []model.Asset{{ID: "bd", Name: "bd.h5", URL: "https://example.test/bd", Size: 20}}},
 	}
 	if err := s.SaveOfficialBatch(ctx, WorkBatch{Product: product, Days: []string{day.Format(time.DateOnly)}}, granules); err != nil {
@@ -40,7 +40,7 @@ func TestEarthCAREYearForBaselineDoesNotMixBaselines(t *testing.T) {
 		t.Fatalf("combined calendar: %+v, %v", both, err)
 	}
 	detail, err := s.DayForBaseline(ctx, product, "2025-02-02", "BD,BC")
-	if err != nil || len(detail.Slots) != 1 || len(detail.Slots[0].Official) != 2 || len(detail.Slots[0].Local) != 1 {
+	if err != nil || detail.OfficialDay == nil || detail.OfficialDay.AssetCount != 2 || len(detail.Slots) != 1 || len(detail.Slots[0].Official) != 2 || len(detail.Slots[0].Local) != 1 {
 		t.Fatalf("combined day: %+v %v", detail, err)
 	}
 	for _, baseline := range []string{"BC", "BD"} {

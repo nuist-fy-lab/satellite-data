@@ -30,6 +30,8 @@ func (s *Store) YearForRevision(ctx context.Context, product, baseline, version 
 	if err != nil {
 		return YearResponse{}, err
 	}
+	// Historical official inventories still list XML sidecars.
+	predicate += " AND lower(a.filename) NOT LIKE '%.hdr'"
 	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 	end := time.Date(year+1, time.January, 1, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 	args := make([]any, 0, 9+len(revisionArgs))
@@ -248,6 +250,7 @@ func (s *Store) DayForRevision(ctx context.Context, product, day, baseline, vers
 	if err != nil {
 		return DayResponse{}, err
 	}
+	predicate += " AND lower(a.filename) NOT LIKE '%.hdr'"
 	profile := ProfileFor(productInfo)
 	var od OfficialDay
 	var granules, assets int

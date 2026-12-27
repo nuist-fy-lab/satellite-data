@@ -14,6 +14,7 @@ import (
 )
 
 const auditPending = ` f.state='unverified' AND f.size>0
+ AND lower(f.filename) NOT LIKE '%.hdr'
  AND NOT EXISTS (SELECT 1 FROM verified_archive_files v WHERE v.path=f.path AND v.size=f.size AND v.mtime_ns=f.mtime_ns)
  AND NOT EXISTS (SELECT 1 FROM earthcare_local_archive_files v WHERE v.path=f.path AND v.size=f.size AND v.mtime_ns=f.mtime_ns)`
 

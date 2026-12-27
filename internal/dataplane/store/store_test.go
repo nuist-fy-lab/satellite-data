@@ -471,7 +471,7 @@ func TestEarthCAREClaimPrioritizesLargeDataAssets(t *testing.T) {
 	defer state.Close()
 	ctx := context.Background()
 	assets := []model.TaskSpec{
-		{Key: "earthcare-header", SourceID: "earthcare", CollectionID: "maap", Name: "product.HDR", URL: "https://example.invalid/header", RelativeDir: "earthcare", Size: 4 << 10},
+		{Key: "earthcare-preview", SourceID: "earthcare", CollectionID: "maap", Name: "product.jpeg", URL: "https://example.invalid/preview", RelativeDir: "earthcare", Size: 4 << 10},
 		{Key: "earthcare-h5", SourceID: "earthcare", CollectionID: "maap", Name: "product.h5", URL: "https://example.invalid/product", RelativeDir: "earthcare", Size: 128 << 20},
 	}
 	for _, asset := range assets {
@@ -702,5 +702,61 @@ func TestERA5DownloadTimesSurviveRetry(t *testing.T) {
 	got, err := s.Task(ctx, task.ID)
 	if err != nil || !got.DownloadStartedAt.Equal(start) || got.DownloadFinishedAt.Before(start) || got.State != "verifying" {
 		t.Fatal(got, err)
+	}
+}
+
+func TestRetireEarthCAREHeaders(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "tasks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	spec := model.TaskSpec{Key: "test", SourceID: "earthcare", CollectionID: "maap", Name: "product.HdR", URL: "https://example.invalid/product"}
+	if _, _, err := s.Enqueue(ctx, spec); err == nil {
+		t.Fatal("accepted header")
+	}
+	spec.Name = "product.h5"
+	spec.URL = "https://example.invalid/product.HDR?token=example"
+	if _, _, err := s.EnqueueArchiveCheck(ctx, spec); err == nil {
+		t.Fatal("accepted HDR URL")
+	}
+	spec.URL = "https://example.invalid/product.h5"
+	for _, st := range []string{"queued", "retry_wait", "downloading", "archive_check", "archive_checking", "waiting_auth", "failed", "done"} {
+		spec.Key = st
+		task, _, err := s.Enqueue(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.db.ExecContext(ctx, "UPDATE tasks SET filename='old.HDR',state=? WHERE id=?", st, task.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.RetryTask(ctx, task.ID); err == nil {
+			t.Fatal("retry allowed", st)
+		}
+		want := "skipped"
+		if st == "done" || st == "failed" {
+			want = st
+		}
+		if got, err := s.Task(ctx, task.ID); err != nil || got.State != want {
+			t.Fatalf("%s: got %s, %v", st, got.State, err)
+		}
+	}
+	spec.Key = "legacy-title"
+	task, _, err := s.Enqueue(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.ExecContext(ctx, "UPDATE tasks SET url='https://example.invalid/sidecar%2EHDR' WHERE id=?", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ClaimTransfer(ctx, "earthcare"); ok || err != nil {
+		t.Fatalf("claim %v %v", ok, err)
+	}
+	if got, err := s.Task(ctx, task.ID); err != nil || got.State != "skipped" {
+		t.Fatalf("legacy title: %s %v", got.State, err)
 	}
 }

@@ -135,12 +135,55 @@ func (s *Store) RecoverDownloadRequests(ctx context.Context) error {
 	if err := recoverERA5Batches(ctx, tx); err != nil {
 		return err
 	}
+	if err := detachEarthCAREHeaders(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE download_requests SET state='pending',next_attempt_ns=0,updated_at=?
 		WHERE state='discovering'`, formatTime(time.Now())); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// Older orders can still reference sidecars that the downloader retires at
+// startup. Only update open orders. The monitor recounts the remaining tasks.
+func detachEarthCAREHeaders(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `
+		DELETE FROM download_request_tasks WHERE request_id IN (
+		  SELECT id FROM download_requests WHERE source_id='earthcare'
+		    AND state IN ('pending','discovering','retry_wait','transferring','waiting_auth')
+		) AND lower(trim(filename)) LIKE '%.hdr' RETURNING request_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	changed := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		changed[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	now := formatTime(time.Now())
+	for id := range changed {
+		var n int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM download_request_tasks WHERE request_id=?", id).Scan(&n); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE download_requests SET assets_queued=?,files_done=0,files_failed=0,files_waiting_auth=0,updated_at=?,
+			  state=CASE WHEN ?=0 AND state IN ('transferring','waiting_auth') THEN 'done' ELSE state END,
+			  completed_at=CASE WHEN ?=0 AND state IN ('transferring','waiting_auth') THEN ? ELSE completed_at END
+			WHERE id=?`, n, now, n, n, now, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) EnqueueDownloadRequest(ctx context.Context, sourceID, providerID, collectionID string, start, end time.Time) (DownloadRequest, error) {
@@ -514,6 +557,11 @@ func (summary *DownloadTransferSummary) Add(requested int, tasks []downloader.Ta
 	summary.Known += len(tasks)
 	for _, task := range tasks {
 		switch task.State {
+		case "skipped":
+			// A legacy task can be identified as a sidecar by its URL only.
+			summary.Total--
+			summary.Known--
+			continue
 		case "done":
 			summary.Done++
 		case "failed":

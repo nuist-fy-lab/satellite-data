@@ -135,3 +135,15 @@ func TestSelectionValidationAndOtherProviders(t *testing.T) {
 		t.Fatalf("Himawari band selection=%+v err=%v", hs, err)
 	}
 }
+
+func TestExcludeOnlyEarthCAREHeaders(t *testing.T) {
+	var s Selection
+	for _, c := range []string{"earthcare:GPortal:test", "earthcare:test_MAAP:test"} {
+		if s.MatchesAsset("earthcare", c, "sample.HdR") || !s.MatchesAsset("earthcare", c, "sample.h5") || !s.MatchesAsset("earthcare", c, "sample.HDR.jpeg") {
+			t.Fatal(c)
+		}
+	}
+	if !s.MatchesAsset("other", "other:test", "sample.HDR") {
+		t.Fatal("filter applies outside EarthCARE")
+	}
+}

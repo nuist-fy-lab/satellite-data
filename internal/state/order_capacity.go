@@ -113,6 +113,7 @@ func (s *Store) readCapacityProfile(ctx context.Context, p model.Product) (capac
 	out := capacityProfile{product: p, schedule: producttime.Resolve(p), catalogDaily: catalogGranulesPerDay(p), bands: make(map[int]capacityRates)}
 	out.product.Metadata = nil
 	bands := downloadfilter.ForProduct(p.SourceID, p.ProductKey)
+	var selection downloadfilter.Selection
 	axis := slotaxis.Resolve(p.SourceID, p.ProductKey, p.Cadence)
 	var official, local [100]capacitySample
 	days, granules := 0, 0
@@ -133,6 +134,9 @@ func (s *Store) readCapacityProfile(ctx context.Context, p model.Product) (capac
 		if err := rows.Scan(&day, &stamp, &id, &name, &size); err != nil {
 			rows.Close()
 			return out, err
+		}
+		if !selection.MatchesAsset(p.SourceID, p.ProductKey, name) {
+			continue
 		}
 		if day != lastDay {
 			days++
@@ -175,6 +179,9 @@ func (s *Store) readCapacityProfile(ctx context.Context, p model.Product) (capac
 			var size int64
 			if err := rows.Scan(&name, &size); err != nil {
 				return out, err
+			}
+			if !selection.MatchesAsset(p.SourceID, p.ProductKey, name) {
+				continue
 			}
 			local[0].add(size, -1)
 			if band := bands.BandForAsset(name); band != 0 {

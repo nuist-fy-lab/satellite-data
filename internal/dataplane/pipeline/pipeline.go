@@ -516,6 +516,9 @@ func providerActiveTransfers(counts map[string]int) int {
 }
 
 func (r *Runtime) ValidateTask(spec model.TaskSpec) error {
+	if spec.SourceID == "earthcare" && sourceaccess.IsEarthCAREHeader(spec.Name, spec.URL) {
+		return errors.New("EarthCARE HDR downloads are disabled")
+	}
 	provider, ok := r.Provider(spec.SourceID)
 	if !ok {
 		return fmt.Errorf("unknown provider %q", spec.SourceID)

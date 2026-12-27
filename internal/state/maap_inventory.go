@@ -13,7 +13,7 @@ import (
 // A canonical path is inventory evidence only. It never creates a local slot.
 func (s *Store) PendingMAAPFiles(ctx context.Context) (map[string]map[string]map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT path FROM local_files WHERE state='unverified'
- AND filename>='ECA' AND filename<'ECB' AND path LIKE '%/EarthCARE/MAAP/%'`)
+ AND filename>='ECA' AND filename<'ECB' AND lower(filename) NOT LIKE '%.hdr' AND path LIKE '%/EarthCARE/MAAP/%'`)
 	if err != nil {
 		return nil, err
 	}

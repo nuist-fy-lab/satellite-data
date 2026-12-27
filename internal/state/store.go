@@ -1928,17 +1928,21 @@ func (s *Store) recomputeDayTx(ctx context.Context, tx *sql.Tx, product, day, no
 	productInfo := model.Product{ProductKey: product, SourceID: sourceID, Cadence: cadence, AreaType: areaType, DataType: dataType, Instrument: instrument}
 	profile := ProfileFor(productInfo)
 	axis := slotaxis.Resolve(sourceID, product, cadence)
+	assetFilter := ""
+	if sourceID == "earthcare" {
+		assetFilter = " AND lower(filename) NOT LIKE '%.hdr'"
+	}
 	rows, err := tx.QueryContext(ctx, `
 		WITH official AS (
 		  SELECT slot_ts,count(DISTINCT filename) expected
-		  FROM official_assets WHERE product_key=? AND substr(slot_ts,1,10)=?
+		  FROM official_assets WHERE product_key=? AND substr(slot_ts,1,10)=?`+assetFilter+`
 		  GROUP BY slot_ts
 		), local AS (
 		  SELECT slot_ts,
 		         count(DISTINCT CASE WHEN state='ok' THEN filename END) local_ok,
 		         sum(CASE WHEN state='error' THEN 1 ELSE 0 END) errors,
 		         sum(CASE WHEN state='processing' THEN 1 ELSE 0 END) processing
-		  FROM local_slots WHERE product_key=? AND substr(slot_ts,1,10)=?
+		  FROM local_slots WHERE product_key=? AND substr(slot_ts,1,10)=?`+assetFilter+`
 		  GROUP BY slot_ts
 		)
 		SELECT o.slot_ts,o.expected,coalesce(l.local_ok,0),coalesce(l.errors,0),coalesce(l.processing,0)

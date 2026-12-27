@@ -203,6 +203,13 @@ func (s *Store) Close() error { return errors.Join(s.statusDB.Close(), s.db.Clos
 
 func (s *Store) Recover(ctx context.Context) error {
 	now := stamp(time.Now())
+	// Retire sidecars queued by older releases before transfer workers start.
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE tasks SET state='skipped',next_attempt_ns=0,updated_at=?
+		WHERE source_id='earthcare' AND state IN ('queued','downloading','retry_wait','waiting_auth','archive_check','archive_checking','archive_review')
+		  AND lower(substr(trim(filename),-4))='.hdr'`, now); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE tasks
 		SET state='retry_wait',started_at='',next_attempt_ns=0,last_error='',updated_at=?
@@ -244,6 +251,9 @@ func (s *Store) enqueue(ctx context.Context, spec model.TaskSpec, initialState s
 }
 
 func (s *Store) persistTask(ctx context.Context, spec model.TaskSpec, initialState string) (model.Task, bool, error) {
+	if spec.SourceID == "earthcare" && sourceaccess.IsEarthCAREHeader(spec.Name, spec.URL) {
+		return model.Task{}, false, errors.New("EarthCARE HDR downloads are disabled")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return model.Task{}, false, err
@@ -458,6 +468,12 @@ func (s *Store) claimTransfer(ctx context.Context, sourceID string, archiveOnly 
 	// Pass a coalesced burst to another idle worker before starting I/O.
 	s.transfers.Notify(sourceID)
 	task, err := s.Task(ctx, id)
+	// Old tasks may have a display title instead of the URL's filename.
+	if err == nil && sourceID == "earthcare" && sourceaccess.IsEarthCAREHeader(task.Name, task.URL) {
+		_, err = s.db.ExecContext(ctx, `UPDATE tasks SET state='skipped',started_at='',updated_at=?
+			WHERE id=? AND state IN ('downloading','archive_checking')`, stamp(now), id)
+		return model.Task{}, false, err
+	}
 	return task, err == nil, err
 }
 
@@ -787,7 +803,8 @@ func (s *Store) RetryTask(ctx context.Context, id int64) error {
 		SET state=CASE WHEN state IN ('archive_check','archive_review') OR (source_id='earthcare' AND next_attempt_ns=?)
 		    THEN 'archive_check' ELSE 'queued' END,
 		    next_attempt_ns=0,last_error='',missing_404_count=0,first_404_at='',updated_at=?
-		WHERE id=? AND state IN ('failed','retry_wait','verify_wait','waiting_auth','archive_check','archive_review') RETURNING source_id`, legacyArchiveHoldNS, now, id).Scan(&source)
+		WHERE id=? AND state IN ('failed','retry_wait','verify_wait','waiting_auth','archive_check','archive_review')
+		  AND (source_id<>'earthcare' OR lower(substr(trim(filename),-4))<>'.hdr') RETURNING source_id`, legacyArchiveHoldNS, now, id).Scan(&source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("task is not retryable")
 	}

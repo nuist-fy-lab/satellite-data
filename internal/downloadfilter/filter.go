@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 //go:embed profiles.json
@@ -249,6 +251,9 @@ func (s Selection) NextSceneDay(cursor, end time.Time) (time.Time, bool) {
 }
 
 func (s Selection) MatchesAsset(source, collection, filename string) bool {
+	if source == "earthcare" && sourceaccess.IsEarthCAREHeader(filename, "") {
+		return false
+	}
 	if s.Band == 0 {
 		return true
 	}

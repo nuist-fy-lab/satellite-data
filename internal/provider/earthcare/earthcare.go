@@ -17,6 +17,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/earthcarearchive"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/provider"
+	"github.com/nuist-fy-lab/satellite-data/internal/sourceaccess"
 )
 
 const catalogBase = "https://catalog.maap.eo.esa.int/catalogue"
@@ -385,6 +386,7 @@ func featureGranule(feature stacFeature, collectionID string) (model.Granule, bo
 func scienceAssets(raw map[string]map[string]any) []model.Asset {
 	assets := make([]model.Asset, 0, len(raw))
 	archives := make([]model.Asset, 0, 1)
+	hasIndividual := false
 	for key, item := range raw {
 		href := anyString(item["href"])
 		if !strings.HasPrefix(href, "https://") || !hasRole(item["roles"], "data") {
@@ -397,6 +399,12 @@ func scienceAssets(raw map[string]map[string]any) []model.Asset {
 		if name == "" {
 			name = path.Base(href)
 		}
+		archive := hasRole(item["roles"], "archive")
+		// Filtering out a sidecar must not trigger a download of the full ZIP.
+		hasIndividual = hasIndividual || !archive
+		if sourceaccess.IsEarthCAREHeader(name, href) {
+			continue
+		}
 		asset := model.Asset{
 			ID:        key,
 			Name:      name,
@@ -405,13 +413,13 @@ func scienceAssets(raw map[string]map[string]any) []model.Asset {
 			Size:      anyInt64(item["file:size"]),
 			MediaType: anyString(item["type"]),
 		}
-		if hasRole(item["roles"], "archive") {
+		if archive {
 			archives = append(archives, asset)
 		} else {
 			assets = append(assets, asset)
 		}
 	}
-	if len(assets) == 0 {
+	if !hasIndividual {
 		assets = append(assets, archives...)
 	}
 	sort.Slice(assets, func(i, j int) bool { return assets[i].Name < assets[j].Name })

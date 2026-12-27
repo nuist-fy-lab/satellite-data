@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
 	_ "modernc.org/sqlite"
 )
@@ -370,5 +371,42 @@ func TestMAAPDownloadWindow(t *testing.T) {
 	}
 	if _, err := s.DownloadSelection("earthcare", "earthcare:EarthCAREOrbitData_MAAP:MPL_ORBSCT", downloadfilter.Selection{}); err == nil {
 		t.Fatal("unindexed product must not allow an unbounded order")
+	}
+}
+
+func TestRecoverEarthCAREOrdersWithoutHeaders(t *testing.T) {
+	var summary DownloadTransferSummary
+	summary.Add(3, []downloader.TaskStatus{{State: "skipped", LastError: "obsolete"}, {State: "done"}})
+	if summary.Total != 2 || summary.Known != 1 || summary.Done != 1 || summary.LastError != "" {
+		t.Fatalf("skipped task counted as work: %+v", summary)
+	}
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "orders.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	at := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 2 {
+		start := at.Add(time.Duration(i) * time.Hour)
+		r, err := s.EnqueueDownloadRequest(ctx, "earthcare", "earthcare", "earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B", start, start.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs := []DownloaderTaskRef{{ID: 1, Key: "hdr", Filename: "product.hDr"}, {ID: 2, Key: "h5", Filename: "product.h5"}}
+		if err = s.AdvanceDownloadRequest(ctx, r.ID, r.End, 1, refs[:i+1], true); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.RecoverDownloadRequests(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.DownloadRequest(ctx, r.ID)
+		if err != nil || got.AssetsQueued != i || got.State != []string{"done", "transferring"}[i] {
+			t.Fatalf("unexpected request %+v %v", got, err)
+		}
+		ids, err := s.DownloadRequestTaskIDs(ctx, r.ID, 0, make([]int64, 0, 10))
+		if err != nil || len(ids) != i || i == 1 && ids[0] != 2 {
+			t.Fatalf("refs %v %v", ids, err)
+		}
 	}
 }
