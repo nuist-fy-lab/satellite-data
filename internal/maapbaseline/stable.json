@@ -43,5 +43,42 @@
     "reviewed_on": "2026-12-27",
     "reason": "CB 支持历史重处理，改进云掩膜及云微物理反演。部分变量名已更改。",
     "periods": [{"from":"2024-07-27","code":"CB"}]
+  },
+  "ATL_NOM_1B": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BF 修复瑞利通道串扰残留并调整退偏通道透过率，退偏比更准确，CA 与 BF 相同。BD 的退偏偏低，不推荐。",
+    "periods": [{"from":"2026-07-13","code":"BF"},{"from":"2026-07-15","code":"CA"}]
+  },
+  "ATL_FM__2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BB、BC 只增加参数，BE 改进平流层特征识别，CA 与 BE 相同。BD 在 20 km 以上误报过多，不推荐。使用前检查 quality_status。",
+    "periods": [{"from":"2024-07-25","code":"BA"},{"from":"2025-10-02","code":"BB"},{"from":"2025-11-18","code":"BC"},{"from":"2026-10-22","code":"BE"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "ATL_EBD_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BA 的低分辨率后向散射和消光与地基激光雷达大多一致。BA、BB 的气溶胶退偏比不可靠，BA 的激光雷达比需谨慎使用。使用前检查质量标志。",
+    "periods": [{"from":"2024-07-25","code":"BA"},{"from":"2025-10-02","code":"BB"},{"from":"2025-11-18","code":"BC"},{"from":"2026-09-08","code":"BD"},{"from":"2026-10-22","code":"BE"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "ATL_TC__2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BE 修正高空海洋气溶胶误判和过冷水过度识别，CA 与 BE 相同。薄冰云仍可能误判为气溶胶，使用前检查质量标志。",
+    "periods": [{"from":"2026-10-22","code":"BE"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "ATL_ICE_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：尚未找到这些版本的冰水含量定量验证。BD 起调整有效半径算法，BE 改进水冰区分，CA 与 BE 相同。",
+    "evidence": "weak",
+    "periods": [{"from":"2026-10-22","code":"BE"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "ATL_ALD_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "BD 修复气溶胶层高度，改进层平均退偏比和光学厚度，CA 沿用同一算法。使用前检查质量标志。",
+    "periods": [{"from":"2026-08-04","code":"BD"},{"from":"2026-11-11","code":"CA"}]
+  },
+  "ATL_CLA_2A": {
+    "reviewed_on": "2026-12-27",
+    "reason": "依据偏弱：JAXA 的已知问题说明尚未核实。CB 是目前唯一可用的版本，减少了云误判和反演噪声。",
+    "evidence": "weak",
+    "periods": [{"from":"2024-07-25","code":"CB"}]
   }
 }

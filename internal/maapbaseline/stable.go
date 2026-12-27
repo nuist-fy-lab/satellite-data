@@ -15,9 +15,12 @@ import (
 var policyJSON []byte
 
 type Policy struct {
-	ReviewedOn string                 `json:"reviewed_on"`
-	Reason     string                 `json:"reason"`
-	Periods    model.BaselineSchedule `json:"periods"`
+	ReviewedOn string `json:"reviewed_on"`
+	Reason     string `json:"reason"`
+	// Evidence is "weak" when no quantitative validation or complete quality
+	// statement backs the review. Empty means it is well supported.
+	Evidence string                 `json:"evidence,omitempty"`
+	Periods  model.BaselineSchedule `json:"periods"`
 }
 
 var policies = func() map[string]Policy {
@@ -26,7 +29,8 @@ var policies = func() map[string]Policy {
 		panic(err)
 	}
 	for product, p := range data {
-		if !productCode.MatchString(product) || len(p.Periods) == 0 || p.Reason == "" {
+		if !productCode.MatchString(product) || len(p.Periods) == 0 || p.Reason == "" ||
+			(p.Evidence != "" && p.Evidence != "weak") {
 			panic("invalid MAAP policy: " + product)
 		}
 		if p.ReviewedOn != "" {

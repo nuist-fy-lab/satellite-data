@@ -50,7 +50,8 @@ func TestDailySyncBoundary(t *testing.T) {
 
 // A catalog refresh must neither promote a new release nor fill a gap with it.
 func TestReviewedRecommendationsSurviveNewOfficialRelease(t *testing.T) {
-	for _, product := range []string{"ACM_CAP_2B", "AC__TC__2B", "ATL_CTH_2A", "AM__CTH_2B", "CPR_NOM_1B", "CPR_CLD_2A", "CPR_FMR_2A", "CPR_TC__2A", "AC__CLP_2B"} {
+	for _, product := range []string{"ACM_CAP_2B", "AC__TC__2B", "ATL_CTH_2A", "AM__CTH_2B", "CPR_NOM_1B", "CPR_CLD_2A", "CPR_FMR_2A", "CPR_TC__2A", "AC__CLP_2B",
+		"ATL_NOM_1B", "ATL_FM__2A", "ATL_EBD_2A", "ATL_TC__2A", "ATL_ICE_2A", "ATL_ALD_2A", "ATL_CLA_2A"} {
 		t.Run(product, func(t *testing.T) {
 			policy := Recommendation(product)
 			if policy.ReviewedOn == "" || len(policy.Periods) == 0 {

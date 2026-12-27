@@ -796,7 +796,8 @@ test('MAAP deployment timeline preserves history and exposes all official availa
   const chart = h.context.maapTimeline(types, feed, 'acm');
   const tones = value => [...value.matchAll(/class="(\w+)" aria-label="(\w\w)/g)].map(m => m[2] + ':' + m[1]);
   assert.deepEqual(tones(chart), ['AA:older','AB:off','AC:older','AD:older','AE:frontier']);
-  const reviewed = codes => tones(h.context.maapTimeline(types, {...feed, recommendations:{ACM_CAP_2B:{periods:codes.map(code => ({code}))}}}));
+  const reviewed = (codes, evidence) => tones(h.context.maapTimeline(types, {...feed, recommendations:{ACM_CAP_2B:{evidence, periods:codes.map(code => ({code}))}}}));
+  assert.deepEqual(reviewed(['AD'], 'weak'), ['AA:older','AB:off','AC:older','AD:weak','AE:frontier']);
   assert.deepEqual(reviewed(['AC','AD']), ['AA:older','AB:off','AC:stable','AD:stable','AE:frontier']);
   assert.deepEqual(reviewed(['AE']), ['AA:older','AB:off','AC:older','AD:older','AE:stable']);
   assert.match(chart, /class="off" aria-label="AB　2025-02-01 至 2025-03-01　已停用"/);

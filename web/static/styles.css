@@ -994,7 +994,8 @@ button.year-product-heading:hover{color:var(--info-fg)}
 #maap-rationale-products{max-height:min(38dvh,330px);overflow:auto;scrollbar-width:thin}
 #maap-rationale-products article{padding-top:9px;border-top:1px solid #e4d8f6;margin-top:9px}
 .maap-rationale-head{margin-bottom:4px}
-.maap-rationale-head span{color:var(--muted)}
+.maap-rationale-head span{color:var(--muted);margin-left:auto}
+.maap-weak{padding:1px 8px;border-radius:5px;background:#dba53a;color:#3b2600;font-style:normal;font-weight:600}
 .maap-rationale-periods{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 2px;padding:0;list-style:none}
 .maap-rationale-periods li{display:flex;align-items:center;gap:6px;color:#49326e;background:#f0eafd;padding:3px 7px;border-radius:5px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .maap-rationale-links{justify-content:flex-start;margin-top:10px}
@@ -1142,6 +1143,7 @@ button.maap-seg:is(:hover,:focus-visible){filter:brightness(.92);outline:2px sol
 .maap-track u{position:absolute;top:0;bottom:0;border-left:1px solid var(--line)}
 .maap-track button{position:absolute;top:3px;height:34px;min-height:0;padding:0;border:0;border-right:2px solid #fff;border-radius:5px;font:700 14px ui-monospace,SFMono-Regular,Consolas,monospace;overflow:hidden;transition:filter .12s}
 #maap-history .stable{background:#21864a;color:#fff}
+#maap-history .weak{background:#dba53a;color:#3b2600}
 #maap-history .frontier{background:#b6dcff;color:#0a3069}
 #maap-history .older{background:#bfe8cb;color:#0f4a22}
 #maap-history .off{background:#d8dee4}

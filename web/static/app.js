@@ -5326,9 +5326,9 @@ function maapChoiceList(products, feed, value, query = '', interval = null) {
 
 // One proportional time axis that always fits the given width. Withdrawn
 // versions collapse into one bar and the axis starts near the first usable one.
-// Colours: the reviewed stable baselines, the newest one when it is not among
-// them, and every other version ESA still offers.
-const MAAP_TONES = {stable: '稳定推荐', frontier: '前沿', older: '旧版'};
+// Colours: the reviewed stable baselines, those reviewed on weak evidence, the
+// newest one when it is not among them, and every other version ESA still offers.
+const MAAP_TONES = {stable: '稳定推荐', weak: '依据偏弱', frontier: '前沿', older: '旧版'};
 function maapTimeline(types, feed, query = '', width = 600) {
   const search = query.trim().toUpperCase();
   const names = [...types].sort().filter(type => {
@@ -5343,9 +5343,11 @@ function maapTimeline(types, feed, query = '', width = 600) {
       if (!r.available && last && !last.available) Object.assign(last, {to: r.code, end: r.end});
       else bars.push({...r, to: r.code});
     }
-    const stable = new Set(feed.recommendations?.[type]?.periods?.map(p => p.code));
+    const policy = feed.recommendations?.[type];
+    const stable = new Set(policy?.periods?.map(p => p.code));
+    const recommended = policy?.evidence === 'weak' ? 'weak' : 'stable';
     const newest = bars.findLast(r => r.available);
-    for (const r of bars) r.tone = !r.available ? 'off' : stable.has(r.code) ? 'stable' : r === newest ? 'frontier' : 'older';
+    for (const r of bars) r.tone = !r.available ? 'off' : stable.has(r.code) ? recommended : r === newest ? 'frontier' : 'older';
     return {type, bars};
   });
   const all = rows.flatMap(row => row.bars);
@@ -5458,7 +5460,8 @@ function maapRationaleHTML(types, feed) {
       return '<li><b>' + esc(code) + '</b><time>' + esc(from) + ' 起</time>' +
         (unavailable ? '（已不可用）' : '') + '</li>';
     }).join('');
-    return '<article><div class="maap-rationale-head">' + name + '<span>人工审核于 ' +
+    return '<article><div class="maap-rationale-head">' + name +
+      (policy.evidence === 'weak' ? '<em class="maap-weak">依据偏弱</em>' : '') + '<span>人工审核于 ' +
       esc(policy.reviewed_on) + '</span></div><p>' + esc(policy.reason) +
       '</p><ol class="maap-rationale-periods">' + periods + '</ol></article>';
   }).join('');
