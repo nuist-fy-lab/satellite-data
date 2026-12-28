@@ -477,13 +477,37 @@ test('EarthCARE calendar keeps the highest collection version and renders proces
   assert.deepEqual(Array.from(h.run('calendarVisibleCollections().map(item => item.id)')), ['earthcare:EarthCAREL2Products_MAAP:ACM_CAP_2B']);
 });
 
+test('EarthCARE calendar greys out JAXA while the channel is offline', () => {
+  const h = harness();
+  h.run(`sourceEl.value='earthcare'; applyCatalog([
+    {product_key:'earthcare:GPortal:CPR_FMR_2A', source_id:'earthcare', satellite:'EarthCARE', instrument:'CPR', level:'L2A', data_type:'CPR_FMR_2A'},
+    {product_key:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', data_type:'ACM_CAP_2B'}
+  ], 'earthcare', {family:'earthcare', distributor:'JAXA', product:'earthcare:GPortal:CPR_FMR_2A'});`);
+  const select = h.element('#distributor');
+  assert.deepEqual(select.options.map(option => [option.value, Boolean(option.disabled)]), [['', false], ['MAAP', false], ['JAXA', true]]);
+  assert.equal(select.value, 'MAAP');
+  select.value = '';
+  h.context.rebuildFilters('distributor', false);
+  assert.deepEqual(Array.from(h.run('filteredCollections().map(item => item.id)')), ['earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B']);
+});
+
 test('EarthCARE calendar exposes JAXA and MAAP as an upper distributor filter', () => {
   const h = harness();
-  h.run(`state.collections = [
+  h.run(`offlineDistributors.clear(); state.collections = [
     {id:'earthcare:GPortal:CPR_FMR_2A', source_id:'earthcare', satellite:'EarthCARE', instrument:'CPR', level:'L2A', product:'CPR_FMR_2A', metadata:{distributor:'JAXA G-Portal'}},
     {id:'earthcare:EarthCAREL2Validated_MAAP:ACM_CAP_2B', source_id:'earthcare', satellite:'EarthCARE', instrument:'Synergy', level:'L2B', product:'ACM_CAP_2B', metadata:{distributor:'ESA MAAP'}}
   ]; sourceEl.value='earthcare'; rebuildFilters('source', false);`);
   assert.deepEqual(h.element('#distributor').options.map(option => option.value), ['', 'JAXA', 'MAAP']);
+  assert.equal(h.element('#distributor').value, 'MAAP');
+  const restored = saved => {
+    h.element('#distributor').value = '';
+    h.run(`rebuildFilters('source', false, ${JSON.stringify(saved)})`);
+    return h.element('#distributor').value;
+  };
+  assert.equal(restored({distributor:'all'}), '');
+  assert.equal(restored({distributor:'JAXA'}), 'JAXA');
+  assert.equal(restored({distributor:''}), 'MAAP');
+  assert.equal(restored({distributor:'', product:'earthcare:GPortal:CPR_FMR_2A'}), '');
   h.element('#distributor').value = 'JAXA';
   h.context.rebuildFilters('distributor', false);
   assert.deepEqual(Array.from(h.run('filteredCollections().map(item => item.id)')), ['earthcare:GPortal:CPR_FMR_2A']);
@@ -909,13 +933,13 @@ test('EarthCARE all-products detail stream renders without /api/year or capacity
   const p2='earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B';
   const p2Old='earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
   const pGP='earthcare:GPortal:AC__TC__2B';
-  h.run(`state.sources=[{id:'earthcare'}]; sourceEl.value='earthcare'; yearEl.value='2025';
+  h.run(`offlineDistributors.clear(); state.sources=[{id:'earthcare'}]; sourceEl.value='earthcare'; yearEl.value='2025';
     applyCatalog([
       {product_key:'${p1}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'ACM_CAP_2B',version:'2.0',local_covered:true,archived_revisions:{2025:['BA','BB']}},
       {product_key:'${p2}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',version:'4.0',local_covered:true,archived_revisions:{2025:['BC','BD']}},
       {product_key:'${p2Old}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',version:'2.0',local_covered:true,archived_revisions:{2025:['BA']}},
       {product_key:'${pGP}',source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',version:'1.0',metadata:{local_covered:false}},
-    ],'earthcare',{family:'earthcare',product:ALL_PRODUCTS,year:'2025'});`);
+    ],'earthcare',{family:'earthcare',distributor:'all',product:ALL_PRODUCTS,year:'2025'});`);
   await new Promise(setImmediate);
   assert.equal(h.requests.length,0);
   assert.equal(h.streams.length,1);

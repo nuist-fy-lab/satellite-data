@@ -27,7 +27,7 @@
 
 在单产品或批量基线选择器中点击带圆圈问号的 **推荐依据**，可查看各产品的审核日期、科学依据、分段生效日和官方来源。展开说明不会切换当前模式。
 
-下单时可以选择 [ESA 官方时间线](https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html) 列出的全部可用基线。每个产品独立设置。目录筛选仅用于查找产品，年历仍按已归档基线展示。G-Portal 的处理版本沿用独立的 `processing_version`。
+下单时可以选择 [ESA 官方时间线](https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html) 列出的全部可用基线。每个产品独立设置。目录筛选仅用于查找产品，年历仍按已归档基线展示。下载页和年历的分发渠道默认 MAAP，可改选 JAXA 或全部。下载页选 MAAP 时只列可用基线，选 JAXA 时只列处理版本。JAXA 渠道当前在下载页和年历暂时下线，选项置灰，产品不可选。恢复时移除 `web/static/app.js` 中 `offlineDistributors` 的对应项。接口和 CLI 不受影响。G-Portal 的处理版本沿用独立的 `processing_version`。
 
 | 模式 | 选择与下载规则 |
 | --- | --- |

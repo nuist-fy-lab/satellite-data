@@ -74,7 +74,8 @@ test('EarthCARE filters keep distributor, collection and file processing version
   const open = 'earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B';
   const calval = 'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B';
   const jaxa = 'earthcare:GPortal:AC__TC__2B';
-  h.run(`const product = {source_id:'earthcare', satellite:'EarthCARE', data_type:'AC__TC__2B', time_profile:{kind:'observation'}};
+  h.run(`offlineDistributors.clear();
+    const product = {source_id:'earthcare', satellite:'EarthCARE', data_type:'AC__TC__2B', time_profile:{kind:'observation'}};
     const maap = {...product, collection_family:'EarthCAREL2:AC__TC__2B', shared_asset_family:'EarthCAREL2:AC__TC__2B'};
     state.downloads.catalog=[
       {...maap, product_key:'${open}', version:'4.0', processing_baselines:['BD'], metadata:{distributor:'ESA MAAP', access_class:'open'}},
@@ -82,7 +83,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
       {...product, product_key:'${jaxa}', processing_versions:['vCb'], metadata:{distributor:'JAXA G-Portal', official_id:'16042001'}},
     ];
     state.downloads.filters.source=new Set(['earthcare']);`);
-  h.context.refreshDownloadFilters();
+  h.context.changeDownloadDistributor('');
   const filters = h.element('#dl-filters').innerHTML;
   assert.match(filters, /分发渠道.*ESA MAAP.*JAXA G-Portal/);
   assert.match(filters, /访问集合.*16042001.*Cal\/Val · EarthCAREL2InstChecked_MAAP/);
@@ -130,6 +131,61 @@ test('EarthCARE filters keep distributor, collection and file processing version
   h.run("state.downloads.filters.distributor=new Set(['JAXA G-Portal']);");
   h.context.refreshDownloadFilters();
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [jaxa]);
+});
+
+test('EarthCARE downloads default to MAAP and show only that channel\'s version control', () => {
+  const h = harness();
+  h.run(`offlineDistributors.clear();
+    const ec = {source_id:'earthcare', satellite:'EarthCARE', data_type:'AC__TC__2B', time_profile:{kind:'observation'}};
+    state.downloads.catalog=[
+      {...ec, product_key:'earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B', processing_baselines:['BD'], metadata:{distributor:'ESA MAAP'}},
+      {...ec, product_key:'earthcare:GPortal:AC__TC__2B', processing_versions:['vCb'], metadata:{distributor:'JAXA G-Portal', official_id:'16042001'}},
+      {product_key:'goes18:ABI-L1b-RadF', source_id:'goes18', satellite:'GOES-18', data_type:'ABI-L1b-RadF', time_profile:{kind:'observation'}},
+    ];`);
+  const keys = () => [...h.run('filteredDownloadProducts().map(p=>p.product_key.split(":")[1])')];
+  const html = () => h.element('#dl-filters').innerHTML;
+  const source = value => { h.run(`state.downloads.filters.source=new Set(${JSON.stringify(value ? [value] : [])})`); h.context.refreshDownloadFilters(); };
+  source('');
+  assert.equal(keys().length, 3, 'mixed sources stay unfiltered');
+  source('earthcare');
+  assert.deepEqual(keys(), ['EarthCAREL2Validated_MAAP']);
+  assert.match(html(), /type="radio" name="dl-distributor" data-download-filter="distributor" value="ESA MAAP" checked/);
+  assert.match(html(), /可用基线/);
+  assert.doesNotMatch(html(), /处理版本/);
+  source('goes');
+  assert.deepEqual(keys(), ['ABI-L1b-RadF'], 'the default does not follow the user to another source');
+  source('earthcare');
+  h.run("state.downloads.filters.collection=new Set(['EarthCAREL2Validated_MAAP'])");
+  h.context.changeDownloadDistributor('JAXA G-Portal');
+  assert.deepEqual(keys(), ['GPortal'], 'a collection of the other channel is dropped');
+  assert.match(html(), /处理版本<select[^>]*>.*value="vCb"/);
+  assert.doesNotMatch(html(), /可用基线/);
+  h.context.changeDownloadVersion('vCb');
+  h.context.changeDownloadDistributor('ESA MAAP');
+  assert.deepEqual(keys(), ['EarthCAREL2Validated_MAAP'], 'a hidden version no longer filters');
+  h.context.changeDownloadDistributor('');
+  h.context.refreshDownloadFilters();
+  assert.equal(keys().length, 2, 'an explicit all is kept');
+  assert.match(html(), /可用基线.*处理版本/);
+});
+
+test('JAXA downloads are greyed out while the channel is offline', () => {
+  const h = harness();
+  h.run(`const ec = {source_id:'earthcare', satellite:'EarthCARE', time_profile:{kind:'observation'}};
+    state.downloads.catalog=[
+      {...ec, data_type:'AC__TC__2B', product_key:'earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B', processing_baselines:['BD'], metadata:{distributor:'ESA MAAP'}},
+      {...ec, data_type:'AUX__3D', product_key:'earthcare:GPortal:AUX__3D', processing_versions:['vCc'], metadata:{distributor:'JAXA G-Portal', official_id:'16104001'}},
+    ];`);
+  const keys = () => [...h.run('filteredDownloadProducts().map(p=>p.data_type)')];
+  h.context.refreshDownloadFilters();
+  assert.deepEqual(keys(), ['AC__TC__2B']);
+  h.context.changeDownloadDistributor('');
+  const html = h.element('#dl-filters').innerHTML;
+  assert.deepEqual(keys(), ['AC__TC__2B'], 'choosing all does not bring JAXA back');
+  assert.match(html, /<label class="offline"><input type="radio" name="dl-distributor" disabled><span>JAXA G-Portal（暂时下线）/);
+  assert.doesNotMatch(html, /AUX__3D|16104001|处理版本|value="JAXA G-Portal"/);
+  h.context.selectDownloadResults(true);
+  assert.deepEqual([...h.run('state.downloads.selectedProducts')], ['earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B']);
 });
 
 test('actual granule snapshot retains ID and BJT instant across midnight', async () => {

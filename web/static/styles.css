@@ -490,6 +490,7 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .download-submit-form .download-filter-options label{display:flex;align-items:flex-start;gap:8px;padding:7px 3px;color:var(--fg);cursor:pointer;overflow-wrap:anywhere}
 .download-filter-hint{display:block;margin-top:3px;color:var(--muted);font-size:12px;line-height:1.4}
 .download-submit-form .download-filter-options input{width:16px;height:16px;flex:0 0 auto;margin:1px 0 0}
+.download-submit-form .download-filter-options label.offline{color:var(--muted);cursor:not-allowed}
 .download-filter-options button{width:100%;text-align:left;border:0;background:var(--soft);padding:7px 6px;font-size:13px}
 .download-product-search{display:flex;align-items:flex-end;gap:12px;margin:14px 0}
 .download-product-search label{width:min(480px,100%)}

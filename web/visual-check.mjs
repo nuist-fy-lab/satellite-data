@@ -262,24 +262,32 @@ window.earthcareFilterLayoutFixture = function() {
     help.click();
     const collapsed = explanation.hidden && help.getAttribute('aria-expanded')==='false';
     $('#maap-close').click();
-    const input = $('#dl-earthcare-processing_version');
     const holder = $('#dl-filters');
-    const box = input.getBoundingClientRect();
+    const names = () => [...holder.querySelectorAll('.download-filter-field')].map(field=>field.firstChild.textContent);
+    const maapFields = names();
+    const offlineLabel = holder.querySelector('[data-filter="distributor"] label.offline');
+    const offline = {disabled:!!offlineLabel?.querySelector('input:disabled'), text:offlineLabel?.textContent};
+    // The JAXA controls must keep working for when the channel returns.
+    offlineDistributors.clear();
+    refreshDownloadFilters();
     const choose = holder.querySelector('[data-download-filter="distributor"][value="JAXA G-Portal"]');
     choose.closest('details').open = true;
     choose.focus();
     choose.click();
     const focus = document.activeElement?.value;
     const version = $('#dl-earthcare-processing_version');
+    const box = version.getBoundingClientRect();
+    const jaxaFields = names();
     version.value = 'vCb';
     version.dispatchEvent(new Event('change', {bubbles:true}));
     return {width:box.width,right:box.right,viewport:innerWidth,
-      popup, shortFits, rationaleFits, collapsed, focused:focus, version:$('#dl-earthcare-processing_version').value,
+      popup, shortFits, rationaleFits, collapsed, offline, maapFields, jaxaFields, focused:focus, version:$('#dl-earthcare-processing_version').value,
       labels:[...holder.querySelectorAll('.download-filter-field')].map(field=>field.firstElementChild.textContent),
       products:filteredDownloadProducts().map(value=>value.product_key)};
   } finally {
     state.downloads.catalog = original;
     state.downloads.filters = filters;
+    offlineDistributors.add('JAXA G-Portal');
     $('.dl-extra').open=false;
     maapFeed = savedFeed;
     closeDownloadFilters();
@@ -963,6 +971,10 @@ try {
         assert.deepEqual(earthcareFilters.popup,{timeline:true,open:true,codes:['','BD'],fits:true});
         assert.ok(earthcareFilters.shortFits && earthcareFilters.rationaleFits && earthcareFilters.collapsed,JSON.stringify(earthcareFilters));
         assert.equal(earthcareFilters.focused,'JAXA G-Portal');
+        assert.deepEqual(earthcareFilters.offline,{disabled:true,text:'JAXA G-Portal（暂时下线）'});
+        const has=(fields,label)=>fields.some(text=>text.startsWith(label));
+        assert.ok(has(earthcareFilters.maapFields,'可用基线') && !has(earthcareFilters.maapFields,'处理版本'),JSON.stringify(earthcareFilters));
+        assert.ok(has(earthcareFilters.jaxaFields,'处理版本') && !has(earthcareFilters.jaxaFields,'可用基线'),JSON.stringify(earthcareFilters));
         assert.equal(earthcareFilters.version,'vCb');
         assert.deepEqual(earthcareFilters.products,['earthcare:GPortal:AC__TC__2B']);
         const picker = await driver.executeScript(`

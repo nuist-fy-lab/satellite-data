@@ -369,6 +369,18 @@ function productOptionLabel(product) {
   return [...new Set(parts.filter(Boolean))].join(' · ');
 }
 
+// Channels listed here stay visible but greyed out in the download page and calendar.
+// Remove an entry to bring the channel back.
+const offlineDistributors = new Set(['JAXA G-Portal']);
+
+function distributorOnline(product) {
+  return !offlineDistributors.has(earthcareDistributor(product));
+}
+
+function calendarDistributorOnline(value) {
+  return !(value === 'JAXA' && offlineDistributors.has('JAXA G-Portal'));
+}
+
 function calendarDistributor(product) {
   const value = earthcareDistributor(product);
   if (value === 'JAXA G-Portal') return 'JAXA';
@@ -705,6 +717,15 @@ function calendarVisibleCollections(products = filteredCollections()) {
   return visible;
 }
 
+// EarthCARE opens on MAAP. An explicit "all" is stored as such, so an empty value
+// from older records also gets the default unless it would hide the saved product.
+function initialCalendarDistributor(saved, previous) {
+  if (saved.distributor === 'all') return '';
+  const wanted = saved.distributor || previous;
+  if (wanted && calendarDistributorOnline(wanted)) return wanted;
+  return saved.product?.startsWith('earthcare:GPortal:') && calendarDistributorOnline('JAXA') ? '' : 'MAAP';
+}
+
 function rebuildFilters(changed = 'source', update = true, saved = {}) {
   const counterpart = state.selected && calendarProductType(state.selected);
   if (changed === 'source') {
@@ -738,11 +759,17 @@ function rebuildFilters(changed = 'source', update = true, saved = {}) {
   const distributors = earthcare ? uniqueSorted(filteredCollections(6).map(calendarDistributor)) : [];
   const previousDistributor = distributorEl.value;
   distributorEl.replaceChildren(new Option('全部', ''));
-  for (const value of distributors) distributorEl.add(new Option(value, value));
+  if (earthcare && !calendarDistributorOnline('JAXA') && !distributors.includes('JAXA')) distributors.push('JAXA');
+  for (const value of distributors) {
+    const online = calendarDistributorOnline(value);
+    const option = new Option(value + (online ? '' : '（暂时下线）'), value);
+    option.disabled = !online;
+    distributorEl.add(option);
+  }
   distributorEl.disabled = !earthcare || distributors.length === 0;
   distributorField.hidden = !earthcare;
   $('#earthcare-pending-help').hidden = $('#earthcare-revision-help').hidden = $('#earthcare-range-help').hidden = !earthcare;
-  restoreSelect(distributorEl, earthcare ? (saved.distributor ?? previousDistributor) : '');
+  restoreSelect(distributorEl, !earthcare ? '' : changed === 'source' ? initialCalendarDistributor(saved, previousDistributor) : previousDistributor);
   const products = filteredCollections().sort((a, b) => {
     if (sourceEl.value !== 'mtg' && sourceEl.value !== 'iasi' && sourceEl.value !== 'iasi-ng') return 0;
     return Number(!/^L1/i.test(a.level)) - Number(!/^L1/i.test(b.level));
@@ -4057,7 +4084,7 @@ function applyCatalog(payload, family, saved = readFamilyFilters(family)) {
       };
     }));
   }
-  state.collections = familyCatalogCache.get(family);
+  state.collections = familyCatalogCache.get(family).filter(distributorOnline);
   if (changed) for (const select of [satelliteEl, instrumentEl, levelEl, areaEl, resolutionEl, versionEl, distributorEl, productEl]) select.value = '';
   const restored = savedFamily(saved) === family ? {...saved, level: catalogLevel(family, saved.level)} : {};
   if (!Object.hasOwn(restored, 'satellite') && restored.source) {
@@ -4261,7 +4288,7 @@ function persistFilters() {
     area: areaEl.value,
     resolution: resolutionEl.value,
     version: versionEl.value,
-    distributor: distributorEl.value,
+    distributor: distributorEl.value || (family === 'earthcare' ? 'all' : ''),
     product: productEl.value,
     year: yearEl.value,
     month: monthEl.value,
@@ -6019,7 +6046,7 @@ function closeDownloadFilters(except = null) {
 
 function filteredDownloadProducts(ignoreBaseline = false) {
   const search = ($('#dl-search').value || '').trim().toLowerCase();
-  return state.downloads.catalog.filter(product => dlStages.every(([id, , field]) => {
+  return state.downloads.catalog.filter(product => distributorOnline(product) && dlStages.every(([id, , field]) => {
     if (ignoreBaseline && id === 'processing_baseline') return true;
     const selected = state.downloads.filters[id];
     return !selected?.size || downloadFilterValues(id, product, field).some(value => selected.has(value));
@@ -6028,11 +6055,32 @@ function filteredDownloadProducts(ignoreBaseline = false) {
     product.version, product.official_id, product.product_key].join(' ').toLowerCase().includes(search)));
 }
 
+let defaultDownloadDistributor = null;
+
+// Preselect MAAP while only EarthCARE is listed. Any choice made by the user,
+// including "all", replaces this set and is left alone.
+function applyDefaultDownloadDistributor(items) {
+  const current = state.downloads.filters.distributor;
+  if (current && current !== defaultDownloadDistributor) return;
+  const maapOnly = items.length > 0 && items.every(product => product.source_id === 'earthcare') &&
+    items.some(product => earthcareDistributor(product) === 'ESA MAAP');
+  defaultDownloadDistributor = new Set(maapOnly ? ['ESA MAAP'] : []);
+  state.downloads.filters.distributor = defaultDownloadDistributor;
+}
+
+function changeDownloadDistributor(value) {
+  state.downloads.filters.distributor = new Set(value ? [value] : []);
+  // Collections belong to one channel, so drop those the new choice cannot match.
+  const collections = new Set(state.downloads.catalog.filter(product => !value || earthcareDistributor(product) === value).map(earthcareCollection));
+  state.downloads.filters.collection = new Set([...(state.downloads.filters.collection || [])].filter(item => collections.has(item)));
+  refreshDownloadFilters();
+}
+
 function refreshDownloadFilters() {
   const holder = $('#dl-filters');
   const focus = holder.contains?.(document.activeElement) ? document.activeElement : null;
   const opened = new Set([...(holder.querySelectorAll?.('details[open]') || [])].map(node => node.dataset.filter));
-  let items = state.downloads.catalog;
+  let items = state.downloads.catalog.filter(distributorOnline);
   const controls = [];
   let primaryCount = 0;
   const explanations = {
@@ -6040,15 +6088,20 @@ function refreshDownloadFilters() {
     time_semantic: '产品类别：按观测、反演、合成、累计、统计等科学数据处理性质分类。',
   };
   for (const [id, name, field] of dlStages) {
-    if (id === 'distributor') primaryCount = controls.length;
+    if (id === 'distributor') {
+      primaryCount = controls.length;
+      applyDefaultDownloadDistributor(items);
+    }
     const earthcareOnly = items.length > 0 && items.every(product => product.source_id === 'earthcare');
     const label = id === 'version' && earthcareOnly ? '目录版本' : name;
     const values = uniqueSorted(items.flatMap(product => downloadFilterValues(id, product, field)));
     const keepUnmatched = state.downloads.catalogLoading || id === 'distributor' || id === 'collection';
     const selected = new Set([...(state.downloads.filters[id] || [])].filter(value => keepUnmatched || values.includes(value)));
-    state.downloads.filters[id] = selected;
+    if (id !== 'distributor') state.downloads.filters[id] = selected;
     if (id === 'processing_baseline' || id === 'processing_version') {
-      if (!values.length && !items.some(product => product.source_id === 'earthcare')) continue;
+      // MAAP uses baselines and G-Portal uses processing versions.
+      const jaxa = id === 'processing_version';
+      if (!items.some(product => product.source_id === 'earthcare' && (earthcareDistributor(product) === 'JAXA G-Portal') === jaxa)) continue;
       if (id === 'processing_baseline' && values.length) {
         controls.push('<div class="download-filter-field"><span>可用基线</span>' + maapTrigger('', selectedDownloadBaseline() || '全部') + '</div>');
         continue;
@@ -6068,10 +6121,12 @@ function refreshDownloadFilters() {
     controls.push('<div class="download-filter-field"><span' + (explanations[id] ? ' title="' + esc(explanations[id]) + '"' : '') + '>' + esc(label) + '</span><details class="download-filter" data-filter="' + id + '"' + (opened.has(id) ? ' open' : '') + '>' +
       '<summary aria-label="' + esc(label + '：' + summary) + '"><span>' + esc(summary) + '</span></summary><div class="download-filter-options">' +
       '<button type="button" data-download-filter-clear="' + id + '">全部' + esc(label) + '</button>' +
-      uniqueSorted([...values, ...selected]).map(value => '<label><input type="checkbox" data-download-filter="' + id + '" value="' + esc(value) + '"' +
+      uniqueSorted([...values, ...selected]).map(value => '<label><input type="' + (id === 'distributor' ? 'radio" name="dl-distributor' : 'checkbox') + '" data-download-filter="' + id + '" value="' + esc(value) + '"' +
         (selected.has(value) ? ' checked' : '') + '><span>' + esc(optionName(value)) +
         (id === 'temporal' ? '<small class="download-filter-hint">' + esc(downloadTemporalOptionHint(value)) + '</small>' : '') +
         '</span></label>').join('') +
+      (id === 'distributor' ? [...offlineDistributors].map(name => '<label class="offline"><input type="radio" name="dl-distributor" disabled><span>' +
+        esc(name) + '（暂时下线）</span></label>').join('') : '') +
       '</div></details></div>');
     if (selected.size) items = items.filter(product => downloadFilterValues(id, product, field).some(value => selected.has(value)));
   }
@@ -9039,6 +9094,10 @@ function bind() {
       changeDownloadVersion(event.target.value);
       return;
     }
+    if (id === 'distributor') {
+      changeDownloadDistributor(event.target.value);
+      return;
+    }
     const selected = state.downloads.filters[id] || new Set();
     if (event.target.checked) selected.add(event.target.value); else selected.delete(event.target.value);
     state.downloads.filters[id] = selected;
@@ -9049,6 +9108,10 @@ function bind() {
     if (summary) closeDownloadFilters(summary.parentElement);
     const button = event.target.closest('[data-download-filter-clear]');
     if (!button) return;
+    if (button.dataset.downloadFilterClear === 'distributor') {
+      changeDownloadDistributor('');
+      return;
+    }
     state.downloads.filters[button.dataset.downloadFilterClear] = new Set();
     refreshDownloadFilters();
   });
