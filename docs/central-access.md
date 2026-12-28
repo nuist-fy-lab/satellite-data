@@ -175,31 +175,30 @@ Use the corresponding source flags to distinguish the two. Incremental
 updates preserve known versions. Pressure coordinates use integer hPa.
 
 Daily CDS jobs use
-global GRIB in `.cds-staging/<job-id>/`. Within a calendar month, variables
-with matching missing dates, UTC hours and levels can share one request.
-At each free CDS slot the planner compares balanced variable and day partitions
-of the earliest gap, keeping each request within 120,000 fields. Explicit size
-rejections split variables first, then days.
+global GRIB in `.cds-staging/<job-id>/`. Variables with matching missing
+dates, UTC hours and levels can share one request. A request covers part of a
+month, or several whole months of one year.
 
-The planner uses the latest 16 ready batches for the collection, filtering
-for global GRIB. It takes stage medians for queue seconds per job and
-processing, transfer and archive seconds per field. With fewer than three
-observations at a stage, two seed values stabilize its median (7,457 seconds
-in queue and 0.114, 0.268 and 0.2 seconds per field respectively).
-Transfer time represents shared bandwidth. Archive time includes the wait
-between download completion and publication.
+The planner minimises the number of requests left in an order. In December
+2026 CDS started this account's requests one at a time, about seven hours after
+the previous one finished, whatever their size. Allowing two queued requests
+instead of one doubled each wait and left the pace unchanged. For each gap the
+planner tiles variables, days and whole months under the field limit. It
+compares keeping a variable's levels together with moving the levels it shares
+into another group, then fetching the rest across months. Ties finish earlier
+months first, then keep each variable's levels together. Variables keep a fixed
+order, so every month uses the same groups. Only the first batch is reserved.
+Later decisions use updated coverage. Accepted jobs and GEE reservations
+remain in place.
 
-The planner simulates each feasible balanced partition over the remaining
-order-months, repeating the current gaps as a proxy. For a fixed job order,
-it solves the linear timing constraints by propagating earliest starts.
-Each submission requires both an upstream slot and a queue slot. The
-simulation includes the remaining time of queued and running jobs, shares
-one aggregate download rate and serializes archive writes.
-With at least three observed waits it averages the median-rate forecast
-and a longer-queue scenario using the upper quartile of waits, including
-the observed waits of running jobs. Ties favour fewer requests.
-Only the first batch is reserved. Later decisions use updated observations
-and coverage. Accepted jobs and GEE reservations remain in place.
+The field limit starts at 56,544, the largest global GRIB request CDS had
+accepted by December 2026, or the largest accepted since. The CDS costing
+endpoint can raise it, up to the documented 120,000. The estimate creates no
+job and is cached for an hour. A request above the accepted size is checked
+again before submission and split locally if it is too large. When CDS still
+rejects a size, the control plane records it in `era5_cds_rejections`, splits
+the request and stays below that size for 30 days. Splits separate months
+first, then variables, then days.
 
 The worker checks the complete set of fields before writing any day. After atomic
 NetCDF publication and a durable cleanup checkpoint, the worker removes
@@ -218,7 +217,7 @@ change the queue limit in the reanalysis monitor or through
 setting is saved in the control-plane database and takes effect without a
 restart. The upstream limit is the queue limit plus one. Lowering the limit
 leaves submitted requests in place and holds new submissions until capacity
-is available. The change also applies to the batch-size simulation.
+is available.
 CDS releases a queue slot when processing begins. Queued and running jobs
 both count toward the upstream limit. A successful result releases its upstream slot when
 persisted. Up to two result transfers (including verification) and one daily

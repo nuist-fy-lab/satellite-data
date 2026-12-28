@@ -134,8 +134,12 @@ func TestERA5PressureMonthPlanningAndSubmission(t *testing.T) {
 	}
 	proc := Process{Inputs: map[string]json.RawMessage{"variable": {}, "pressure_level": {}, "time": {}, "area": {}, "data_format": {}, "day": json.RawMessage(`{"schema":{"type":"array"}}`)}}
 	planned, err := ERA5ArchivePartEnd(collection, first, end, base)
-	if err != nil || !planned.Equal(first.AddDate(0, 1, 0)) {
+	if err != nil || !planned.Equal(end) {
 		t.Fatal(planned, err)
+	}
+	planned, err = ERA5ArchivePartEnd(collection, first, end.AddDate(0, 0, 1), base)
+	if err != nil || !planned.Equal(first.AddDate(0, 1, 0)) {
+		t.Fatal("a partial month joined the request", planned, err)
 	}
 	part, next, err := PlanOrderPart(ERA5, collection, first, planned, base, proc)
 	if err != nil || !next.Equal(planned) {
@@ -157,5 +161,43 @@ func TestERA5PressureMonthPlanningAndSubmission(t *testing.T) {
 	_, next, err = PlanOrderPart(ERA5, collection, first, planned, base, proc)
 	if err != nil || !next.Equal(first.AddDate(0, 0, 1)) {
 		t.Fatal(next, err)
+	}
+}
+
+func TestERA5ArchiveKeepsWholeMonthsTogether(t *testing.T) {
+	const collection = "era5:reanalysis-era5-pressure-levels"
+	first := time.Date(2025, 9, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	base := map[string]json.RawMessage{"variable": json.RawMessage(`["geopotential"]`), "pressure_level": json.RawMessage(`["500","850"]`)}
+	proc := Process{Inputs: map[string]json.RawMessage{"variable": {}, "pressure_level": {}, "time": {}, "month": {}, "day": {}}}
+	part, next, err := PlanERA5Archive(collection, first, end, base, proc)
+	if err != nil || !next.Equal(end) {
+		t.Fatal(next, err)
+	}
+	var days []string
+	if err := json.Unmarshal(part.Inputs["day"], &days); err != nil || len(days) != 31 || days[0] != "01" || days[30] != "31" {
+		t.Fatal(days, err)
+	}
+	if string(part.Inputs["year"]) != `["2025"]` || string(part.Inputs["month"]) != `["09","10","11","12"]` {
+		t.Fatal(string(part.Inputs["year"]), string(part.Inputs["month"]))
+	}
+	// Ordinary orders keep one month per request.
+	if _, next, err = PlanOrderPart(ERA5, collection, first, end, base, proc); err != nil || !next.Equal(first.AddDate(0, 1, 0)) {
+		t.Fatal(next, err)
+	}
+	for _, key := range []string{"month", "day"} {
+		single := Process{Inputs: map[string]json.RawMessage{"variable": {}, "pressure_level": {}, "time": {}, "month": {}, "day": {}}}
+		single.Inputs[key] = json.RawMessage(`{"schema":{"type":"string"}}`)
+		if _, next, err = PlanERA5Archive(collection, first, end, base, single); err != nil || next.After(first.AddDate(0, 1, 0)) {
+			t.Fatal(key, next, err)
+		}
+	}
+	for _, tc := range []struct {
+		end    time.Time
+		months int
+	}{{end, 4}, {end.AddDate(0, 1, 0), 0}, {end.AddDate(0, 0, -1), 0}, {first, 0}, {first.AddDate(0, 1, 0), 1}} {
+		if got := ERA5WholeMonths(first, tc.end); got != tc.months {
+			t.Fatal(tc.end, got)
+		}
 	}
 }

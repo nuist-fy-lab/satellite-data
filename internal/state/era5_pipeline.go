@@ -7,6 +7,8 @@ import (
 	"errors"
 	"maps"
 	"time"
+
+	"github.com/nuist-fy-lab/satellite-data/internal/provider/copernicus"
 )
 
 const ERA5TransferLimit = 2
@@ -654,28 +656,43 @@ func (s *Store) ERA5CDSTimings(ctx context.Context, order DownloadRequest) ([]ER
 	return items, rows.Err()
 }
 
-// SplitRejectedERA5Batch persists both halves of a definitively rejected
-// month-bounded request. Explicit days prevent waiting halves from remerging.
+// SplitRejectedERA5Batch halves a request CDS refused for its size and
+// remembers that size.
 func (s *Store) SplitRejectedERA5Batch(ctx context.Context, b *ERA5Batch) error {
+	return s.splitERA5Batch(ctx, b, true)
+}
+
+// SplitOversizedERA5Batch halves a request before submission.
+func (s *Store) SplitOversizedERA5Batch(ctx context.Context, b *ERA5Batch) error {
+	return s.splitERA5Batch(ctx, b, false)
+}
+
+// Both halves persist together. Explicit dates prevent waiting halves from
+// remerging. Months split first, then variables, then days.
+func (s *Store) splitERA5Batch(ctx context.Context, b *ERA5Batch, rejected bool) error {
 	days := int(b.End.Sub(b.Start) / (24 * time.Hour))
+	months := copernicus.ERA5WholeMonths(b.Start, b.End)
+	oneMonth := !b.End.After(time.Date(b.Start.Year(), b.Start.Month()+1, 1, 0, 0, 0, 0, time.UTC))
 	var ids []string
-	if json.Unmarshal(b.Submission.Inputs["variable"], &ids) != nil || len(ids) == 0 || days < 1 || (days < 2 && len(ids) == 1) || b.JobID != "" || b.End.After(time.Date(b.Start.Year(), b.Start.Month()+1, 1, 0, 0, 0, 0, time.UTC)) {
+	if json.Unmarshal(b.Submission.Inputs["variable"], &ids) != nil || len(ids) == 0 || days < 1 || (days < 2 && len(ids) == 1) || b.JobID != "" || (!oneMonth && months == 0) {
 		return errors.New("invalid rejected ERA5 range")
 	}
 	mid := b.Start.AddDate(0, 0, days/2)
+	if months > 1 {
+		mid = b.Start.AddDate(0, (months+1)/2, 0)
+	}
 	firstEnd, secondStart := mid, mid
 	left, right := ids, ids
-	if len(ids) > 1 {
+	if months < 2 && len(ids) > 1 {
 		firstEnd, secondStart = b.End, b.Start
 		left, right = ids[:len(ids)/2], ids[len(ids)/2:]
 	}
 	encode := func(start, end time.Time, variables []string) (map[string]json.RawMessage, string, error) {
 		inputs := maps.Clone(b.Submission.Inputs)
 		inputs["variable"], _ = json.Marshal(variables)
-		var dates []string
-		for at := start; at.Before(end); at = at.AddDate(0, 0, 1) {
-			dates = append(dates, at.Format("02"))
-		}
+		year, months, dates := copernicus.ERA5Dates(start, end)
+		inputs["year"], _ = json.Marshal(year)
+		inputs["month"], _ = json.Marshal(months)
 		inputs["day"], _ = json.Marshal(dates)
 		raw, err := json.Marshal(inputs)
 		return inputs, string(raw), err
@@ -699,6 +716,11 @@ func (s *Store) SplitRejectedERA5Batch(ctx context.Context, b *ERA5Batch) error 
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage) VALUES(?,?,?,?,'cds_wait')`, b.Order.ID, formatTime(secondStart), formatTime(b.End), z); err != nil {
 		return err
+	}
+	if rejected {
+		if err = recordERA5Rejection(ctx, tx, *b); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err

@@ -508,6 +508,17 @@ func (s *Service) Submit(ctx context.Context, submission copernicus.Submission) 
 	return job, nil
 }
 
+// EstimateERA5 reports the official size of a request. It creates no CDS job.
+func (s *Service) EstimateERA5(ctx context.Context, submission copernicus.Submission) (copernicus.Estimate, error) {
+	route, err := s.resolve(ctx, copernicus.ERA5, nil)
+	if err != nil {
+		return copernicus.Estimate{}, err
+	}
+	defer route.client.CloseIdleConnections()
+	route.client.Timeout = 30 * time.Second
+	return route.provider.EstimateCost(ctx, submission)
+}
+
 func (s *Service) Process(ctx context.Context, collection string) (copernicus.Process, error) {
 	source, err := copernicus.CollectionSource(collection)
 	if err != nil {

@@ -37,8 +37,8 @@ type dataset struct {
 // bound the estimated grid volume independently of the number of fields.
 var datasets = map[string][]dataset{
 	ERA5: {
-		{"reanalysis-era5-single-levels", "single-levels", "1h", "ERA5", "0.25 degrees (reanalysis)", 0.25, 120000},
-		{"reanalysis-era5-pressure-levels", "pressure-levels", "1h", "ERA5", "0.25 degrees (reanalysis)", 0.25, 120000},
+		{"reanalysis-era5-single-levels", "single-levels", "1h", "ERA5", "0.25 degrees (reanalysis)", 0.25, ERA5FieldLimit},
+		{"reanalysis-era5-pressure-levels", "pressure-levels", "1h", "ERA5", "0.25 degrees (reanalysis)", 0.25, ERA5FieldLimit},
 		{"reanalysis-era5-single-levels-monthly-means", "single-levels", "monthly", "ERA5", "0.25 degrees (reanalysis)", 0.25, 100000},
 		{"reanalysis-era5-pressure-levels-monthly-means", "pressure-levels", "monthly", "ERA5", "0.25 degrees (reanalysis)", 0.25, 100000},
 		{"reanalysis-era5-land", "land", "1h", "ERA5-Land", "0.1 degrees", 0.1, 12000},
@@ -291,6 +291,9 @@ func (p Process) clone() Process {
 	return p
 }
 
+// ERA5FieldLimit is the documented ceiling for hourly ERA5. CDS may accept less.
+const ERA5FieldLimit = 120000
+
 type Submission struct {
 	CollectionID string                     `json:"collection"`
 	Inputs       map[string]json.RawMessage `json:"inputs"`
@@ -344,6 +347,28 @@ func (p *Provider) Submit(ctx context.Context, submission Submission) (Job, erro
 		return Job{}, ErrSubmissionUncertain
 	}
 	return job, err
+}
+
+// Estimate is the size CDS assigns to a request and the most it accepts.
+type Estimate struct {
+	Cost  float64 `json:"cost"`
+	Limit float64 `json:"limit"`
+}
+
+// EstimateCost asks the data store to size a request without submitting it.
+func (p *Provider) EstimateCost(ctx context.Context, submission Submission) (Estimate, error) {
+	id, err := p.datasetID(submission.CollectionID)
+	if err != nil {
+		return Estimate{}, err
+	}
+	var estimate Estimate
+	err = p.request(ctx, http.MethodPost, p.base+"/retrieve/v1/processes/"+id+"/costing", struct {
+		Inputs map[string]json.RawMessage `json:"inputs"`
+	}{submission.Inputs}, p.token, &estimate)
+	if err == nil && (estimate.Cost <= 0 || estimate.Limit <= 0) {
+		err = errors.New(storeName(p.source) + " returned an invalid request estimate")
+	}
+	return estimate, err
 }
 
 var validJobID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)

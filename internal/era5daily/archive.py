@@ -2,11 +2,9 @@
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
 import fcntl
-from heapq import heapify, heappop, heappush, heapreplace
 import json
 import os
 from pathlib import Path
-from statistics import median, quantiles
 import stat
 import sys
 import tempfile
@@ -22,6 +20,7 @@ UTC = timezone.utc
 LEVELS = ()
 PROVENANCE = "archive_source"
 CACHED, GEE, CDS, LEGACY = 1, 2, 3, 4
+CDS_ORDER = "QRTZUVWD"
 
 
 def daily_path(root, var, day):
@@ -415,21 +414,6 @@ def reuse_hourly(source, target, var, day, hours):
         merge_day(target, var, day, fields, versions)
 
 
-def cds_rates(capacity):
-    # Seconds per request, then seconds per global field. Seed sparse stages
-    # with two observations so one interrupted transfer cannot set the policy.
-    samples = capacity.get("Samples") or []
-
-    def rate(stage, seed):
-        values = [s[stage] / (1 if stage == "Queue" else s["Fields"])
-                  for s in samples if s.get(stage, 0) > 0 and s["Fields"] > 0]
-        if len(values) < 3:
-            values.extend([seed, seed])
-        return median(values)
-
-    return rate("Queue", 7457), rate("Process", .114), rate("Download", .268), rate("Archive", .2)
-
-
 def cds_blocks(variables, day, end, missing, first):
     # Group identical rectangles only. Uneven hourly coverage stays separate.
     groups = {}
@@ -452,94 +436,91 @@ def cds_blocks(variables, day, end, missing, first):
             for (days, hours, levels), group in groups.items()]
 
 
-def cds_finish(sizes, rates, capacity):
-    """Solve earliest starts under the upstream and waiting limits."""
-    queue, process, download, archive = rates
-    upstream_limit = capacity.get("UpstreamLimit") or 3
-    queue_limit = capacity.get("QueueLimit") or 2
-    running = capacity.get("Running") or []
-    queued = capacity.get("Queued") or []
-    jobs = max(1, len(sizes) + len(running) + len(queued))
-    upstream_limit = min(upstream_limit, jobs)
-    queue_limit = min(queue_limit, jobs)
-    results = [(max(0, job["Fields"] * process - job["Elapsed"]), job["Fields"])
-               for job in running]
-    upstream = [ready for ready, _ in results] + [0] * max(0, upstream_limit - len(running))
-    heapify(upstream)
-    waiting = []
-    for job in queued:
-        start = max(heappop(upstream), queue - job["Elapsed"])
-        ready = start + process * job["Fields"]
-        heappush(upstream, ready)
-        heappush(waiting, start)
-        results.append((ready, job["Fields"]))
-    for _ in range(max(0, queue_limit - len(waiting))):
-        heappush(waiting, 0)
-    for fields in sizes:
-        submitted = max(upstream[0], waiting[0])
-        start = submitted + queue
-        ready = start + process * fields
-        heapreplace(upstream, ready)
-        heapreplace(waiting, start)
-        results.append((ready, fields))
-
-    # Shared download bandwidth and a single writer. Each finish time is
-    # the minimum satisfying both arrival and resource precedence bounds.
-    transfer = merged = 0
-    for ready, n in sorted(results):
-        transfer = max(ready, transfer) + download * n
-        merged = max(transfer, merged) + archive * n
-    return merged
+def cds_order(var):
+    return CDS_ORDER.find(var["code"]) if var["pressure"] else -1
 
 
-def cds_partition(blocks, capacity):
-    """Compare balanced partitions over the remaining monthly planning windows."""
-    rates = cds_rates(capacity)
-    # Include the current job's observed wait as soon as processing starts.
-    waits = [s["Queue"] for s in capacity.get("Samples") or [] if s.get("Queue", 0) > 0]
-    waits.extend(job["Queue"] for job in capacity.get("Running") or [] if job.get("Queue", 0) > 0)
-    scenarios = [rates]
-    if len(waits) >= 3:
-        upper = quantiles(waits, n=4, method="inclusive")[2]
-        if upper > rates[0]:
-            scenarios.append((upper, *rates[1:]))
-    horizon = max(1, capacity.get("Months", 1))
-    variables, days, hours, levels = blocks[0]
-    count, per_day = len(variables), len(hours) * len(levels)
+def next_month(day):
+    return (day.replace(day=1) + timedelta(days=31)).replace(day=1)
 
-    def split(n, parts):
-        size, extra = divmod(n, parts)
-        return [size + 1] * extra + [size] * (parts - extra)
 
-    # Include other outstanding rectangles (e.g. full-depth geopotential)
-    # in the cycle load. Their exact partitions are reconsidered next turn.
-    rest = []
-    for group, span, times, pressure in blocks[1:]:
-        n = len(group) * span * len(times) * len(pressure)
-        rest.extend(split(n, (n + 119999) // 120000))
+def cds_choice(blocks, day, until, limit, missing):
+    """Choose the next request of the plan with the fewest requests for this order."""
+    ends = [next_month(day)]
+    while ends[-1].year == day.year and next_month(ends[-1]) <= until:
+        ends.append(next_month(ends[-1]))
 
     best = None
-    queue_limit = capacity.get("QueueLimit") or 2
+    # Ties finish whole months in order, then keep each variable's levels together.
+    for plan in (blocks, share_levels(blocks)):
+        shapes = [cds_shape(block, day, len(ends), limit) for block in plan]
+        score = sum(shape[0][0] for shape in shapes), shapes[0][0][2]
+        if best is None or score < best[0]:
+            best = score, plan[0], shapes[0]
+    _, block, ((_, _, months), width, span) = best
+    variables, _, hours, levels = block
+    cells = {(hour, level) for hour in hours for level in levels}
+
+    def available(first, last):
+        # A longer request must not repeat fields already held or reserved.
+        for offset in range((last - first).days):
+            for var in variables[:width]:
+                todo, held = missing(var, first + timedelta(days=offset))
+                if held or not cells <= todo:
+                    return False
+        return True
+
+    for index in range(1, months):
+        if not available(ends[index - 1], ends[index]):
+            (_, _, months), width, span = cds_shape(block, day, index, limit)
+            break
+    if months > 1:
+        span = (ends[months - 1] - day).days
+    return variables[:width], span, hours, levels
+
+
+def cds_shape(block, day, months, limit):
+    """Tile one rectangle with the fewest CDS requests.
+
+    CDS starts this account's requests one at a time, after a wait that does not
+    depend on their size, so the number of requests sets the completion date.
+    Returns (requests, pieces of a month, months per request), variables, days.
+    """
+    variables, days, hours, levels = block
+    count, per_day = len(variables), len(hours) * len(levels)
+    if day.day != 1 or day + timedelta(days=days) != next_month(day):
+        months = 1
+    best = None
     for groups in range(1, count + 1):
-        widths = split(count, groups)
-        for periods in range(1, days + 1):
-            jobs = groups * periods + len(rest)
-            queue_waves = (jobs * horizon + queue_limit - 1) // queue_limit
-            if best and queue_waves * rates[0] > best[0][0]:
+        width = (count + groups - 1) // groups  # The largest group.
+        # Ties keep a month whole, then finish the earlier months first.
+        for pieces in range(1, days + 1):
+            span = (days + pieces - 1) // pieces
+            if width * span * per_day <= limit:
+                candidate = (groups * pieces * months, pieces, 1), count // groups, span
+                best = min(best or candidate, candidate)
                 break
-            spans = split(days, periods)
-            peak = widths[0] * spans[0] * per_day
-            if peak > 120000:
-                continue
-            sizes = [w * d * per_day for d in spans for w in widths] + rest
-            cost = sum(cds_finish(sizes * horizon, scenario, capacity)
-                       for scenario in scenarios) / len(scenarios)
-            candidate = (cost, jobs, peak, periods), (widths[0], spans[0])
-            if best is None or candidate < best:
-                best = candidate
+        # CDS expands year x month x day. Reserve 31 days for every month.
+        for together in range(2, months + 1):
+            if width * together * 31 * per_day > limit:
+                break
+            candidate = (groups * -(-months // together), 1, together), count // groups, days
+            best = min(best or candidate, candidate)
     if best is None:
         raise ValueError("no feasible CDS partition")
-    return best[1]
+    return best
+
+
+def share_levels(blocks):
+    """Move variables needing extra levels into the block they share levels with."""
+    blocks = [(list(group), days, hours, levels) for group, days, hours, levels in blocks]
+    for i, (group, days, hours, levels) in enumerate(blocks):
+        for j, (other, span, times, pressure) in enumerate(blocks):
+            if (days, hours) == (span, times) and set(levels) < set(pressure):
+                group.extend(other)
+                blocks[j] = other, span, times, [level for level in pressure if level not in levels]
+        group.sort(key=cds_order)
+    return blocks
 
 
 def plan(request, root):
@@ -547,18 +528,29 @@ def plan(request, root):
     selected = request["selection"]
     legacy = Path(request["legacy"]) if request.get("legacy") else None
     provider = request["provider"]
+    horizon = date.fromisoformat(request.get("until", request["end"]))
     reserved, external = {}, {}
     for batch in request.get("reserved", []):
         day = max(start, date.fromisoformat(batch["start"]))
-        until = min(end, date.fromisoformat(batch["end"]))
+        until = min(horizon, date.fromisoformat(batch["end"]))
         slots = {(hour, level) for hour in batch["hours"] for level in batch["levels"]}
         destination = external if batch.get("external") else reserved
         while day < until:
             destination.setdefault((batch["variable"], day), set()).update(slots)
             day += timedelta(days=1)
     required = {(hour, level) for hour in selected["hours"] for level in selected["levels"]}
+    if provider == "cds":
+        # Stable groups: moisture and mass fields, then winds.
+        selected["variables"].sort(key=cds_order)
+    known = {}
 
     def missing(var, day):
+        key = var["id"], day
+        if key not in known:
+            known[key] = find_missing(var, day)
+        return known[key]
+
+    def find_missing(var, day):
         gee_levels = {0, 500, 850} if var["band"] else set()
         expected = {cell for cell in required if (cell[1] in gee_levels) == (provider == "gee")}
         requested = expected - reserved.get((var["id"], day), set())
@@ -583,9 +575,9 @@ def plan(request, root):
                 continue
             if provider == "cds":
                 blocks = cds_blocks(selected["variables"][index:], day, end, missing, todo)
-                variables, _, hours, levels = blocks[0]
-                width, span = cds_partition(blocks, request.get("capacity", {}))
-                result = {"variable": var, "variables": variables[:width]}
+                variables, span, hours, levels = cds_choice(
+                    blocks, day, horizon, request["field_limit"], missing)
+                result = {"variable": variables[0], "variables": variables}
             else:
                 first_hour = min(todo)[0]
                 by_hour = {}

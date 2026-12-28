@@ -76,7 +76,15 @@ func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRe
 	if request.End.Before(end) {
 		end = request.End
 	}
-	overlapping, err := c.store.ERA5OverlappingBatches(ctx, request, start, end)
+	until, fieldLimit := end, 0
+	if provider == "cds" {
+		until = request.End
+		var err error
+		if fieldLimit, err = c.era5FieldLimit(ctx, request.CollectionID, selection, start); err != nil {
+			return start, false, err
+		}
+	}
+	overlapping, err := c.store.ERA5OverlappingBatches(ctx, request, start, until)
 	if err != nil {
 		return start, false, err
 	}
@@ -86,7 +94,7 @@ func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRe
 		external bool
 	}{{parts, false}, {overlapping, true}} {
 		for _, part := range group.batches {
-			if !part.End.After(start) || !part.Start.Before(end) {
+			if !part.End.After(start) || !part.Start.Before(until) {
 				continue
 			}
 			batch, err := era5BatchSelection(request.CollectionID, part.OnDemandPart)
@@ -100,15 +108,7 @@ func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRe
 			}
 		}
 	}
-	var capacity *era5daily.Capacity
-	if provider == "cds" {
-		stats, err := c.store.ERA5Capacity(ctx, request.CollectionID)
-		if err != nil {
-			return start, false, err
-		}
-		capacity = &stats
-	}
-	batch, err := c.daily.Plan(ctx, start, end, selection, reserved, provider, capacity)
+	batch, err := c.daily.Plan(ctx, start, end, until, selection, reserved, provider, fieldLimit)
 	if err != nil {
 		return start, false, err
 	}
@@ -127,7 +127,7 @@ func (c *Coordinator) planERA5Lane(ctx context.Context, request state.DownloadRe
 		return through, false, nil
 	}
 	last, err := time.Parse(time.DateOnly, batch.End)
-	if err != nil || !last.After(first) || last.After(end) || len(batch.Hours) == 0 || len(batch.Levels) == 0 {
+	if err != nil || !last.After(first) || last.After(until) || len(batch.Hours) == 0 || len(batch.Levels) == 0 {
 		return start, false, errors.New("daily archive returned an invalid download batch")
 	}
 	inputs := era5CDSInputs(batch)

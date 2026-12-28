@@ -108,6 +108,7 @@ class DailyERA5Test(unittest.TestCase):
                    "selection": {"variables": [Q], "hours": [0, 12], "levels": [100, 500, 850, 1000]}}
         self.assertEqual(archive.plan(request, self.root)["levels"], [500, 850])
         request["provider"] = "cds"
+        request["field_limit"] = self.ACCEPTED
         self.assertEqual(archive.plan(request, self.root)["levels"], [100, 1000])
         # An old full-depth CDS batch reserves both kinds of fields.
         request["reserved"] = [{"start": start, "end": "2024-03-01", "variable": Q["id"],
@@ -189,87 +190,103 @@ class DailyERA5Test(unittest.TestCase):
             with self.assertRaises(ValueError):
                 archive.pressure_axis(ds, Q)
 
-    def test_group_only_identical_gaps(self):
+    ACCEPTED = 56544
+    LEVELS = [100, 200, 300, 400, 450, 500, 550, 600, 650, 700, 750,
+              775, 800, 825, 850, 875, 900, 925, 950, 975, 1000]
+
+    def cds_request(self, start, until, field_limit=ACCEPTED, **extra):
         variables = [dict(Q, id=name, code=name, band="" if name == "Z" else name) for name in "QRTUVWZD"]
-        req = dict(provider="cds", start="2024-01-01", end="2024-02-01", reserved=[],
-                   capacity={"UpstreamLimit": 2, "QueueLimit": 1},
-                   selection=dict(variables=variables, hours=list(range(24)), levels=[100, 500, 850, 1000]))
-        for names in ("QRTUVWD", "Z"):
-            batch = archive.plan(req, self.root)
-            self.assertEqual("".join(v["id"] for v in batch["variables"]), names)
-            self.assertEqual(batch["end"], req["end"])
-            for name in names:
-                req["reserved"].append(dict(start=req["start"], end=req["end"], variable=name,
+        return dict(provider="cds", start=start, until=until, reserved=[], field_limit=field_limit,
+                    selection=dict(variables=variables, hours=list(range(24)), levels=self.LEVELS), **extra)
+
+    def cds_batches(self, req):
+        """Plan to the end of the order, reserving each request like the coordinator."""
+        batches, first, until = [], date.fromisoformat(req["start"]), date.fromisoformat(req["until"])
+        while first < until:
+            end = min(until, archive.next_month(first))
+            batch = archive.plan(dict(req, start=first.isoformat(), end=end.isoformat()), self.root)
+            if batch["start"] == end.isoformat():
+                first = end
+                continue
+            batches.append(batch)
+            self.assertLess(len(batches), 200)
+            for var in batch["variables"]:
+                req["reserved"].append(dict(start=batch["start"], end=batch["end"], variable=var["id"],
                                             hours=batch["hours"], levels=batch["levels"]))
-        self.assertEqual(archive.plan(req, self.root), {"start": req["end"]})
+        return batches
+
+    def summary(self, batches):
+        return [("".join(v["id"] for v in b["variables"]), len(b["levels"]), b["start"][5:], b["end"][5:])
+                for b in batches]
+
+    def assert_exact_cover(self, req, batches, limit):
+        cells = set()
+        for b in batches:
+            a, z = map(date.fromisoformat, (b["start"], b["end"]))
+            fields = {(v["id"], day, h, level) for v in b["variables"] for day in range(a.toordinal(), z.toordinal())
+                      for h in b["hours"] for level in b["levels"]}
+            self.assertLessEqual(len(fields), limit)
+            self.assertTrue(cells.isdisjoint(fields))
+            cells |= fields
+            if z > archive.next_month(a):
+                self.assertEqual((a.day, z.day), (1, 1))
+                self.assertLessEqual(z, date(a.year + 1, 1, 1))
+        days = (date.fromisoformat(req["until"]) - date.fromisoformat(req["start"])).days
+        self.assertEqual(len(cells), days * 24 * (7 * 19 + 21))
+
+    def test_cds_fewest_requests_for_the_remaining_orders(self):
+        for start, until, count in (("2024-08-01", "2025-01-01", 11), ("2025-09-01", "2026-01-01", 9)):
+            req = self.cds_request(start, until)
+            batches = self.cds_batches(req)
+            self.assertEqual(len(batches), count)
+            self.assert_exact_cover(req, batches, self.ACCEPTED)
+            whole = [b for b in self.summary(batches) if b[1] == 19]
+            # Every month uses the same two groups, one request each.
+            self.assertEqual({b[0] for b in whole}, {"QRTZ", "UVWD"})
+            self.assertEqual([b for b in self.summary(batches) if b[1] != 19],
+                             [("Z", 2, start[5:], until[5:])])
+
+    def test_cds_requests_grow_with_the_accepted_size(self):
+        for limit, count in ((42408, 15), (56544, 11), (60000, 11), (98951, 7), (98952, 6), (113088, 6)):
+            req = self.cds_request("2024-08-01", "2025-01-01", field_limit=limit)
+            batches = self.cds_batches(req)
+            self.assertEqual(len(batches), count, (limit, self.summary(batches)))
+            self.assert_exact_cover(req, batches, limit)
+
+    def test_cds_single_month_keeps_geopotential_together(self):
+        req = self.cds_request("2024-12-01", "2025-01-01")
+        self.assertEqual({b[:2] for b in self.summary(self.cds_batches(req))},
+                         {("QRT", 19), ("UVWD", 19), ("Z", 21)})
+
+    def test_cds_multi_month_request_stops_at_held_fields(self):
+        req = self.cds_request("2024-08-01", "2025-01-01")
+        req["reserved"].append(dict(start="2024-11-10", end="2024-11-11", variable="Z", hours=[3], levels=[850]))
+        batches = self.cds_batches(req)
+        for b in batches:
+            if b["levels"] == [500, 850] and b["start"] < "2024-11-01":
+                self.assertLessEqual(b["end"], "2024-11-01")
+        cells = [(v["id"], day, h, level) for b in batches for v in b["variables"]
+                 for day in range(date.fromisoformat(b["start"]).toordinal(), date.fromisoformat(b["end"]).toordinal())
+                 for h in b["hours"] for level in b["levels"]]
+        self.assertEqual(len(cells), len(set(cells)))
+        self.assertEqual(len(cells), 153 * 24 * 154 - 1)
+        req = self.cds_request("2024-08-01", "2025-01-01")
+        req["reserved"].append(dict(start="2024-09-01", end="2024-09-02", variable="Z", hours=[0], levels=[500],
+                                    external=True))
+        self.assertTrue(all(b["end"] == "2024-09-01" for b in [archive.plan(dict(req, end="2024-09-01"), self.root)]))
+
+    def test_group_only_identical_gaps(self):
+        req = self.cds_request("2024-01-01", "2024-02-01", end="2024-02-01", field_limit=120000)
         req["reserved"] = [dict(start="2024-01-10", end="2024-01-11", variable="R", hours=[0], levels=[100])]
         self.assertEqual([v["id"] for v in archive.plan(req, self.root)["variables"]], list("QTUVWD"))
         self.assertNotIn("variables", archive.plan(dict(req, provider="gee"), self.root))
 
-    def test_cds_start_gate_and_two_slots(self):
-        # Starts 10,20,120. The short second job frees a slot at 110.
-        capacity = {"UpstreamLimit": 2, "QueueLimit": 1}
-        self.assertEqual(archive.cds_finish([200, 90, 100], (10, 1, 0, 0), capacity), 220)
-        # The in-flight job has already waited and has 60 seconds left.
-        self.assertEqual(archive.cds_finish([80, 100], (10, 1, 0, 0),
-                                           dict(capacity, Running=[{"Fields": 100, "Elapsed": 40}])), 170)
-        # Shared transfers overlap the previous archive, never each other.
-        self.assertEqual(archive.cds_finish([2, 2], (1, 1, 3, 4), capacity), 25)
-
-    def test_cds_two_waiting_and_three_upstream_slots(self):
-        capacity = {"UpstreamLimit": 3, "QueueLimit": 2}
-        # Two requests queue at time 0, the third at 10, the fourth at 30.
-        self.assertEqual(archive.cds_finish([20, 20, 20, 20], (10, 1, 0, 0), capacity), 60)
-        # One existing request is running and the other already waited 5 seconds.
-        capacity.update(Running=[{"Fields": 20, "Elapsed": 10}], Queued=[{"Fields": 20, "Elapsed": 5}])
-        self.assertEqual(archive.cds_finish([20, 20], (10, 1, 0, 0), capacity), 40)
-
-    def test_adaptive_cds_horizon_and_rates(self):
-        blocks = [(range(7), 31, range(24), range(19)), ([1], 31, range(24), range(21))]
-        capacity = {"UpstreamLimit": 2, "QueueLimit": 1, "Months": 24}
-        baseline = archive.cds_partition(blocks, capacity)
-        self.assertNotEqual(archive.cds_partition(blocks, dict(capacity, Months=1)), baseline)
-        slow = {"Fields": 10000, "Download": 4153}
-        self.assertEqual(archive.cds_partition(blocks, dict(capacity, Samples=[slow])), baseline)
-        self.assertLess(archive.cds_partition(blocks, dict(capacity, Samples=[slow] * 3))[1], baseline[1])
-        for stage, seconds in (("Queue", 300), ("Archive", 5000), ("Process", 500)):
-            choice = archive.cds_partition(blocks, dict(capacity, Samples=[
-                {"Fields": 10000, stage: seconds}] * 3))
-            self.assertNotEqual(choice, baseline, stage)
-        long_queue = [{"Fields": 10000, "Queue": 30000}] * 3
-        self.assertEqual(archive.cds_partition(blocks, dict(capacity, Samples=long_queue)), (7, 31))
-
-    def test_upper_quartile_discourages_extra_requests(self):
-        blocks = [(range(7), 31, range(24), range(19)), ([1], 31, range(24), range(21))]
-        def choice(waits):
-            samples = [dict(Fields=10000, Queue=q, Process=1110, Download=3418, Archive=1757)
-                       for q in waits]
-            return archive.cds_partition(blocks, dict(UpstreamLimit=2, QueueLimit=1, Months=22, Samples=samples))
-        self.assertNotEqual(choice([12000] * 4), (7, 31))
-        self.assertEqual(choice([7500, 7500, 16500, 20100]), (7, 31))
-
-    def test_cds_replan_exact_cover(self):
-        variables = [dict(Q, id=name, code=name, band="") for name in "QRTUVWZD"]
-        req = dict(provider="cds", start="2024-01-01", end="2024-02-01", reserved=[],
-                   capacity={"Months": 24},
-                   selection=dict(variables=variables, hours=list(range(24)), levels=list(range(21))))
-        cells = set()
-        for _ in range(40):
-            batch = archive.plan(req, self.root)
-            if batch["start"] == req["end"]:
-                break
-            a, b = map(date.fromisoformat, (batch["start"], batch["end"]))
-            fields = {(v["id"], day, h, level) for v in batch["variables"]
-                      for day in range(a.toordinal(), b.toordinal())
-                      for h in batch["hours"] for level in batch["levels"]}
-            self.assertLessEqual(len(fields), 120000)
-            self.assertTrue(cells.isdisjoint(fields))
-            cells.update(fields)
-            for var in batch["variables"]:
-                req["reserved"].append(dict(start=batch["start"], end=batch["end"], variable=var["id"],
-                                            hours=batch["hours"], levels=batch["levels"]))
-        self.assertEqual(len(cells), 124992)
-        self.assertEqual(batch["start"], req["end"])
+    def test_cds_splits_days_only_when_one_variable_is_too_large(self):
+        block = ([Q], 31, range(24), range(21))
+        self.assertEqual(archive.cds_shape(block, date(2024, 1, 1), 1, 15624)[1:], (1, 31))
+        self.assertEqual(archive.cds_shape(block, date(2024, 1, 1), 1, 8064), ((2, 2, 1), 1, 16))
+        with self.assertRaises(ValueError):
+            archive.cds_shape(block, date(2024, 1, 1), 1, 503)
 
     def test_grib_orientation_preserves_masks_and_column_order(self):
         source = self.field.astype(np.float64) / 7

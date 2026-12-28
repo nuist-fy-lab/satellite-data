@@ -172,12 +172,20 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		if err != nil {
 			return 0, err
 		}
-		submission, next, err := copernicus.PlanOrderPart(copernicus.ERA5, part.Order.CollectionID, part.Start, part.End, part.Submission.Inputs, process)
+		submission, next, err := copernicus.PlanERA5Archive(part.Order.CollectionID, part.Start, part.End, part.Submission.Inputs, process)
 		if err != nil {
 			return 0, err
 		}
 		end = next
 		part.Submission = submission
+	}
+	// Repeated oversized requests can suspend a CDS account. Size this one first.
+	planned := *part
+	planned.End = end
+	tooLarge, err := c.era5TooLarge(ctx, &planned)
+	if err != nil {
+		part.Submission = original
+		return 0, err
 	}
 	if err := c.store.CheckpointERA5Submission(ctx, part, end); err != nil {
 		part.Submission = original
@@ -185,6 +193,9 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 			return 2 * time.Second, nil
 		}
 		return 0, err
+	}
+	if tooLarge && c.splittableERA5(part) {
+		return time.Second, c.store.SplitOversizedERA5Batch(ctx, part)
 	}
 	job, err := c.onDemand.Submit(ctx, part.Submission)
 	if job.ID != "" {
@@ -207,8 +218,7 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		return 0, err
 	}
 	if errors.As(err, &rejection) && rejection.RequestTooLarge {
-		batch, parseErr := era5BatchSelection(part.Order.CollectionID, part.OnDemandPart)
-		if parseErr != nil || len(batch.Fields()) == 1 && !part.Start.AddDate(0, 0, 1).Before(part.End) {
+		if !c.splittableERA5(part) {
 			return 0, fmt.Errorf("%w: %v", copernicus.ErrInvalidRequest, err)
 		}
 		if splitErr := c.store.SplitRejectedERA5Batch(ctx, part); splitErr != nil {
@@ -220,6 +230,11 @@ func (c *Coordinator) submitERA5Batch(ctx context.Context, part *state.ERA5Batch
 		err = copernicus.ErrSubmissionUncertain
 	}
 	return 0, err
+}
+
+func (c *Coordinator) splittableERA5(part *state.ERA5Batch) bool {
+	batch, err := era5BatchSelection(part.Order.CollectionID, part.OnDemandPart)
+	return err == nil && (len(batch.Fields()) > 1 || part.Start.AddDate(0, 0, 1).Before(part.End))
 }
 
 // CDS also emits timezone-less UTC timestamps. Never infer a running time

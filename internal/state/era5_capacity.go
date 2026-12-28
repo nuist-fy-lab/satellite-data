@@ -2,89 +2,69 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/nuist-fy-lab/satellite-data/internal/era5daily"
 )
 
-// ERA5Capacity shares observations across annual orders for the same product.
-// A stage contributes as soon as both of its timestamps are available.
-func (s *Store) ERA5Capacity(ctx context.Context, collection string) (era5daily.Capacity, error) {
-	limits, err := s.ERA5CDSLimits(ctx)
+// CDS changes its limits without notice. Trust a rejection for this long.
+const era5RejectionMemory = 30 * 24 * time.Hour
+
+// ERA5RequestSizes holds the field counts CDS is known to accept and reject.
+// Zero means there is no observation.
+type ERA5RequestSizes struct{ Accepted, Rejected int }
+
+// Fields counts the global fields in a batch, or zero for an invalid selection.
+func (b ERA5Batch) Fields() int {
+	pick, err := era5daily.Parse(b.Order.CollectionID, b.Submission.Inputs)
 	if err != nil {
-		return era5daily.Capacity{}, err
+		return 0
 	}
-	capacity := era5daily.Capacity{UpstreamLimit: limits.Upstream, QueueLimit: limits.Queue}
-	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(p.through_ts,r.cursor_ts),r.end_ts
- FROM download_requests r JOIN era5_daily_requests d ON d.request_id=r.id
- LEFT JOIN era5_daily_plans p ON p.request_id=r.id
- WHERE r.collection_id=? AND r.`+liveERA5Order, collection)
+	return int(b.End.Sub(b.Start)/(24*time.Hour)) * len(pick.Variables) * len(pick.Hours) * len(pick.Levels)
+}
+
+func (s *Store) ERA5RequestSizes(ctx context.Context, collection string) (ERA5RequestSizes, error) {
+	var sizes ERA5RequestSizes
+	err := s.db.QueryRowContext(ctx, `SELECT fields FROM era5_cds_rejections WHERE collection_id=? AND rejected_at>?`,
+		collection, formatTime(time.Now().Add(-era5RejectionMemory))).Scan(&sizes.Rejected)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return sizes, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+era5BatchColumns+` FROM era5_daily_batches
+		WHERE job_id<>'' AND stage<>'failed' AND request_id IN (SELECT id FROM download_requests WHERE collection_id=?)
+		ORDER BY id DESC LIMIT 400`, collection)
 	if err != nil {
-		return capacity, err
+		return sizes, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var a, z string
-		if err := rows.Scan(&a, &z); err != nil {
-			return capacity, err
-		}
-		start, end := parseDownloadTime(a), parseDownloadTime(z).Add(-time.Second)
-		if !start.IsZero() && !end.Before(start) {
-			capacity.Months += 12*(end.Year()-start.Year()) + int(end.Month()-start.Month()) + 1
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return capacity, err
-	}
-	recent, err := s.db.QueryContext(ctx, `SELECT `+era5BatchColumns+` FROM era5_daily_batches
-	WHERE (`+activeUpstreamCDS+` OR (ready_at<>'' AND stage<>'failed')) AND request_id IN
-	 (SELECT id FROM download_requests WHERE collection_id=?)
-	 ORDER BY `+activeUpstreamCDS+` DESC,CASE WHEN `+activeUpstreamCDS+` THEN id ELSE -id END LIMIT ?`, collection, 16+limits.Upstream)
-	if err != nil {
-		return capacity, err
-	}
-	defer recent.Close()
-	for recent.Next() {
-		b, err := scanERA5Batch(recent, DownloadRequest{CollectionID: collection})
+		b, err := scanERA5Batch(rows, DownloadRequest{CollectionID: collection})
 		if err != nil {
-			return capacity, err
+			return sizes, err
 		}
-		inputs := b.Submission.Inputs
 		var area [4]float64
-		if string(inputs["data_format"]) != `"grib"` || json.Unmarshal(inputs["area"], &area) != nil || area != era5daily.Area {
+		if string(b.Submission.Inputs["data_format"]) != `"grib"` || json.Unmarshal(b.Submission.Inputs["area"], &area) != nil || area != era5daily.Area {
 			continue
 		}
-		pick, err := era5daily.Parse(collection, inputs)
-		if err != nil || b.Start.IsZero() || !b.End.After(b.Start) {
-			continue
-		}
-		fields := int(b.End.Sub(b.Start)/(24*time.Hour)) * len(pick.Variables) * len(pick.Hours) * len(pick.Levels)
-		if fields < 1 {
-			continue
-		}
-		elapsed := func(a, z string) float64 {
-			start, end := parseDownloadTime(a), parseDownloadTime(z)
-			if start.IsZero() || !end.After(start) {
-				return 0
-			}
-			return end.Sub(start).Seconds()
-		}
-		switch b.Stage {
-		case "upstream_running":
-			capacity.Running = append(capacity.Running, era5daily.RunningJob{Fields: fields, Elapsed: elapsed(b.RunningAt, formatTime(time.Now())), Queue: elapsed(b.SubmittedAt, b.RunningAt)})
-			continue
-		case "pending", "submitting", "submitted", "upstream_queued", "cancel_requested":
-			capacity.Queued = append(capacity.Queued, era5daily.QueuedJob{Fields: fields, Elapsed: elapsed(b.SubmittedAt, formatTime(time.Now()))})
-			continue
-		}
-		if len(capacity.Samples) == 16 {
-			break
-		}
-		capacity.Samples = append(capacity.Samples, era5daily.Sample{
-			Fields: fields, Queue: elapsed(b.SubmittedAt, b.RunningAt), Process: elapsed(b.RunningAt, b.ReadyAt),
-			Download: elapsed(b.DownloadStartedAt, b.DownloadFinishedAt), Archive: elapsed(b.DownloadFinishedAt, b.ArchivedAt),
-		})
+		sizes.Accepted = max(sizes.Accepted, b.Fields())
 	}
-	return capacity, recent.Err()
+	return sizes, rows.Err()
+}
+
+// Keep the smallest recent rejection so the same size is never sent again.
+func recordERA5Rejection(ctx context.Context, tx *sql.Tx, b ERA5Batch) error {
+	fields := b.Fields()
+	if fields < 1 {
+		return nil
+	}
+	now := time.Now()
+	_, err := tx.ExecContext(ctx, `INSERT INTO era5_cds_rejections(collection_id,fields,rejected_at) VALUES(?,?,?)
+		ON CONFLICT(collection_id) DO UPDATE SET rejected_at=excluded.rejected_at,
+		 fields=CASE WHEN era5_cds_rejections.rejected_at>? AND era5_cds_rejections.fields<excluded.fields
+		  THEN era5_cds_rejections.fields ELSE excluded.fields END`,
+		b.Order.CollectionID, fields, formatTime(now), formatTime(now.Add(-era5RejectionMemory)))
+	return err
 }

@@ -119,40 +119,24 @@ type ReservedBatch struct {
 	Levels   []int  `json:"levels"`
 }
 
-type Sample struct {
-	Fields                            int
-	Queue, Process, Download, Archive float64
-}
+// AcceptedFields is the largest global GRIB request CDS had accepted by
+// December 2026. ECMWF changed its limits that autumn without publishing them.
+const AcceptedFields = 56544
 
-type RunningJob struct {
-	Fields         int
-	Elapsed, Queue float64
-}
-
-type QueuedJob struct {
-	Fields  int
-	Elapsed float64
-}
-
-type Capacity struct {
-	UpstreamLimit, QueueLimit int
-	Running                   []RunningJob
-	Queued                    []QueuedJob
-	Months                    int
-	Samples                   []Sample
-}
-
-func (r *Runtime) Plan(ctx context.Context, start, end time.Time, selection Selection, reserved []ReservedBatch, provider string, capacity *Capacity) (Batch, error) {
+// Plan returns the first missing batch between start and end. A CDS batch may
+// cover later whole months, up to until, within fieldLimit.
+func (r *Runtime) Plan(ctx context.Context, start, end, until time.Time, selection Selection, reserved []ReservedBatch, provider string, fieldLimit int) (Batch, error) {
 	var batch Batch
 	err := r.run(ctx, "plan", struct {
-		Start     string          `json:"start"`
-		End       string          `json:"end"`
-		Legacy    string          `json:"legacy"`
-		Selection Selection       `json:"selection"`
-		Reserved  []ReservedBatch `json:"reserved,omitempty"`
-		Provider  string          `json:"provider"`
-		Capacity  *Capacity       `json:"capacity,omitempty"`
-	}{start.Format(time.DateOnly), end.Format(time.DateOnly), r.Legacy, selection, reserved, provider, capacity}, &batch)
+		Start      string          `json:"start"`
+		End        string          `json:"end"`
+		Until      string          `json:"until"`
+		Legacy     string          `json:"legacy"`
+		Selection  Selection       `json:"selection"`
+		Reserved   []ReservedBatch `json:"reserved,omitempty"`
+		Provider   string          `json:"provider"`
+		FieldLimit int             `json:"field_limit"`
+	}{start.Format(time.DateOnly), end.Format(time.DateOnly), until.Format(time.DateOnly), r.Legacy, selection, reserved, provider, fieldLimit}, &batch)
 	return batch, err
 }
 

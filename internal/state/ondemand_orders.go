@@ -66,6 +66,11 @@ CREATE TABLE IF NOT EXISTS era5_cds_settings(
  id INTEGER PRIMARY KEY CHECK (id=1),
  queue_limit INTEGER NOT NULL CHECK (queue_limit BETWEEN 1 AND 8)
 );
+CREATE TABLE IF NOT EXISTS era5_cds_rejections(
+ collection_id TEXT PRIMARY KEY,
+ fields INTEGER NOT NULL CHECK (fields > 0),
+ rejected_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS era5_result_manifest(
  downloader_task_id INTEGER PRIMARY KEY,
  request_id INTEGER NOT NULL REFERENCES download_requests(id) ON DELETE CASCADE,

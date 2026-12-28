@@ -166,6 +166,15 @@ func defaultOrderTimes(source string, monthly bool) []string {
 }
 
 func PlanOrderPart(source, collection string, start, end time.Time, base map[string]json.RawMessage, process Process) (Submission, time.Time, error) {
+	return planOrderPart(source, collection, start, end, base, process, false)
+}
+
+// PlanERA5Archive keeps a daily archive batch of whole months in one request.
+func PlanERA5Archive(collection string, start, end time.Time, base map[string]json.RawMessage, process Process) (Submission, time.Time, error) {
+	return planOrderPart(ERA5, collection, start, end, base, process, schemaFor(process, "month").Type != "string")
+}
+
+func planOrderPart(source, collection string, start, end time.Time, base map[string]json.RawMessage, process Process, months bool) (Submission, time.Time, error) {
 	item, selection, err := parseOrder(source, collection, start, end, base)
 	if err != nil {
 		return Submission{}, time.Time{}, err
@@ -224,7 +233,7 @@ func PlanOrderPart(source, collection string, start, end time.Time, base map[str
 		put(key, value)
 	}
 
-	next, err := orderPartEnd(item, selection, start, end, source == ERA5 && schemaFor(process, "day").Type == "string")
+	next, err := orderPartEnd(item, selection, start, end, source == ERA5 && schemaFor(process, "day").Type == "string", months)
 	if err != nil {
 		return Submission{}, time.Time{}, err
 	}
@@ -238,20 +247,42 @@ func PlanOrderPart(source, collection string, start, end time.Time, base map[str
 				put(key, values)
 			}
 		}
-		putDate("year", []string{start.Format("2006")})
-		putDate("month", []string{start.Format("01")})
+		year, months, days := ERA5Dates(start, next)
+		putDate("year", year)
+		putDate("month", months)
 		if !monthly {
-			var days []string
-			for day := start; day.Before(next); day = day.AddDate(0, 0, 1) {
-				days = append(days, day.Format("02"))
-			}
 			putDate("day", days)
 		}
 	}
 	return Submission{CollectionID: collection, Inputs: inputs}, next, nil
 }
 
+// ERA5Dates lists the year, months and days CDS expands into a date range. CDS
+// drops dates that do not exist, so whole months can share days 1 to 31.
+func ERA5Dates(start, end time.Time) (year, months, days []string) {
+	for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
+		if month := day.Format("01"); !slices.Contains(months, month) {
+			months = append(months, month)
+		}
+		if value := day.Format("02"); !slices.Contains(days, value) {
+			days = append(days, value)
+		}
+	}
+	slices.Sort(days)
+	return []string{start.Format("2006")}, months, days
+}
+
+// ERA5WholeMonths counts complete calendar months in a range within one year.
+// It returns zero for any other range.
+func ERA5WholeMonths(start, end time.Time) int {
+	if start.Day() != 1 || end.Day() != 1 || !end.After(start) || end.After(time.Date(start.Year()+1, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		return 0
+	}
+	return 12*(end.Year()-start.Year()) + int(end.Month()-start.Month())
+}
+
 // ERA5ArchivePartEnd sizes a CDS batch without waiting for the live process schema.
+// Whole months chosen by the archive planner stay together.
 // The submitter still validates the schema before sending the request.
 func ERA5ArchivePartEnd(collection string, start, end time.Time, inputs map[string]json.RawMessage) (time.Time, error) {
 	item, selection, err := parseOrder(ERA5, collection, start, end, inputs)
@@ -261,10 +292,10 @@ func ERA5ArchivePartEnd(collection string, start, end time.Time, inputs map[stri
 	if len(selection.times) == 0 {
 		selection.times = defaultOrderTimes(ERA5, item.cadence == "monthly")
 	}
-	return orderPartEnd(item, selection, start, end, false)
+	return orderPartEnd(item, selection, start, end, false, true)
 }
 
-func orderPartEnd(item dataset, selection orderSelection, start, end time.Time, singleDay bool) (time.Time, error) {
+func orderPartEnd(item dataset, selection orderSelection, start, end time.Time, singleDay, wholeMonths bool) (time.Time, error) {
 	next := minDate(end, time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC))
 	if item.cadence != "monthly" {
 		fields := selection.fieldsPerDay(item.fieldsPerJob)
@@ -272,6 +303,9 @@ func orderPartEnd(item dataset, selection orderSelection, start, end time.Time, 
 			return time.Time{}, fmt.Errorf("%w: %s allows at most %d fields per request; reduce variables, levels or times", ErrInvalidRequest, item.id, item.fieldsPerJob)
 		}
 		days := item.fieldsPerJob / fields
+		if months := ERA5WholeMonths(start, end); wholeMonths && !singleDay && months > 1 && 31*months <= days {
+			return end, nil
+		}
 		if item.id == EAC4 {
 			volumeDays := int(camsTargetBatchBytes / 4 / int64(item.gridPoints(selection.area)) / int64(fields))
 			days = max(1, min(days, volumeDays))

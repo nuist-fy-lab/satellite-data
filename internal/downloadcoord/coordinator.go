@@ -32,6 +32,7 @@ type Coordinator struct {
 	downloader *downloader.Client
 	onDemand   OnDemandOrders
 	daily      *era5daily.Runtime
+	sizes      era5SizeCache
 	wg         sync.WaitGroup
 }
 

@@ -218,3 +218,23 @@ func TestCDSCostLimitClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestEstimateCostNeverCreatesAJob(t *testing.T) {
+	reply := `{"id":"size","cost":56544,"limit":60000}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/retrieve/v1/processes/reanalysis-era5-pressure-levels/costing" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer server.Close()
+	p := Provider{client: server.Client(), source: ERA5, base: server.URL}
+	submission := Submission{CollectionID: "era5:reanalysis-era5-pressure-levels", Inputs: map[string]json.RawMessage{"variable": json.RawMessage(`["geopotential"]`)}}
+	if got, err := p.EstimateCost(t.Context(), submission); err != nil || got != (Estimate{Cost: 56544, Limit: 60000}) {
+		t.Fatal(got, err)
+	}
+	reply = `{"detail":"changed"}`
+	if _, err := p.EstimateCost(t.Context(), submission); err == nil {
+		t.Fatal("accepted an estimate without a limit")
+	}
+}

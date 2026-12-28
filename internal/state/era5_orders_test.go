@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -177,10 +178,6 @@ func TestERA5CDSQueueLimitPersistsAcrossRestart(t *testing.T) {
 	status, err := s.ERA5PipelineStatus(t.Context(), "")
 	if err != nil || status.CDSQueueLimit != 3 || status.CDSLimit != 4 {
 		t.Fatal(status, err)
-	}
-	capacity, err := s.ERA5Capacity(t.Context(), era5daily.PressureCollection)
-	if err != nil || capacity.QueueLimit != 3 || capacity.UpstreamLimit != 4 {
-		t.Fatal(capacity, err)
 	}
 }
 
@@ -662,46 +659,100 @@ func TestERA5CalendarActivityScope(t *testing.T) {
 	check("", end, 0)
 }
 
-func TestERA5CapacityAcrossYears(t *testing.T) {
+func TestERA5RequestSizes(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	ctx := t.Context()
-	inputs := map[string]json.RawMessage{era5daily.Mode: json.RawMessage("true"), "variable": json.RawMessage(`["specific_humidity","temperature"]`), "pressure_level": json.RawMessage(`["100","200"]`), "time": json.RawMessage(`["00:00","12:00"]`), "area": json.RawMessage(`[90,-180,-90,179.75]`), "data_format": json.RawMessage(`"grib"`)}
-	var testOrder int64
-	for _, year := range []int{2024, 2025} {
-		start := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
-		order, err := s.EnqueueERA5Order(ctx, era5daily.PressureCollection, start, start.AddDate(1, 0, 0), inputs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if year == 2025 {
-			break
-		}
-		testOrder = order.ID
-		raw, _ := json.Marshal(inputs)
-		if _, err = s.writer.ExecContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage,submitted_at,running_at,ready_at,download_started_at,download_finished_at,archived_at) VALUES(?,?,?,?,'done',?,?,?,?,?,?)`, order.ID, formatTime(start), formatTime(start.AddDate(0, 0, 2)), string(raw), formatTime(start), formatTime(start.Add(time.Hour)), formatTime(start.Add(time.Hour+5*time.Second)), formatTime(start.Add(2*time.Hour)), formatTime(start.Add(2*time.Hour+8*time.Second)), formatTime(start.Add(2*time.Hour+11*time.Second))); err != nil {
-			t.Fatal(err)
-		}
+	start := time.Date(2025, 9, 1, 0, 0, 0, 0, time.UTC)
+	inputs := func(format, variables string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{era5daily.Mode: json.RawMessage("true"), "variable": json.RawMessage(variables), "pressure_level": json.RawMessage(`["500","850"]`), "area": json.RawMessage(`[90,-180,-90,179.75]`), "data_format": json.RawMessage(format)}
 	}
-	c, err := s.ERA5Capacity(ctx, era5daily.PressureCollection)
-	if err != nil || c.Months != 24 || len(c.Samples) != 1 || c.Samples[0] != (era5daily.Sample{Fields: 16, Queue: 3600, Process: 5, Download: 8, Archive: 3}) {
-		t.Fatal(c, err)
-	}
-	if _, err := s.writer.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='upstream_running',ready_at='' WHERE request_id=?`, testOrder); err != nil {
+	order, err := s.EnqueueERA5Order(ctx, era5daily.PressureCollection, start, start.AddDate(0, 4, 0), inputs(`"grib"`, `["geopotential"]`))
+	if err != nil {
 		t.Fatal(err)
 	}
-	c, err = s.ERA5Capacity(ctx, era5daily.PressureCollection)
-	if err != nil || len(c.Samples) != 0 || len(c.Running) != 1 || c.Running[0].Fields != 16 || c.Running[0].Elapsed <= 0 || c.Running[0].Queue != 3600 {
-		t.Fatal(c, err)
+	insert := func(stage, job, format, variables string, end time.Time) ERA5Batch {
+		t.Helper()
+		b := ERA5Batch{Order: order}
+		b.Start, b.End, b.Submission.Inputs = start, end, inputs(format, variables)
+		raw, _ := json.Marshal(b.Submission.Inputs)
+		if err := s.writer.QueryRowContext(ctx, `INSERT INTO era5_daily_batches(request_id,start_ts,end_ts,inputs_json,stage,job_id,claimed) VALUES(?,?,?,?,?,?,1) RETURNING id`,
+			order.ID, formatTime(start), formatTime(end), string(raw), stage, job).Scan(&b.ID); err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
-	if _, err := s.writer.ExecContext(ctx, `UPDATE era5_daily_batches SET stage='upstream_queued',running_at='' WHERE request_id=?`, testOrder); err != nil {
+	check := func(want ERA5RequestSizes) {
+		t.Helper()
+		if got, err := s.ERA5RequestSizes(ctx, era5daily.PressureCollection); err != nil || got != want {
+			t.Fatal(got, want, err)
+		}
+	}
+	check(ERA5RequestSizes{})
+	month := start.AddDate(0, 1, 0)
+	insert("upstream_queued", "a", `"grib"`, `["geopotential"]`, month)
+	insert("failed", "b", `"grib"`, `["geopotential","temperature"]`, month)
+	insert("done", "c", `"netcdf"`, `["geopotential","temperature"]`, month)
+	insert("pending", "", `"grib"`, `["geopotential","temperature"]`, month)
+	check(ERA5RequestSizes{Accepted: 30 * 24 * 2})
+
+	// A size found locally is not a CDS rejection.
+	local := insert("submitting", "", `"grib"`, `["geopotential"]`, start.AddDate(0, 4, 0))
+	if err := s.SplitOversizedERA5Batch(ctx, &local); err != nil {
 		t.Fatal(err)
 	}
-	c, err = s.ERA5Capacity(ctx, era5daily.PressureCollection)
-	if err != nil || c.QueueLimit != 2 || c.UpstreamLimit != 3 || len(c.Running) != 0 || len(c.Queued) != 1 || c.Queued[0].Fields != 16 || c.Queued[0].Elapsed <= 0 {
-		t.Fatal(c, err)
+	check(ERA5RequestSizes{Accepted: 1440})
+	if !local.Start.Equal(start) || !local.End.Equal(start.AddDate(0, 2, 0)) || string(local.Submission.Inputs["month"]) != `["09","10"]` {
+		t.Fatal(local)
 	}
+	var end, raw, stage string
+	if err := s.db.QueryRowContext(ctx, `SELECT end_ts,inputs_json,stage FROM era5_daily_batches WHERE start_ts=?`, formatTime(start.AddDate(0, 2, 0))).Scan(&end, &raw, &stage); err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		t.Fatal(err)
+	}
+	second := map[string][]string{}
+	for _, key := range []string{"year", "month", "day"} {
+		var values []string
+		if err := json.Unmarshal(fields[key], &values); err != nil {
+			t.Fatal(err)
+		}
+		second[key] = values
+	}
+	if end != formatTime(start.AddDate(0, 4, 0)) || stage != "cds_wait" || strings.Join(second["year"], ",") != "2025" || strings.Join(second["month"], ",") != "11,12" || len(second["day"]) != 31 {
+		t.Fatal(end, stage, second)
+	}
+
+	big := insert("submitting", "", `"grib"`, `["geopotential","temperature","divergence"]`, month)
+	if err := s.SplitRejectedERA5Batch(ctx, &big); err != nil {
+		t.Fatal(err)
+	}
+	check(ERA5RequestSizes{Accepted: 1440, Rejected: 4320})
+	small := insert("submitting", "", `"grib"`, `["geopotential","temperature"]`, month)
+	if err := s.SplitRejectedERA5Batch(ctx, &small); err != nil {
+		t.Fatal(err)
+	}
+	check(ERA5RequestSizes{Accepted: 1440, Rejected: 2880})
+	again := insert("submitting", "", `"grib"`, `["geopotential","temperature","divergence"]`, month)
+	if err := s.SplitRejectedERA5Batch(ctx, &again); err != nil {
+		t.Fatal(err)
+	}
+	check(ERA5RequestSizes{Accepted: 1440, Rejected: 2880})
+	if other, err := s.ERA5RequestSizes(ctx, era5daily.SingleCollection); err != nil || other != (ERA5RequestSizes{}) {
+		t.Fatal(other, err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `UPDATE era5_cds_rejections SET rejected_at=?`, formatTime(time.Now().AddDate(0, 0, -31))); err != nil {
+		t.Fatal(err)
+	}
+	check(ERA5RequestSizes{Accepted: 1440})
+	stale := insert("submitting", "", `"grib"`, `["geopotential","temperature","divergence"]`, month)
+	if err := s.SplitRejectedERA5Batch(ctx, &stale); err != nil {
+		t.Fatal(err)
+	}
+	check(ERA5RequestSizes{Accepted: 1440, Rejected: 4320})
 }
