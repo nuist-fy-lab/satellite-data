@@ -112,7 +112,6 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 			} `json:"time_profile"`
 			VersionAlternatives []collectionVersion `json:"version_alternatives"`
 			CollectionFamily    string              `json:"collection_family"`
-			SharedAssetFamily   string              `json:"shared_asset_family"`
 			ProcessingBaselines []string            `json:"processing_baselines"`
 			ProcessingVersions  []string            `json:"processing_versions"`
 		} `json:"products"`
@@ -152,7 +151,7 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 				t.Fatalf("collection7 lost collection6.1 alternative: %+v", item)
 			}
 		case earthcareCalVal, earthcareCommissioning, earthcareOpen:
-			if item.CollectionFamily != "EarthCAREL2:AC__TC__2B" || item.SharedAssetFamily != item.CollectionFamily || len(item.VersionAlternatives) != 2 {
+			if item.CollectionFamily != "EarthCAREL2:AC__TC__2B" || len(item.VersionAlternatives) != 2 {
 				t.Fatalf("ESA access collection grouped incorrectly: %+v", item)
 			}
 			for _, alternative := range item.VersionAlternatives {
@@ -161,7 +160,7 @@ func TestDownloadCatalogueExposesDatedModesAndVersionAlternatives(t *testing.T) 
 				}
 			}
 		case earthcareJAXA:
-			if item.CollectionFamily != "" || item.SharedAssetFamily != "" || len(item.VersionAlternatives) != 0 {
+			if item.CollectionFamily != "" || len(item.VersionAlternatives) != 0 {
 				t.Fatalf("JAXA product was linked to ESA collections: %+v", item)
 			}
 		default:

@@ -6,31 +6,58 @@ import vm from 'node:vm';
 const app = (await readFile(new URL('./static/app.js', import.meta.url), 'utf8')).replace(/\nboot\(\);\s*$/, '\n');
 const css = await readFile(new URL('./static/styles.css', import.meta.url), 'utf8');
 
-test('grouped EarthCARE collections keep source and baseline choices in the order', async () => {
+test('EarthCARE lists open collections until another collection is picked', async () => {
   const h = harness();
-  const calval = 'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B';
-  const commissioning = 'earthcare:EarthCAREL2Products_MAAP:AC__TC__2B';
-  h.run(`state.downloads.catalog=[
-    {product_key:'${commissioning}',source_id:'earthcare',satellite:'EarthCARE',data_type:'AC__TC__2B',version:'2.0',
-     collection_family:'EarthCAREL2:AC__TC__2B',metadata:{access_class:'commissioning'},time_profile:{kind:'observation'}},
-    {product_key:'${calval}',source_id:'earthcare',satellite:'EarthCARE',data_type:'AC__TC__2B',version:'2.0',
-     collection_family:'EarthCAREL2:AC__TC__2B',metadata:{access_class:'calval'},processing_baselines:['BC'],time_profile:{kind:'observation'}},
-    {product_key:'modis:c61',data_type:'MYD03',version:'6.1',version_alternatives:[{product_key:'modis:c7'}]},
-    {product_key:'modis:c7',data_type:'MYD03',version:'7',version_alternatives:[{product_key:'modis:c61'}]},
-  ];renderDownloadSelection();`);
+  const key = series => 'earthcare:' + series + ':AC__TC__2B';
+  const open = key('EarthCAREL2Validated_MAAP'), calval = key('EarthCAREL2InstChecked_MAAP'), commissioning = key('EarthCAREL2Products_MAAP');
+  h.run(`const ec = {source_id:'earthcare',satellite:'EarthCARE',data_type:'AC__TC__2B',version:'2.0',
+      collection_family:'EarthCAREL2:AC__TC__2B',processing_baselines:['BC'],time_profile:{kind:'observation'}};
+    state.downloads.catalog=[
+      {...ec,product_key:'${commissioning}',metadata:{access_class:'commissioning'}},
+      {...ec,product_key:'${calval}',metadata:{access_class:'calval'}},
+      {...ec,product_key:'${open}',metadata:{access_class:'open'}},
+      {...ec,product_key:'earthcare:EarthCAREL2InstChecked_MAAP:CPR_APC_2A',data_type:'CPR_APC_2A',collection_family:'',metadata:{access_class:'calval'}},
+      {product_key:'modis:c61',data_type:'MYD03',version:'6.1',version_alternatives:[{product_key:'modis:c7'}]},
+      {product_key:'modis:c7',data_type:'MYD03',version:'7',version_alternatives:[{product_key:'modis:c61'}]},
+    ];refreshDownloadFilters();`);
+  const results = () => h.element('#dl-product-results').innerHTML;
+  const collections = values => {
+    h.run(`state.downloads.filters.collection=new Set(${JSON.stringify(values)})`);
+    h.context.refreshDownloadFilters();
+  };
   assert.equal(h.element('#dl-filtered-count').textContent, '2');
-  assert.match(h.element('#dl-product-results').innerHTML, /Cal\/Val/);
-  assert.match(h.element('#dl-product-results').innerHTML, /Commissioning/);
-  assert.match(h.element('#dl-product-results').innerHTML, /版本 6\.1/);
+  assert.match(results(), /data-download-product="earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B".*公开集合/);
+  assert.doesNotMatch(results(), /Cal\/Val|Commissioning/);
+  assert.match(results(), /版本 6\.1/);
+  // The other collections stay available as choices.
+  const filters = h.element('#dl-filters').innerHTML;
+  assert.match(filters, /访问集合：公开集合".*>仅公开集合<.*value="EarthCAREL2InstChecked_MAAP".*Cal\/Val.*value="EarthCAREL2Products_MAAP".*Commissioning/);
+  assert.doesNotMatch(filters, /CPR_APC_2A/);
+  h.element('#dl-search').value = 'CPR_APC_2A';
+  h.context.renderDownloadSelection();
+  assert.match(results(), /公开集合中没有匹配的产品/);
+  collections(['EarthCAREL2InstChecked_MAAP']);
+  assert.match(results(), /data-download-product="earthcare:EarthCAREL2InstChecked_MAAP:CPR_APC_2A"/);
+  h.element('#dl-search').value = '';
+
+  collections(['EarthCAREL2InstChecked_MAAP', 'EarthCAREL2Products_MAAP', 'EarthCAREL2Validated_MAAP']);
+  assert.match(results(), /download-product-family-summary.*3 个集合/);
+  collections([]);
   h.context.selectDownloadResults(true);
-  assert.deepEqual([...h.run('state.downloads.selectedProducts')], [calval, 'modis:c61', 'modis:c7']);
+  assert.deepEqual([...h.run('state.downloads.selectedProducts')].sort(), [open, 'modis:c61', 'modis:c7']);
   h.context.selectDownloadProduct('modis:c61', false);
   h.context.selectDownloadProduct('modis:c7', false);
-  h.context.changeDownloadProductOption(calval, 'related-collections', '', true);
-  h.context.changeDownloadProductOption(calval, 'processing-baseline', 'BC');
+
+  // An order reads only the open collection unless the user widens it.
   h.element('#dl-start').value = h.element('#dl-end').value = '2026-07-12';
+  h.context.changeDownloadProductOption(open, 'processing-baseline', 'BC');
   await h.context.submitDownload({preventDefault() {}});
-  const option = h.run(`state.downloads.confirmation.payload.options['${calval}']`);
+  assert.equal(h.run(`state.downloads.confirmation.payload.options['${open}'].related_collections`), undefined);
+  assert.match(h.element('#dl-selected-products').innerHTML, /同时查找 Cal\/Val 和 Commissioning 集合/);
+  h.context.closeDownloadConfirmation();
+  h.context.changeDownloadProductOption(open, 'related-collections', '', true);
+  await h.context.submitDownload({preventDefault() {}});
+  const option = h.run(`state.downloads.confirmation.payload.options['${open}']`);
   assert.equal(option.related_collections, true);
   assert.equal(option.baseline_mode, 'uniform');
   assert.deepEqual([...option.processing_baselines], ['BC']);
@@ -38,35 +65,17 @@ test('grouped EarthCARE collections keep source and baseline choices in the orde
   assert.match(option.baseline_revision, /^rev-uniform-BC-/);
 });
 
-test('verified EarthCARE access aliases share one card but CALIPSO releases remain selectable', async () => {
+test('CALIPSO releases remain selectable in one group', () => {
   const h = harness();
-  h.run(`const alias = {source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',
-      collection_family:'EarthCAREL2:AC__TC__2B',shared_asset_family:'EarthCAREL2:AC__TC__2B',time_profile:{kind:'observation'}};
-    const release = {source_id:'calipso',satellite:'CALIPSO',instrument:'CALIPSO',level:'L2',data_type:'CER_CCCM_Aqua-FM3-MODIS-CAL-CS'};
+  h.run(`const release = {source_id:'calipso',satellite:'CALIPSO',instrument:'CALIPSO',level:'L2',data_type:'CER_CCCM_Aqua-FM3-MODIS-CAL-CS'};
     state.downloads.catalog=[
-      {...alias,product_key:'earthcare:calval',version:'2.0',display_name:'EarthCARE ESA L2 Products for Cal/Val Users · AC__TC__2B',metadata:{access_class:'calval'}},
-      {...alias,product_key:'earthcare:open',version:'4.0',display_name:'EarthCARE ESA L2 Products · AC__TC__2B',metadata:{access_class:'open'}},
       {...release,product_key:'calipso:d1',version:'RelD1',display_name:'CCCM Merged Release D1',version_alternatives:[{product_key:'calipso:d2',version:'RelD2'}]},
       {...release,product_key:'calipso:d2',version:'RelD2',display_name:'CCCM Merged Release D2',version_alternatives:[{product_key:'calipso:d1',version:'RelD1'}]},
     ];renderDownloadSelection();`);
-  const html = h.element('#dl-product-results').innerHTML;
-  assert.equal(h.element('#dl-filtered-count').textContent, '2');
-  assert.match(html, /data-download-product="earthcare:open"/);
-  assert.doesNotMatch(html, /earthcare:calval|data-download-family="EarthCAREL2|目录版本|4\.0/);
-  assert.match(html, /EarthCARE ESA L2 Products · AC__TC__2B/);
-  assert.match(html, /download-product-family-summary.*2 个版本.*CCCM Merged.*版本 RelD1.*CCCM Merged Release D1.*版本 RelD2.*CCCM Merged Release D2/);
-  h.context.selectDownloadProduct('earthcare:open', true);
-  h.element('#dl-search').value = 'Cal/Val';
-  h.context.renderDownloadSelection();
-  assert.match(h.element('#dl-product-results').innerHTML, /data-download-product="earthcare:open" checked/);
-  h.context.selectDownloadResults(false);
-  assert.equal(h.run('state.downloads.selectedProducts.size'), 0);
-  h.element('#dl-search').value = '';
-  h.context.selectDownloadProduct('earthcare:open', true);
-  assert.doesNotMatch(h.element('#dl-selected-products').innerHTML, /data-option-field="related-collections"/);
-  h.element('#dl-start').value = h.element('#dl-end').value = '2026-07-12';
-  await h.context.submitDownload({preventDefault() {}});
-  assert.equal(h.run("state.downloads.confirmation.payload.options['earthcare:open'].related_collections"), true);
+  assert.equal(h.element('#dl-filtered-count').textContent, '1');
+  assert.match(h.element('#dl-product-results').innerHTML, /download-product-family-summary.*2 个版本.*CCCM Merged.*版本 RelD1.*CCCM Merged Release D1.*版本 RelD2.*CCCM Merged Release D2/);
+  h.context.selectDownloadResults(true);
+  assert.equal(h.run('state.downloads.selectedProducts.size'), 2);
 });
 
 test('EarthCARE filters keep distributor, collection and file processing version independent', async () => {
@@ -76,7 +85,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
   const jaxa = 'earthcare:GPortal:AC__TC__2B';
   h.run(`offlineDistributors.clear();
     const product = {source_id:'earthcare', satellite:'EarthCARE', data_type:'AC__TC__2B', time_profile:{kind:'observation'}};
-    const maap = {...product, collection_family:'EarthCAREL2:AC__TC__2B', shared_asset_family:'EarthCAREL2:AC__TC__2B'};
+    const maap = {...product, collection_family:'EarthCAREL2:AC__TC__2B'};
     state.downloads.catalog=[
       {...maap, product_key:'${open}', version:'4.0', processing_baselines:['BD'], metadata:{distributor:'ESA MAAP', access_class:'open'}},
       {...maap, product_key:'${calval}', version:'2.0', processing_baselines:['CB'], metadata:{distributor:'ESA MAAP', access_class:'calval'}},
@@ -84,6 +93,9 @@ test('EarthCARE filters keep distributor, collection and file processing version
     ];
     state.downloads.filters.source=new Set(['earthcare']);`);
   h.context.changeDownloadDistributor('');
+  const all = "state.downloads.filters.collection=new Set(['EarthCAREL2Validated_MAAP','EarthCAREL2InstChecked_MAAP','16042001']);";
+  h.run(all);
+  h.context.refreshDownloadFilters();
   const filters = h.element('#dl-filters').innerHTML;
   assert.match(filters, /分发渠道.*ESA MAAP.*JAXA G-Portal/);
   assert.match(filters, /访问集合.*16042001.*Cal\/Val（EarthCAREL2InstChecked_MAAP）/);
@@ -103,6 +115,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [calval]);
   assert.match(h.element('#dl-product-results').innerHTML, /data-download-product="earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B".*Cal\/Val/);
   assert.doesNotMatch(h.element('#dl-product-results').innerHTML, /EarthCAREL2Validated_MAAP/);
+  h.context.selectDownloadProduct(open, false);
   h.context.selectDownloadResults(true);
   assert.deepEqual([...h.run('state.downloads.selectedProducts')], [calval]);
   // Selecting under a catalog baseline filter must NOT override the order mode from latest.

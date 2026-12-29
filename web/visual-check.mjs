@@ -234,6 +234,7 @@ window.earthcareFilterLayoutFixture = function() {
   const product = {source_id:'earthcare',satellite:'EarthCARE',instrument:'Synergy',level:'L2B',data_type:'AC__TC__2B',time_profile:{kind:'observation'}};
   state.downloads.catalog = [
     {...product,product_key:'earthcare:EarthCAREL2InstChecked_MAAP:AC__TC__2B',version:'2.0',processing_baselines:['BD'],metadata:{access_class:'calval'}},
+    {...product,product_key:'earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B',version:'4.0',processing_baselines:['BD'],metadata:{access_class:'open'}},
     {...product,product_key:'earthcare:GPortal:AC__TC__2B',processing_versions:['vCb'],metadata:{official_id:'16042001'}},
   ];
   state.downloads.filters = {source:new Set(['earthcare'])};
