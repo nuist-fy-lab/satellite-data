@@ -86,7 +86,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
   h.context.changeDownloadDistributor('');
   const filters = h.element('#dl-filters').innerHTML;
   assert.match(filters, /分发渠道.*ESA MAAP.*JAXA G-Portal/);
-  assert.match(filters, /访问集合.*16042001.*Cal\/Val · EarthCAREL2InstChecked_MAAP/);
+  assert.match(filters, /访问集合.*16042001.*Cal\/Val（EarthCAREL2InstChecked_MAAP）/);
   assert.match(filters, /目录版本.*value="2\.0".*value="4\.0"/);
   assert.match(filters, /可用基线<\/span><button[^>]*aria-haspopup="dialog"[^>]*data-maap-key=""/);
   assert.match(filters, /处理版本<select[^>]*>.*value="vCb"/);
@@ -122,12 +122,12 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.deepEqual([...options.processing_baselines], ['CB']);
   assert.equal(options.processing_baseline, undefined);
   assert.equal(options.related_collections, undefined);
-  assert.match(h.element('#dl-confirm-summary').innerHTML, /ESA MAAP · Cal\/Val · EarthCAREL2InstChecked_MAAP/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /ESA MAAP Cal\/Val（EarthCAREL2InstChecked_MAAP）/);
   assert.match(h.element('#dl-confirm-summary').innerHTML, /统一基线.*CB/);
   assert.match(h.context.downloadTaskDetails({downloads:[{source_id:'earthcare',collection_id:calval,
-    selection:options}]}), /ESA MAAP · Cal\/Val · 统一基线 CB/);
+    selection:options}]}), /ESA MAAP<\/span><span>Cal\/Val<\/span><span>统一基线 CB/);
   assert.match(h.context.downloadTaskDetails({downloads:[{source_id:'earthcare',collection_id:calval,
-    selection:{processing_baseline:'CB'}}]}), /ESA MAAP · Cal\/Val · 处理基线 CB/);
+    selection:{processing_baseline:'CB'}}]}), /ESA MAAP<\/span><span>Cal\/Val<\/span><span>处理基线 CB/);
   h.run("state.downloads.filters.distributor=new Set(['JAXA G-Portal']);");
   h.context.refreshDownloadFilters();
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [jaxa]);
@@ -633,7 +633,7 @@ test('queue and product renderers expose native keyboard-operable expanders', ()
   assert.match(queue,/<button[^>]+aria-expanded="false"/);
   const product=h.context.downloadProductOptions({product_key:'x',time_profile:{kind:'observation'}});
   assert.match(product,/<details[^>]*>[\s\S]*<summary>/);
-  assert.match(product,/展开设置/);
+  assert.match(product,/<details[^>]*><summary><span class="download-options-heading">/);
   assert.match(css,/\.download-queue-toggle[^{}]*\{[^}]*\}/);
 });
 
@@ -648,7 +648,10 @@ test('file progress uses queued assets as the total for completed and in-flight 
     const html = h.context.downloadTaskDetails({
       assets_queued: total, files_done: done, files_failed: failed, files_waiting_auth: waitingAuth,
     });
-    assert.ok(html.includes(`已发现 ${total} · 已完成 ${done}`));
+    const counts = h.context.downloadQueueCounts({assets_queued: total, files_done: done, files_failed: failed, files_waiting_auth: waitingAuth});
+    assert.ok(counts.includes(`${done.toLocaleString('en-US')} / ${total.toLocaleString('en-US')} 个文件`));
+    assert.equal(counts.includes('失败 '), failed > 0);
+    assert.equal(counts.includes('待授权 '), waitingAuth > 0);
     assert.ok(html.includes(`<progress class="download-task-progress" aria-label="文件归档进度" value="${done}" max="${total}"></progress>`));
   }
   assert.doesNotMatch(h.context.downloadTaskDetails({assets_queued: 0, files_done: 0}), /<progress\b/);
@@ -664,7 +667,7 @@ test('legacy requests share paging and keep expansion separate from same-number 
   ],page:2,pages:2,total:32});
   const html=h.element('#download-tasks').innerHTML;
   assert.match(html,/data-queue-key="group:7"/);assert.match(html,/data-queue-key="legacy:7"/);
-  assert.match(html,/历史请求 #7/);assert.match(html,/传输中/);assert.match(html,/已发现 9 · 已完成 2/);
+  assert.match(html,/历史请求 #7/);assert.match(html,/传输中/);assert.match(html,/2 \/ 9 个文件/);
   assert.match(html,/download-queue-card expanded" data-queue-key="legacy:7"/);
   assert.doesNotMatch(html,/download-queue-card expanded" data-queue-key="group:7"/);
   assert.doesNotMatch(html,/href=|\/downloads\/batch/);
@@ -745,14 +748,13 @@ test('shared civil dates stay selected across zone changes while UTC periods sta
   assert.deepEqual(after.daily,before.daily);
 });
 
-test('incompatible shared controls are disabled and cannot alter independent selections', () => {
+test('incompatible shared controls are absent and cannot alter independent selections', () => {
   const h=harness();
   h.run(`state.downloads.catalog=[{product_key:'a',instrument:'ABI',time_profile:{kind:'scan',cadence_minutes:10},bands:[{number:2,wavelength:'0.64 µm',resolution:'0.5 km'}]},
     {product_key:'b',instrument:'AHI',time_profile:{kind:'scan',cadence_minutes:10},bands:[{number:2,wavelength:'0.51 µm',resolution:'1 km'}]}];
     state.downloads.selectedProducts=new Set(['a','b']);`);
   h.context.renderDownloadSelection();
-  assert.match(h.element('#dl-shared-options').innerHTML,/data-shared-option="mode"[^>]* disabled/);
-  assert.match(h.element('#dl-shared-options').innerHTML,/data-shared-option="band"[^>]* disabled/);
+  assert.equal(h.element('#dl-shared-options').innerHTML,'');
   h.context.changeSharedDownloadOption('mode','custom');
   h.context.changeSharedDownloadOption('band','2');
   assert.equal(h.run("downloadSettings(state.downloads.catalog[0]).mode"),'all');
@@ -767,7 +769,7 @@ test('rendering omits absent metadata and uses the chosen band resolution', () =
   const rendered=h.run('downloadProductRow(state.downloads.catalog[0],true)');
   assert.match(rendered,/标称分辨率：0\.5 km/);
   assert.doesNotMatch(rendered,/版本：|区域：|未知|__not_applicable/);
-  assert.match(rendered,/展开设置/);
+  assert.match(rendered,/时间与波段/);
 });
 
 test('download egress summarizes activity and both rates by source and route kind', () => {
@@ -934,7 +936,7 @@ test('MAAP uniform multi-select warns on missing, empty, and unknown segments an
   assert.match(card, /seg-empty/);
   assert.match(card, /seg-partial/);
   assert.match(card, /seg-unknown/);
-  assert.match(card, /绝不自动补其他基线/);
+  assert.match(card, /缺失时段不会用其他基线补上/);
   assert.match(card, /未收录/);
 
   await h.context.submitDownload({preventDefault(){}});
@@ -943,7 +945,7 @@ test('MAAP uniform multi-select warns on missing, empty, and unknown segments an
   assert.deepEqual([...opt.processing_baselines], ['AA','BA','BC','BD']);
   assert.equal(opt.processing_baseline, undefined);
   assert.equal(opt.baseline_revision, 'rev-gap-1');
-  assert.match(h.element('#dl-confirm-summary').innerHTML, /绝不自动补其他基线/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /缺失时段不会用其他基线补上/);
 });
 
 test('MAAP stable mode follows reviewed principles and omits processing_baselines', async () => {
@@ -956,8 +958,8 @@ test('MAAP stable mode follows reviewed principles and omits processing_baseline
   h.context.setMAAPProductBaseline(key, {mode:'stable'});
   await new Promise(resolve => setImmediate(resolve));
   const card = h.element('#dl-selected-products').innerHTML;
-  assert.match(card, /稳定业务 · 人工审核推荐/);
-  assert.match(card, /科学质量优先 · 推荐表人工审核 · 绝不自动换版/);
+  assert.match(card, /稳定业务/);
+  assert.match(card, /人工审核于 2026-12-27/);
   assert.match(card, /2026-12-27/);
   assert.doesNotMatch(card, /60\s*天/);
   assert.equal(h.previewRequests[0].processing_baselines, undefined);
@@ -968,7 +970,7 @@ test('MAAP stable mode follows reviewed principles and omits processing_baseline
   assert.equal(opt.processing_baselines, undefined);
   assert.equal(opt.processing_baseline, undefined);
   assert.equal(opt.baseline_gap_action, undefined);
-  assert.match(h.element('#dl-confirm-summary').innerHTML, /科学质量优先 · 推荐表人工审核 · 绝不自动换版/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /人工审核于 2026-12-27/);
   assert.match(h.context.downloadTaskDetails({downloads:[{source_id:'earthcare',collection_id:key,
     selection:{baseline_mode:'stable',processing_baselines:['BC','BD'],baseline_gap_action:'skip'}}]}), /稳定业务 BC → BD（缺失跳过）/);
 });
@@ -1035,7 +1037,7 @@ test('MAAP migrates legacy single-select processingBaseline state without sendin
   assert.equal(cfg.mode, 'uniform');
   assert.deepEqual([...cfg.validBaselines], ['BC']);
   assert.equal(cfg.legacy, true);
-  assert.match(h.context.maapProductGuide(product, h.context.downloadSettings(product)), /已按旧单选迁移为统一基线/);
+  assert.match(h.context.maapProductGuide(product, h.context.downloadSettings(product)), /原来的单选基线已改为统一基线/);
   await h.context.submitDownload({preventDefault(){}});
   const opt = h.run(`state.downloads.confirmation.payload.options['${key}']`);
   assert.equal(opt.baseline_mode, 'uniform');
@@ -1056,7 +1058,7 @@ test('MAAP batch dialog configures multiple selected products and validates comp
   h.context.renderDownloadSelection();
   const batchBar = h.element('#dl-maap-batch');
   assert.equal(batchBar.hidden, false);
-  assert.match(batchBar.innerHTML, /MAAP 基线 · 2 个产品/);
+  assert.match(batchBar.innerHTML, /2 个 MAAP 产品/);
   assert.match(batchBar.innerHTML, /批量配置基线/);
 
   const modeCards = h.element('#maap-mode-cards');
@@ -1113,7 +1115,7 @@ test('MAAP estimate response can enrich confirmation preview and baseline_revisi
   h.element('#dl-end').value = '2025-11-19';
   await h.context.submitDownload({preventDefault(){}});
   assert.equal(h.run(`state.downloads.confirmation.payload.options['${key}'].baseline_revision`), 'rev-from-estimate');
-  assert.match(h.element('#dl-confirm-summary').innerHTML, /来自服务端预估/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /2025-11-18 ~ 2025-11-19 UTC · 基线 BC/);
 });
 
 test('MAAP historical and preview timelines label every segment, however short', () => {
@@ -1148,15 +1150,23 @@ test('MAAP historical and preview timelines label every segment, however short',
     ],
     warnings:[], revision:'r-short', reason:'含短片段与推测段',
   };
-  const full = h.context.renderMAAPSegmentedTimeline(preview, {mode:'latest'}, {interactive:true});
-  assert.doesNotMatch(full, /flex-grow/);
-  assert.match(full, /2025-12-29 ~ 2025-12-30 UTC<\/span><span class="maap-seg-chip seg-c1">BF</);
+  h.run(`maapFeed=${JSON.stringify({...feed, recommendations:{ATL_NOM_1B:{periods:[{from:'2024-07-25', code:'BA'}], evidence:'full'}}})}`);
+  preview.segments.push({start:'2026-01-01T00:00:00Z', end:'2026-01-02T00:00:00Z', baselines:['BA','BF'], missing:['CA']});
+  const full = h.context.renderMAAPSegmentedTimeline(preview, 'ATL_NOM_1B', {interactive:true});
+  const labels = html => [...html.matchAll(/data-maap-seg="\d+"[^>]*>(.*?)<\/button>/g)].map(m => m[1]);
+  assert.deepEqual(labels(full), ['<i class="stable">BA</i>', '<i class="older">BF</i>', '<i>CA?</i>',
+    '<i class="stable">BA</i><i class="older">BF</i>']);
+  assert.match(full, /2025-12-29 ~ 2025-12-30 UTC<\/span><span class="maap-seg-chip older">BF</);
+  assert.match(full, /基线 BA（稳定推荐）、BF（旧版） · 缺失 CA/);
   assert.match(full, /CA（推测）/);
   assert.match(full, /seg-unknown-inferred/);
-  const compact = h.context.renderMAAPSegmentedTimeline(preview, {mode:'latest'}, {compact:true});
-  assert.match(compact, /maap-seg-pills/);
-  assert.match(compact, /data-short-seg="1"[^>]*><i[^>]*><\/i><b>BF<\/b><span>2025-12-29 ~ 2025-12-30 UTC<\/span>/);
-  assert.match(compact, /CA（推测）/);
+  const compact = h.context.renderMAAPSegmentedTimeline(preview, 'ATL_NOM_1B', {compact:true});
+  assert.match(compact, /<i class="older">BF<\/i>/);
+  assert.match(compact, /title="2025-12-29 ~ 2025-12-30 UTC · 基线 BF（旧版）"/);
+  assert.doesNotMatch(compact, /maap-seg-rows/);
+  // Without the feed's history nothing is known about a baseline's standing.
+  h.run('maapFeed=undefined');
+  assert.match(h.context.renderMAAPSegmentedTimeline(preview, 'ATL_NOM_1B'), /<i class="plain">BA<\/i>/);
 });
 
 test('MAAP preview sends related_collections matching order and refreshes when toggled', async () => {

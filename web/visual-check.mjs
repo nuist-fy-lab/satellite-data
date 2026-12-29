@@ -251,6 +251,24 @@ window.earthcareFilterLayoutFixture = function() {
     const bars = [...document.querySelectorAll('#maap-chart button')];
     const shortFits = bars.length===2 && bars.every(bar=>bar.offsetWidth>=20 && bar.scrollWidth<=bar.offsetWidth) &&
       $('#maap-chart').scrollWidth<=$('#maap-chart').clientWidth+1;
+    // A two-year preview: one-day and mixed segments must still show their codes.
+    const probe = document.createElement('div');
+    probe.style.width = '270px';
+    probe.innerHTML = renderMAAPSegmentedTimeline({segments:[
+      ['2024-12-01','2026-06-01',['BA']],['2026-06-01','2026-06-02',['BA','BB']],['2026-06-02','2026-06-03',['BB']],
+      ['2026-06-03','2026-06-04',[]],['2026-06-04','2026-06-05',['BC']],['2026-06-05','2026-12-01',['BD']],
+    ].map(([start,end,baselines])=>({start:start+'T00:00:00Z',end:end+'T00:00:00Z',baselines,missing:[]}))}, 'AC__TC__2B', {interactive:true});
+    dialog.append(probe);
+    const segmentCodes = [...probe.querySelectorAll('.maap-seg i')].map(label=>{
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const text = range.getBoundingClientRect(), cell = label.getBoundingClientRect();
+      return getComputedStyle(label).visibility==='visible' && text.left>=cell.left-.5 && text.right<=cell.right+.5 &&
+        text.bottom<=cell.bottom+2 ? label.textContent : '';
+    }).join();
+    const segmentBar = probe.querySelector('.maap-seg-bar');
+    const segmentsFit = segmentBar.scrollWidth<=segmentBar.clientWidth+1 ? segmentCodes : 'overflow';
+    probe.remove();
     $('#maap-close').click();
     openMAAPPicker({dataset:{maapKey:state.downloads.catalog[0].product_key}});
     const help = $('#maap-rationale-toggle');
@@ -281,7 +299,7 @@ window.earthcareFilterLayoutFixture = function() {
     version.value = 'vCb';
     version.dispatchEvent(new Event('change', {bubbles:true}));
     return {width:box.width,right:box.right,viewport:innerWidth,
-      popup, shortFits, rationaleFits, collapsed, offline, maapFields, jaxaFields, focused:focus, version:$('#dl-earthcare-processing_version').value,
+      popup, shortFits, segmentsFit, rationaleFits, collapsed, offline, maapFields, jaxaFields, focused:focus, version:$('#dl-earthcare-processing_version').value,
       labels:[...holder.querySelectorAll('.download-filter-field')].map(field=>field.firstElementChild.textContent),
       products:filteredDownloadProducts().map(value=>value.product_key)};
   } finally {
@@ -308,8 +326,8 @@ window.downloadSharedFixture = function(compatible) {
   state.downloads.productOptions={};
   if(!compatible)second.instrument='AHI';
   refreshDownloadFilters();
-  return {time:document.querySelector('[data-shared-option="mode"]').disabled,
-    band:document.querySelector('[data-shared-option="band"]').disabled};
+  return {time:!!document.querySelector('[data-shared-option="mode"]'),
+    band:!!document.querySelector('[data-shared-option="band"]')};
 };
 window.inventoryFixture = async function() {
   const module=await import('/era5-inventory.js');
@@ -922,35 +940,33 @@ try {
       if (view === 'downloads-view') {
         const transfers = await driver.executeScript(`
           const list = document.querySelector('#download-providers');
-          const rows = [...list.querySelectorAll('.satellite-provider')];
-          const measure = row => {
-            const cells = [...row.children];
-            const boxes = cells.map(cell=>cell.getBoundingClientRect());
-            return {labels:cells.slice(1).map(cell=>cell.querySelector('b').textContent),
-              columns:boxes.map(box=>box.left),
-              oneLine:Math.max(...boxes.map(box=>box.top)) < Math.min(...boxes.map(box=>box.bottom)) && boxes.every(box=>box.height < 26),
+          const heads = [...list.querySelectorAll('thead th')];
+          const rows = [...list.querySelectorAll('tbody tr')];
+          const columns = heads.map(head=>head.getBoundingClientRect().left);
+          const layout = rows.map(row => {
+            const cells = [...row.children], boxes = cells.map(cell=>cell.getBoundingClientRect());
+            return {cells:cells.length,columns:boxes.map(box=>box.left),
+              oneLine:boxes.every(box=>box.height < 44),
               clipped:cells.filter(cell=>cell.scrollWidth > cell.clientWidth+1).map(cell=>cell.textContent)};
-          };
-          const layout = rows.map(measure);
+          });
           const narrow = list.scrollWidth > list.clientWidth;
           if (narrow) list.scrollLeft = 75;
           const before = list.scrollLeft;
           window.updateArchiveTransferFixture();
           const after = list.scrollLeft;
           list.scrollLeft = 0;
-          const earthcare = [...list.querySelectorAll('.satellite-provider:last-child .download-provider-chip')];
-          return {layout,narrow,before,after,rate:document.querySelector('#download-kpi-rate').textContent,
+          const value = label => list.querySelector('tbody tr:last-child').children[heads.findIndex(head=>head.textContent===label)].textContent;
+          return {layout,narrow,before,after,columns,
                   chartRate:document.querySelector('#download-chart-rate-now').textContent,
-                  providerRate:earthcare[0].textContent,archiveCapsule:earthcare[5].textContent};
+                  providerRate:value('速度'),archiveChecks:value('归档核销')};
         `);
         assert.equal(transfers.layout.length,2);
-        assert.deepEqual(transfers.layout[0].labels,transfers.layout[1].labels);
-        assert.deepEqual(transfers.layout[0].columns,transfers.layout[1].columns);
+        assert.ok(transfers.layout.every(row=>row.cells===11),JSON.stringify(transfers));
+        for (const row of transfers.layout) assert.deepEqual(row.columns,transfers.columns);
         assert.ok(transfers.layout.every(row=>row.oneLine&&!row.clipped.length),JSON.stringify(transfers));
-        assert.equal(transfers.rate,'4.0 MiB/s');
-        assert.equal(transfers.chartRate,transfers.rate);
-        assert.equal(transfers.providerRate,'速度3.0 MiB/s');
-        assert.equal(transfers.archiveCapsule,'归档核销3669');
+        assert.equal(transfers.chartRate,'4.0 MiB/s');
+        assert.equal(transfers.providerRate,'3.0 MiB/s');
+        assert.equal(transfers.archiveChecks,'3,669');
         if (width<550) assert.ok(transfers.narrow&&transfers.before>0);
         assert.equal(transfers.after,transfers.before);
         const filterLayout=await driver.executeScript('return window.downloadFilterLayoutFixture()');
@@ -970,6 +986,7 @@ try {
         assert.ok(['分发渠道','访问集合'].every(label=>earthcareFilters.labels.includes(label)), JSON.stringify(earthcareFilters));
         assert.deepEqual(earthcareFilters.popup,{timeline:true,open:true,codes:['','BD'],fits:true});
         assert.ok(earthcareFilters.shortFits && earthcareFilters.rationaleFits && earthcareFilters.collapsed,JSON.stringify(earthcareFilters));
+        assert.equal(earthcareFilters.segmentsFit,'BA,BA,BB,BB,空,BC,BD',JSON.stringify(earthcareFilters));
         assert.equal(earthcareFilters.focused,'JAXA G-Portal');
         assert.deepEqual(earthcareFilters.offline,{disabled:true,text:'JAXA G-Portal（暂时下线）'});
         const has=(fields,label)=>fields.some(text=>text.startsWith(label));
@@ -982,7 +999,7 @@ try {
           const checked=[...document.querySelectorAll('[data-download-product]:checked')].map(node=>node.dataset.downloadProduct);
           const panels=[...document.querySelectorAll('.download-product-panel')].map(node=>node.getBoundingClientRect());
           const row=$('.download-product-row'),rowBox=row.getBoundingClientRect();
-          return {checked,selected:$('#dl-selected-count').textContent,results:$('#dl-filtered-count').textContent,
+          return {checked,selected:$('#dl-basket-count').textContent,results:$('#dl-filtered-count').textContent,
             stacked:panels[1].top>=panels[0].bottom,aligned:Math.abs(panels[1].left-panels[0].left)<1,
             cardHeight:rowBox.height,fontSize:parseFloat(getComputedStyle($('.download-product-name')).fontSize),
             tagCount:row.querySelectorAll('.download-product-tag').length,
@@ -992,7 +1009,7 @@ try {
             legacy:!!document.querySelector('#dl-extra-products,#download-batches,#download-requests')};
         `);
         assert.equal(picker.checked.length,2);
-        assert.equal(picker.selected,'已选 2 个');
+        assert.equal(picker.selected,'2');
         assert.equal(picker.results,'3');
         assert.equal(picker.legacy,false);
         assert.equal(picker.stacked,true);
@@ -1013,7 +1030,7 @@ try {
           return selectors.map(selector=>{
             const node=document.querySelector(selector), style=getComputedStyle(node);
             const name=node.querySelector('.download-product-name'), tags=node.querySelector('.download-product-line');
-            return {design:[style.border,style.borderRadius,style.padding,getComputedStyle(name).fontSize],
+            return {design:[style.borderTopWidth,style.borderLeftWidth,style.borderRadius,style.padding,getComputedStyle(name).fontSize],
               nameBelow:name.getBoundingClientRect().top>=tags.getBoundingClientRect().bottom,
               clipped:name.scrollWidth>name.clientWidth+1};
           });
@@ -1054,7 +1071,7 @@ try {
           `);
           assert.ok(legacy.heights.every(height=>height<=40.1),JSON.stringify(legacy));
           assert.deepEqual(legacy.first,['false','true']);assert.deepEqual(legacy.second,['true','true']);assert.deepEqual(legacy.third,['true','false']);
-          assert.match(legacy.text,/历史请求 #7/);assert.match(legacy.text,/传输中/);assert.match(legacy.text,/已发现 9 · 已完成 2/);
+          assert.match(legacy.text,/历史请求 #7/);assert.match(legacy.text,/传输中/);assert.match(legacy.text,/2 \/ 9 个文件/);
           assert.deepEqual(legacy.fileProgress,{value:2,max:9,height:5});
           assert.equal(legacy.links,0);assert.equal(legacy.page,'第 2 / 2 页');
           await driver.executeScript("document.querySelector('#download-tasks').scrollIntoView({block:'center'})");
@@ -1080,7 +1097,7 @@ try {
             axis:[...document.querySelectorAll('#download-chart-rate .plot-time span')].map(node=>node.textContent)};
         `);
         assert.match(changed.request, /2027-01-01 04:00 BJT/);
-        assert.equal(changed.label, '统一开始日期（BJT）');
+        assert.equal(changed.label, '开始日期（BJT）');
         assert.deepEqual(changed.axis, initial.axis);
         const monitorChanged = await driver.executeScript(`
           const $=selector=>document.querySelector(selector);
@@ -1098,10 +1115,10 @@ try {
         `);
         const confirmation=await driver.executeScript('return window.downloadConfirmationFixture(true)');
         assert.equal(confirmation.open,true);
-        assert.match(confirmation.content,/GOES-18、Aqua/);
-        assert.match(confirmation.content,/产品清单 · 2 个/);
-        assert.match(confirmation.content,/约 500 MB · 官方样本/);
-        assert.equal(confirmation.estimate,'所选数据约 1 GB');
+        assert.match(confirmation.content,/GOES-18/);
+        assert.match(confirmation.content,/Aqua/);
+        assert.match(confirmation.content,/约 500 MB（官方样本）/);
+        assert.equal(confirmation.estimate,'约 1 GB');
         assert.equal(confirmation.ready,true);
         assert.ok(confirmation.left>=0&&confirmation.right<=confirmation.width+1,'task confirmation exceeds viewport');
         assert.ok(confirmation.scroll<=confirmation.client+1,'task confirmation has horizontal overflow');
@@ -1121,19 +1138,18 @@ try {
         const expander=await driver.executeScript(`
           const editor=document.querySelector('[data-download-options]');
           const button=editor.querySelector('summary');
-          const initial=getComputedStyle(editor.querySelector('.download-options-expand')).display;
           button.click();
-          const opened=editor.open && getComputedStyle(editor.querySelector('.download-options-collapse')).display!=='none';
-          button.click();return {initial,opened,closed:!editor.open};
+          const opened=editor.open;
+          button.click();return {opened,closed:!editor.open};
         `);
-        assert.notEqual(expander.initial,'none');assert.equal(expander.opened,true);assert.equal(expander.closed,true);
+        assert.equal(expander.opened,true);assert.equal(expander.closed,true);
         const temporal=await driver.executeScript('return window.downloadTemporalFixture()');
         assert.deepEqual(temporal.overflow,[],'product controls exceed card');
         assert.equal(temporal.periodClock,false);
         assert.equal(temporal.monthly,'select-one');assert.equal(temporal.observation,'datetime-local');
         await driver.executeScript("document.querySelector('#dl-selected-products').scrollIntoView({block:'start'})");
         await writeFile('dist/visual/download-product-options-'+width+'.png',Buffer.from(await viewportScreenshot(),'base64'));
-        assert.deepEqual(await driver.executeScript('return window.downloadSharedFixture(true)'),{time:false,band:false});
+        assert.deepEqual(await driver.executeScript('return window.downloadSharedFixture(true)'),{time:true,band:true});
         await driver.executeScript(`
           const band=document.querySelector('[data-shared-option="band"]');band.value='2';band.dispatchEvent(new Event('change',{bubbles:true}));
           const time=document.querySelector('[data-shared-option="mode"]');time.value='custom';time.dispatchEvent(new Event('change',{bubbles:true}));
@@ -1143,9 +1159,9 @@ try {
           }
         `);
         const shared=await driver.executeScript('return window.downloadConfirmationFixture(true)');
-        assert.equal(shared.open,true);assert.match(shared.content,/00:10 \/ 12:00/);assert.match(shared.content,/0.64 µm/);
+        assert.equal(shared.open,true);assert.match(shared.content,/00:10、12:00/);assert.match(shared.content,/0.64 µm/);
         await driver.executeScript('return window.downloadConfirmationFixture(false)');
-        assert.deepEqual(await driver.executeScript('return window.downloadSharedFixture(false)'),{time:true,band:true});
+        assert.deepEqual(await driver.executeScript('return window.downloadSharedFixture(false)'),{time:false,band:false});
         if (width === 390 || width === 1440) {
           await driver.executeScript('window.granuleFixtureSetup()');
           assert.match(await driver.executeScript('return document.querySelector(".download-granules [role=status]").textContent'),/正在查询/);

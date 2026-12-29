@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=68">
+  <link rel="stylesheet" href="/styles.css?v=69">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -382,92 +382,76 @@
       <header class="simple-header">
         <div class="brand-group">
           <div class="brand">下载任务</div>
-          <span class="live-pill" id="downloads-live-pill"><i></i><span id="downloads-live-text">实时同步</span></span>
-          <button type="button" class="icon-button guide-trigger" popovertarget="downloads-guide" aria-label="下载说明" title="下载说明"><svg class="icon" aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
-          <div id="downloads-guide" popover="auto" class="guide-popover">
-            <h4>下载调度说明</h4>
-            <p>队列、传输速率、重试和归档校验通过 SSE 增量实时同步；选择产品并指定日期后可一次提交自动调度。</p>
-          </div>
+          <span class="live-pill connected" id="downloads-live-pill"><i></i><span id="downloads-live-text">实时同步</span></span>
         </div>
-        <div class="download-head-actions"><label>任务时区<select id="download-timezone" aria-label="下载任务时区"><option value="UTC">UTC</option><option value="BJT">BJT</option></select></label><button id="refresh-downloads" type="button">刷新</button></div>
+        <div class="download-monitor-controls"><label>任务时区 <select id="download-timezone"><option value="UTC">UTC</option><option value="BJT">BJT</option></select></label><button id="refresh-downloads" type="button">刷新</button></div>
       </header>
       <section class="download-section">
         <h2>新建下载任务</h2>
         <form id="download-submit-form" class="download-submit-form">
           <div class="download-product-picker">
-            <div id="dl-guide" aria-label="创建下载任务">
-              <div class="dl-steps">
-                <button type="button" data-guide="0"><b>1</b>选择产品</button>
-                <button type="button" data-guide="1"><b>2</b>设置日期</button>
-                <button type="button" data-guide="2"><b>3</b>预览任务</button>
-              </div>
-              <div class="dl-direction"><span id="dl-next" role="status"></span><span id="dl-selected-count">已选 0 个</span></div>
-            </div>
             <search aria-label="筛选下载产品">
               <div class="download-product-search">
-                <label>搜索<input id="dl-search" type="search" placeholder="输入卫星、产品名称或代码，例如 AC__TC__2B" autocomplete="off"></label>
+                <input id="dl-search" type="search" aria-label="搜索产品" placeholder="搜索卫星、产品名称或代码，例如 AC__TC__2B" autocomplete="off">
                 <button id="dl-reset-filters" type="button">清空筛选</button>
               </div>
               <div id="dl-filters" class="download-product-filters"></div>
             </search>
             <div class="download-product-panels">
-              <section class="download-product-panel"><header><h3>筛选结果 <span id="dl-filtered-count">0</span></h3><label class="download-check-all"><input id="dl-select-results" type="checkbox">全选当前结果</label></header><div id="dl-product-results" class="download-product-results" aria-label="筛选结果"></div></section>
-              <section class="download-product-panel"><header><h3>已选产品 <span id="dl-basket-count">0</span></h3><div id="dl-shared-options" class="download-shared-options"></div><button id="dl-clear-selection" type="button">清空已选</button></header>
+              <section class="download-product-panel"><header><h3>可选产品 <span id="dl-filtered-count">0</span></h3><label class="download-check-all"><input id="dl-select-results" type="checkbox">全选</label></header><div id="dl-product-results" class="download-product-results" aria-label="可选产品"></div></section>
+              <section id="dl-selected-panel" class="download-product-panel" hidden><header><h3>已选产品 <span id="dl-basket-count">0</span></h3><div id="dl-shared-options" class="download-shared-options"></div><button id="dl-clear-selection" type="button">清空</button></header>
                 <div class="download-common-dates" aria-label="统一日期">
-                  <label>时间基准<select id="dl-timezone"><option value="UTC">UTC</option><option value="BJT">BJT</option></select></label>
-                  <label><span id="dl-start-label">统一开始日期（UTC）</span><input id="dl-start" type="date"></label>
-                  <label><span id="dl-end-label">统一结束日期（UTC，含当天）</span><input id="dl-end" type="date"></label>
+                  <label><span id="dl-start-label">开始日期（UTC）</span><input id="dl-start" type="date"></label>
+                  <label><span id="dl-end-label">结束日期（UTC，含当天）</span><input id="dl-end" type="date"></label>
                 </div>
                 <div id="dl-maap-batch" class="maap-batch-bar" hidden></div>
                 <div id="dl-selected-products" class="download-selected-products" aria-label="已选产品"></div>
               </section>
             </div>
           </div>
-          <div class="download-submit-actions"><span id="dl-submit-status" role="status"></span><button id="dl-submit" type="submit">预览下载任务</button></div>
+          <div class="download-submit-actions"><div><span id="dl-next" role="status"></span><span id="dl-submit-status" role="status"></span></div><button id="dl-submit" type="submit">预览下载任务</button></div>
         </form>
         <div id="dl-submit-result" class="download-submit-result hidden" role="status"></div>
         <dialog id="maap-picker" class="maap-picker" aria-labelledby="maap-title" aria-describedby="maap-context" closedby="any">
           <header>
-            <div><span id="maap-kicker" class="maap-kicker">EARTHCARE · ESA MAAP</span><h2 id="maap-title">配置处理基线</h2></div>
+            <h2 id="maap-title">配置处理基线</h2>
             <button type="button" id="maap-close" aria-label="关闭基线选择器">×</button>
           </header>
           <p id="maap-context"></p>
           <div class="maap-body">
-            <div id="maap-advice" class="dl-advice" hidden></div>
             <input id="maap-search" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="搜索产品代码或基线" aria-label="搜索产品代码或基线" hidden>
             <div id="maap-order-panel" class="maap-order-panel" hidden>
               <fieldset id="maap-mode-group" class="maap-modes">
                 <legend>
                   <span class="maap-mode-heading">
-                    <span>选择下载基线策略</span>
+                    <span>下载策略</span>
                     <button type="button" id="maap-rationale-toggle" aria-expanded="false" aria-controls="maap-rationale">
                       <svg class="icon" aria-hidden="true"><use href="/icons.svg#help"/></svg>推荐依据
                     </button>
                   </span>
                 </legend>
                 <section id="maap-rationale" aria-label="稳定业务推荐依据" hidden>
-                  <p>稳定业务按科学质量选择基线。每个分段从所列 UTC 观测日期起生效，官网新增版本需经人工审核才会纳入推荐。</p>
+                  <p>按科学质量选择，每段从所列 UTC 观测日期起生效。新版本经人工审核后才会纳入。</p>
                   <div id="maap-rationale-products"></div>
                   <div class="maap-rationale-links">
-                    <a href="https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html" target="_blank" rel="noopener noreferrer">ESA 基线与处理器说明 ↗</a>
-                    <a href="https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/" target="_blank" rel="noopener noreferrer">ESA 数据发布与质量说明 ↗</a>
+                    <a href="https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html" target="_blank" rel="noopener noreferrer">ESA 基线与处理器说明</a>
+                    <a href="https://portal.maap.eo.esa.int/earthcare/earthcare-data-offer/" target="_blank" rel="noopener noreferrer">ESA 数据发布与质量说明</a>
                   </div>
                 </section>
                 <div id="maap-mode-cards" class="maap-mode-cards"></div>
               </fieldset>
               <fieldset id="maap-uniform-group" class="maap-uniform-group" hidden>
-                <legend>勾选要下载的基线（可多选，含全部官方可用基线）</legend>
+                <legend>要下载的基线</legend>
                 <div class="maap-uniform-head">
-                  <span id="maap-uniform-note">仅下载所勾选基线；缺失时段仅提醒，绝不自动补其他基线。</span>
                   <span id="maap-uniform-count" class="maap-uniform-count"></span>
-                  <button type="button" id="maap-uniform-clear" class="maap-text-btn">清空勾选</button>
+                  <button type="button" id="maap-uniform-clear" class="maap-text-btn">清空</button>
                 </div>
                 <div id="maap-uniform-list" class="maap-check-grid"></div>
                 <div id="maap-uniform-error" class="maap-inline-error" role="alert" hidden></div>
               </fieldset>
               <section id="maap-preview-section" class="maap-preview-box" aria-label="基线分段预览">
                 <div class="maap-preview-head">
-                  <strong>分段下载预览</strong>
+                  <strong>分段预览</strong>
                   <span id="maap-preview-status" class="maap-preview-status" role="status"></span>
                 </div>
                 <div id="maap-preview-body"></div>
@@ -481,10 +465,10 @@
             </details>
           </div>
           <footer>
-            <div class="maap-footer-meta"><span id="maap-sync" role="status"></span><a href="https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html" target="_blank" rel="noopener noreferrer">官方时间线 ↗</a></div>
+            <div class="maap-footer-meta"><span id="maap-sync" role="status"></span><a href="https://portal.maap.eo.esa.int/ini/EarthCARE/baseline/ec_baselines.html" target="_blank" rel="noopener noreferrer">官方时间线</a></div>
             <div id="maap-actions" class="maap-footer-actions" hidden>
               <button type="button" id="maap-cancel">取消</button>
-              <button type="button" id="maap-apply" class="maap-apply">确认应用</button>
+              <button type="button" id="maap-apply" class="maap-apply">应用基线</button>
             </div>
           </footer>
         </dialog>
@@ -493,13 +477,22 @@
           <div id="dl-confirm-estimate" class="download-confirm-estimate" role="status"></div>
           <div id="dl-confirm-summary"></div>
           <div id="dl-confirm-error" class="form-error" role="alert"></div>
-          <footer class="download-confirm-actions"><button id="dl-confirm-cancel" type="button" autofocus>返回修改</button><button id="dl-confirm-submit" type="button">确认提交</button></footer>
+          <footer class="download-confirm-actions"><button id="dl-confirm-cancel" type="button" autofocus>返回修改</button><button id="dl-confirm-submit" type="button">提交任务</button></footer>
         </dialog>
       </section>
       <div id="downloads-error" class="form-error"></div>
+      <section class="download-section"><h2>任务记录</h2><div id="download-tasks" class="download-queue-list"></div>
+        <nav id="download-pages" class="download-pagination hidden" aria-label="下载任务分页">
+          <span id="download-page-summary" aria-live="polite"></span>
+          <button type="button" id="download-page-prev">上一页</button>
+          <span id="download-page-current"></span>
+          <button type="button" id="download-page-next">下一页</button>
+          <button type="button" id="download-load-more" class="hidden">加载更多</button>
+        </nav>
+      </section>
       <section class="download-section download-monitor" aria-label="下载监控">
         <div class="download-monitor-head">
-          <h2>传输监控</h2>
+          <h2>传输监控 <span id="download-kpi-sampled"></span></h2>
           <div class="download-monitor-controls">
             <label>时区 <select id="download-monitor-timezone" aria-label="传输监控时区"><option value="UTC">UTC</option><option value="BJT" selected>BJT</option></select></label>
             <label>数据源 <select id="download-monitor-provider" aria-label="监控数据源"><option value="all">全部数据源</option></select></label>
@@ -516,26 +509,11 @@
           </div>
         </div>
         <div id="download-monitor-error" class="form-error" role="status"></div>
-        <div class="download-monitor-kpis">
-          <div><span>传输速度</span><strong id="download-kpi-rate">—</strong></div>
-          <div><span>活动传输 / 上限</span><strong id="download-kpi-active">—</strong></div>
-          <div><span>排队</span><strong id="download-kpi-queued">—</strong></div>
-          <div><span>最近采样</span><strong id="download-kpi-sampled">—</strong></div>
-        </div>
         <div class="download-monitor-plots">
-          <div class="download-monitor-plot"><div class="download-plot-head"><strong>传输速度</strong><span id="download-chart-rate-now">—</span></div><div class="download-plot-legend" aria-hidden="true"></div><div class="download-plot-canvas" id="download-chart-rate"></div></div>
-          <div class="download-monitor-plot"><div class="download-plot-head"><strong>活动传输</strong><span id="download-chart-active-now">—</span></div><div class="download-plot-legend"><span><i class="transfer-active"></i>活动传输</span><span><i class="transfer-limit"></i>动态上限</span></div><div class="download-plot-canvas" id="download-chart-active"></div></div>
+          <div class="download-monitor-plot"><div class="download-plot-head"><span>传输速度</span><strong id="download-chart-rate-now">—</strong></div><div class="download-plot-canvas" id="download-chart-rate"></div></div>
+          <div class="download-monitor-plot"><div class="download-plot-head"><span>活动传输 / 上限</span><strong id="download-chart-active-now">—</strong><span>排队</span><strong id="download-kpi-queued">—</strong></div><div class="download-plot-canvas" id="download-chart-active"></div></div>
         </div>
-      </section>
-      <section class="download-section"><h2 id="download-providers-title">数据源传输</h2><div id="download-providers" class="download-list" role="region" aria-labelledby="download-providers-title" tabindex="0"></div></section>
-      <section class="download-section"><h2>下载任务</h2><div id="download-tasks" class="download-queue-list"></div>
-        <nav id="download-pages" class="download-pagination hidden" aria-label="下载任务分页">
-          <span id="download-page-summary" aria-live="polite"></span>
-          <button type="button" id="download-page-prev">上一页</button>
-          <span id="download-page-current"></span>
-          <button type="button" id="download-page-next">下一页</button>
-          <button type="button" id="download-load-more" class="hidden">加载更多</button>
-        </nav>
+        <div id="download-providers" class="download-list" role="region" aria-label="各数据源传输状态" tabindex="0"></div>
       </section>
     </section>
 
@@ -723,6 +701,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=ee8e8ee905ce"></script>
+  <script type="module" src="/app.js?v=f3d3ebc3b435"></script>
 </body>
 </html>

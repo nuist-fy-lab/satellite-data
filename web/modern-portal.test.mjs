@@ -194,7 +194,7 @@ test('modernized HTML keeps unified icons, native overlays, and pre-paint view a
   assert.match(indexHTML, /<head>[\s\S]*document\.documentElement\.dataset\.view=m\[location\.pathname\]\|\|'calendar-view'/);
   assert.match(indexHTML, /<dialog id="download-confirm"[^>]*closedby="any"/);
   assert.match(indexHTML, /id="download-load-more"/);
-  for (const guideID of ['calendar-legend-guide', 'era5-guide', 'downloads-guide', 'monitor-guide', 'access-guide']) {
+  for (const guideID of ['calendar-legend-guide', 'era5-guide', 'monitor-guide', 'access-guide']) {
     assert.match(indexHTML, new RegExp(`id="${guideID}" popover="auto" class="guide-popover"`));
     assert.match(indexHTML, new RegExp(`popovertarget="${guideID}"`));
   }

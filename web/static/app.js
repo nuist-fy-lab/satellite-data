@@ -202,6 +202,7 @@ function setLiveBadge(pillID, textID, status, label) {
   if (pill) {
     pill.classList.toggle('reconnecting', status === 'reconnecting');
     pill.classList.toggle('paused', status === 'paused');
+    pill.classList.toggle('connected', status === 'connected');
   }
   const text = textID && document.getElementById(textID);
   if (text && label) text.textContent = label;
@@ -4671,18 +4672,15 @@ function downloadProcessingVersions(product) {
 const MAAP_BASELINE_MODES = {
   latest: {
     label: '最新基线',
-    badge: '默认',
-    desc: '同一观测只下载可用的最新基线。不同日期可能采用不同版本。',
+    desc: '每次观测取可用的最新版本。',
   },
   uniform: {
     label: '统一基线',
-    badge: '精确控制',
-    desc: '可多选。整个时段只下载所选基线，预览会标出缺失日期。',
+    desc: '只下载勾选的基线，缺失日期不补。',
   },
   stable: {
     label: '稳定业务',
-    badge: '人工审核推荐',
-    desc: '按人工审核的科学质量建议分段下载，缺失时由你决定。',
+    desc: '按人工审核的推荐分段下载。',
   },
 };
 
@@ -5069,17 +5067,12 @@ function maapEffectiveWarnings(preview, config) {
   if (pending) out.unshift('正在向官方目录补查 ' + pending + ' 天，未收录日期查到后会自动更新。');
   if (failed) out.unshift('有 ' + failed + ' 天暂时无法从官方目录查到，系统会自动重试，查到后页面会更新。');
   if (config?.mode === 'uniform' && segments.some(seg => !seg.unknown && (!seg.baselines.length || seg.missing.length))) {
-    if (!out.some(text => /绝不|不会自动补|不自动补/.test(text))) {
-      out.push('统一基线缺失时段仅提醒，绝不自动补其他基线。');
-    }
-  }
-  if (config?.mode === 'stable' && preview?.requires_choice && !preview?.blocked && !pending) {
-    if (!out.some(text => /绝不自动换版|不会自动换/.test(text))) {
-      out.push('稳定业务绝不自动换版，请主动确认“仅下载推荐基线，缺失跳过”或改选其他模式。');
+    if (!out.some(text => /绝不|不会自动补|不自动补|不会用其他基线/.test(text))) {
+      out.push('缺失时段不会用其他基线补上。');
     }
   }
   if (!pending && segments.some(seg => seg.unknown) && !out.some(text => /未收录|未完整索引|unknown/i.test(text))) {
-    out.push('部分日期未收录（unknown），实际供数请以目录为准。');
+    out.push('部分日期未收录，实际文件以官方目录为准。');
   }
   return [...new Set(out)];
 }
@@ -5110,22 +5103,27 @@ function maapBaselineSummaryText(config, preview) {
     if (labels.length > 4) return labels.slice(0, 2).join(' → ') + ' → … → ' + labels.slice(-1)[0] + '（共 ' + preview.segments.length + ' 段）';
     return labels.join(' → ');
   }
-  return config.mode === 'latest' ? '按观测时间取当时最新基线' : '科学质量优先 · 人工审核推荐';
+  return '';
 }
 
-function maapSegmentDetailText(seg) {
+function maapSegmentDetailText(seg, tone = () => '') {
   const range = maapFormatSegmentRange(seg.start, seg.end);
   const kind = maapSegmentKind(seg);
   const parts = [range];
   if (kind === 'unknown_inferred') parts.push('未收录日期（推测 ' + seg.baselines.join('、') + '，实际以目录为准）');
   else if (kind === 'unknown') parts.push('目录尚未收录');
   else if (kind === 'empty') parts.push('无文件（空基线）');
-  else parts.push('基线 ' + seg.baselines.join('、'));
-  if (seg.missing.length) parts.push('缺失 ' + seg.missing.join('、') + '（绝不补其他基线）');
+  else parts.push('基线 ' + seg.baselines.map(code => {
+    const label = MAAP_TONES[tone(code)];
+    return code + (label ? '（' + label + '）' : '');
+  }).join('、'));
+  if (seg.missing.length) parts.push('缺失 ' + seg.missing.join('、') + '');
   return parts.join(' · ');
 }
 
-function renderMAAPSegmentedTimeline(preview, config, {compact = false, interactive = false} = {}) {
+// Segments share the deployment timeline's colours. CSS keeps every segment wide
+// enough for its code; baselines mixed within one segment are stacked.
+function renderMAAPSegmentedTimeline(preview, type, {compact = false, interactive = false} = {}) {
   const segments = preview?.segments || [];
   if (!segments.length) return '';
   const times = segments.map(seg => ({s: Date.parse(seg.start), e: Date.parse(seg.end)}));
@@ -5133,70 +5131,43 @@ function renderMAAPSegmentedTimeline(preview, config, {compact = false, interact
   const min = validBounds ? Math.min(...times.map(t => t.s)) : 0;
   const max = validBounds ? Math.max(...times.map(t => t.e)) : segments.length;
   const total = Math.max(1, max - min);
-  const palette = new Map();
-  const colorClass = seg => {
-    const key = seg.baselines.join('/');
-    if (!palette.has(key)) palette.set(key, 'seg-c' + (palette.size % 6));
-    return palette.get(key);
-  };
-  const segVisual = seg => {
-    const kind = maapSegmentKind(seg);
-    const tone = kind === 'unknown' ? 'seg-unknown'
-      : kind === 'unknown_inferred' ? 'seg-unknown-inferred'
-      : kind === 'empty' ? 'seg-empty'
-      : colorClass(seg);
-    const barText = kind === 'unknown' ? '未收录'
-      : kind === 'unknown_inferred' ? seg.baselines.join('/') + '?'
-      : kind === 'empty' ? '空'
-      : seg.baselines.join('/');
-    const codeText = kind === 'unknown' ? '未收录'
-      : kind === 'unknown_inferred' ? seg.baselines.join('/') + '（推测）'
-      : kind === 'empty' ? '无文件'
-      : seg.baselines.join('/');
-    return {kind, tone, barText, codeText};
-  };
-  const summaryLabel = segments.map(maapSegmentDetailText).join('；');
-  const meta = segments.map((seg, i) => {
-    const pct = validBounds ? ((times[i].e - times[i].s) / total * 100) : (100 / segments.length);
-    const visual = segVisual(seg);
-    const isShort = pct < Math.max(14, visual.barText.length * 4.5);
-    const range = maapFormatSegmentRange(seg.start, seg.end);
-    const detail = maapSegmentDetailText(seg);
-    return {seg, i, pct, isShort, range, detail, ...visual};
-  });
+  const tone = maapToneOf(type);
+  const meta = segments.map((seg, i) => ({
+    seg, i,
+    kind: maapSegmentKind(seg),
+    pct: validBounds ? (times[i].e - times[i].s) / total * 100 : 100 / segments.length,
+    range: maapFormatSegmentRange(seg.start, seg.end),
+    detail: maapSegmentDetailText(seg, tone),
+  }));
   const bars = meta.map(m => {
-    const cls = ['maap-seg', m.tone, m.kind === 'partial' ? 'seg-partial' : '', m.isShort ? 'short' : ''].filter(Boolean).join(' ');
-    // Strict proportional width — never distort short segments with flex-grow.
-    const style = 'style="width:' + m.pct.toFixed(4) + '%"';
-    if (interactive) {
-      return '<button type="button" class="' + cls + '" data-maap-seg="' + m.i + '" aria-label="' + esc(m.detail) + '" title="' + esc(m.detail) + '" ' + style + '>' +
-        (m.isShort ? '' : esc(m.barText)) + '</button>';
-    }
-    return '<span class="' + cls + '" title="' + esc(m.detail) + '" ' + style + '>' + (!compact && !m.isShort ? esc(m.barText) : '') + '</span>';
+    const text = m.kind === 'unknown' ? '<i class="wide">未收录</i>'
+      : m.kind === 'empty' ? '<i>空</i>'
+      : m.seg.baselines.map(code => m.kind === 'unknown_inferred' ? '<i>' + esc(code) + '?</i>'
+        : '<i class="' + tone(code) + '">' + esc(code) + '</i>').join('');
+    const attrs = ' class="maap-seg seg-' + m.kind.replace('_', '-') + '" title="' + esc(m.detail) + '" style="flex-grow:' + m.pct.toFixed(4) + '"';
+    return interactive
+      ? '<button type="button"' + attrs + ' data-maap-seg="' + m.i + '" aria-label="' + esc(m.detail) + '">' + text + '</button>'
+      : '<span' + attrs + '>' + text + '</span>';
   }).join('');
-  if (compact) {
-    const pills = '<div class="maap-seg-pills" aria-label="分段基线明细">' + meta.map(m =>
-      '<span class="maap-seg-pill ' + m.tone + (m.kind === 'partial' ? ' seg-partial' : '') + '"' + (m.isShort ? ' data-short-seg="1"' : '') + '>' +
-      '<i aria-hidden="true"></i><b>' + esc(m.codeText) + '</b><span>' + esc(m.range) + (m.seg.missing.length ? ' · 缺' + esc(m.seg.missing.join('/')) : '') + '</span></span>'
-    ).join('') + '</div>';
-    return '<div class="maap-seg-timeline"><div class="maap-seg-bar compact" role="img" aria-label="' + esc('基线分段：' + summaryLabel) + '">' + bars + '</div>' + pills + '</div>';
-  }
-  const axis = validBounds ? '<div class="maap-seg-axis"><span>' + esc(new Date(min).toISOString().slice(0, 10) + ' UTC') + '</span><span>' +
+  const bar = '<div class="maap-seg-bar' + (compact ? ' compact' : '') + '" style="--segments:' + segments.length + '" ' +
+    (interactive ? 'role="group" aria-label="分段预览时间轴"' : 'role="img" aria-label="' + esc('基线分段：' + meta.map(m => m.detail).join('；')) + '"') +
+    '>' + bars + '</div>';
+  const chips = m => m.kind === 'unknown' ? '<span class="maap-seg-chip unknown">未收录</span>'
+    : m.kind === 'empty' ? '<span class="maap-seg-chip empty">无文件</span>'
+    : m.seg.baselines.map(code => m.kind === 'unknown_inferred' ? '<span class="maap-seg-chip unknown">' + esc(code) + '（推测）</span>'
+      : '<span class="maap-seg-chip ' + tone(code) + '">' + esc(code) + '</span>').join('');
+  const axis = validBounds ? '<div class="maap-seg-axis"><span>' + esc(new Date(min).toISOString().slice(0, 10)) + '</span><span>' +
     esc(new Date(max - 1).toISOString().slice(0, 10) + ' UTC') + '</span></div>' : '';
+  if (compact) return '<div class="maap-seg-timeline">' + bar + axis + '</div>';
   const rows = '<ul class="maap-seg-rows">' + meta.map(m => {
-    const chip = m.kind === 'unknown' ? '<span class="maap-seg-chip unknown">未收录</span>'
-      : m.kind === 'unknown_inferred' ? m.seg.baselines.map(code => '<span class="maap-seg-chip unknown">' + esc(code) + '（推测）</span>').join('')
-      : m.kind === 'empty' ? '<span class="maap-seg-chip empty">无文件</span>'
-      : m.seg.baselines.map(code => '<span class="maap-seg-chip ' + m.tone + '">' + esc(code) + '</span>').join('');
     const note = m.kind === 'unknown' ? '未收录日期，供数以目录为准'
       : m.kind === 'unknown_inferred' ? '未收录日期，实际以目录为准'
-      : m.kind === 'empty' ? (m.seg.missing.length ? '缺失 ' + m.seg.missing.join('、') + ' · 绝不补其他基线' : '无可用文件')
-      : m.seg.missing.length ? '缺失 ' + m.seg.missing.join('、') + '（绝不补其他基线）' : '';
+      : m.kind === 'empty' ? (m.seg.missing.length ? '缺失 ' + m.seg.missing.join('、') : '')
+      : m.seg.missing.length ? '缺失 ' + m.seg.missing.join('、') + '' : '';
     return '<li class="maap-seg-row kind-' + m.kind + '"><span class="maap-seg-range">' + esc(m.range) + '</span>' +
-      chip + (note ? '<span class="maap-seg-note">' + esc(note) + '</span>' : '') + '</li>';
+      chips(m) + (note ? '<span class="maap-seg-note">' + esc(note) + '</span>' : '') + '</li>';
   }).join('') + '</ul>';
-  return '<div class="maap-seg-timeline"><div class="maap-seg-bar"' + (interactive ? ' role="group" aria-label="分段预览时间轴"' : ' role="img" aria-label="' + esc(summaryLabel) + '"') + '>' +
-    bars + '</div>' + axis + (interactive ? '<div class="maap-seg-inspect" role="status"></div>' : '') + rows + '</div>';
+  return '<div class="maap-seg-timeline">' + bar + axis + (interactive ? '<div class="maap-seg-inspect" role="status"></div>' : '') + rows + '</div>';
 }
 
 function maapProductGuide(product, settings) {
@@ -5219,35 +5190,27 @@ function maapProductGuide(product, settings) {
   const hasError = Boolean(validationError) || stableBlocked;
   const hasWarning = warnings.length > 0 || hasGap || stableNeedsChoice || previewState?.status === 'error';
   const cls = 'dl-revision maap-card-control' + (hasError ? ' has-error' : hasWarning ? ' has-warning' : '');
-  const summary = maapBaselineSummaryText(config, preview);
+  const summary = config.mode === 'latest' && preview ? '' : maapBaselineSummaryText(config, preview);
   const action = config.available.length ? maapTrigger(key, '配置基线', true) : '';
   const parts = [
     '<div class="maap-card-head">',
-    '<span class="maap-mode-pill ' + (hasError ? 'mode-error' : 'mode-' + config.mode) + '">' + esc(modeMeta.label) + (config.mode === 'stable' ? ' · 人工审核推荐' : '') + '</span>',
+    '<strong>' + esc(modeMeta.label) + '</strong>',
     '<span class="maap-card-summary">' + esc(summary) + '</span>',
     action,
     '</div>',
   ];
   if (config.legacy) {
-    parts.push('<div class="maap-card-meta">已按旧单选迁移为统一基线，下单时仅发送新基线策略。</div>');
+    parts.push('<div class="maap-card-meta">原来的单选基线已改为统一基线。</div>');
   }
   if (validationError) {
     parts.push('<div class="maap-alert danger" role="alert"><span class="maap-alert-text">' + esc(validationError) + '</span></div>');
   } else if (!interval) {
-    if (config.mode === 'stable') {
-      parts.push('<div class="maap-card-meta">科学质量优先 · 推荐表人工审核 · 绝不自动换版</div>');
-    }
-    parts.push('<div class="maap-card-meta">设置有效起止日期后，将自动预览分段基线覆盖。</div>');
+    parts.push('<div class="maap-card-meta">设置日期后显示分段预览</div>');
   } else if (preview) {
-    parts.push(renderMAAPSegmentedTimeline(preview, config, {compact: true}));
-    const metaParts = [];
-    if (preview.segments.length) metaParts.push('共 ' + preview.segments.length + ' 段');
-    if (config.mode === 'stable') {
-      metaParts.push('科学质量优先 · 推荐表人工审核 · 绝不自动换版');
-      if (preview.reviewed_on) metaParts.push('审核日期 ' + preview.reviewed_on);
+    parts.push(renderMAAPSegmentedTimeline(preview, maapProductType(product), {compact: true}));
+    if (config.mode === 'stable' && preview.reviewed_on) {
+      parts.push('<div class="maap-card-meta">人工审核于 ' + esc(preview.reviewed_on) + '</div>');
     }
-    if (preview.reason) metaParts.push(preview.reason);
-    parts.push('<div class="maap-card-meta">' + esc(metaParts.join(' · ')) + '</div>');
     if (stableBlocked) {
       parts.push('<div class="maap-alert danger" role="alert"><span class="maap-alert-text">稳定业务当前不可下单：' +
         esc(preview.reason || '该时段没有经审核可用的推荐基线') + '</span>' +
@@ -5256,24 +5219,26 @@ function maapProductGuide(product, settings) {
         '<button type="button" class="maap-quick-btn" data-maap-switch="latest" data-maap-switch-key="' + esc(key) + '">改为最新基线</button>' +
         '</div></div>');
     } else if (stableNeedsChoice) {
-      parts.push('<div class="maap-choice-panel"><span>当前时段存在缺失或未收录日期，稳定业务绝不自动换版。请主动确认跳过缺失，或改选其他模式：</span>' +
+      parts.push('<div class="maap-choice-panel"><span>部分日期缺失或未收录。请确认跳过，或改选其他策略。</span>' +
         '<label class="maap-gap-confirm"><input type="checkbox" data-maap-gap-skip="' + esc(key) + '"' + (gapConfirmed ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label>' +
         '<div class="maap-quick-switches">' +
         '<button type="button" class="maap-quick-btn" data-maap-switch="uniform" data-maap-switch-key="' + esc(key) + '">改选统一基线</button>' +
         '<button type="button" class="maap-quick-btn" data-maap-switch="latest" data-maap-switch-key="' + esc(key) + '">改为最新基线</button>' +
         '</div></div>');
     }
-    for (const warning of warnings) {
-      parts.push('<div class="maap-alert warn"><span class="maap-alert-text">' + esc(warning) + '</span></div>');
-    }
+    if (warnings.length) parts.push(maapWarningList(warnings));
   } else if (previewState?.status === 'error') {
-    parts.push('<div class="maap-alert warn"><span class="maap-alert-text">分段预览暂不可用：' + esc(previewState.error || '请求失败') + '</span><button type="button" data-maap-retry="' + esc(key) + '">重试预览</button></div>');
+    parts.push('<div class="maap-alert warn"><span class="maap-alert-text">无法读取分段预览：' + esc(previewState.error || '请求失败') + '</span><button type="button" data-maap-retry="' + esc(key) + '">重试</button></div>');
   } else if (previewState?.status === 'loading') {
-    parts.push('<div class="maap-card-meta">正在预览所选时段的基线分段…</div>');
+    parts.push('<div class="maap-card-meta">正在读取分段预览…</div>');
   } else {
     parts.push('<div class="maap-card-meta">' + esc(modeMeta.desc) + '</div>');
   }
   return '<div class="' + cls + '" data-maap-card="' + esc(key) + '">' + parts.join('') + '</div>';
+}
+
+function maapWarningList(warnings) {
+  return '<ul class="maap-warning-list">' + warnings.map(text => '<li>' + esc(text) + '</li>').join('') + '</ul>';
 }
 
 function maapTrigger(key, label, isCard = false) {
@@ -5298,7 +5263,7 @@ function maapBatchConsensus(products) {
   if (first.mode === 'uniform') {
     return {uniform: true, mode: 'uniform', baselines: [...first.validBaselines], label: '统一基线：' + (first.validBaselines.join('、') || '未勾选')};
   }
-  return {uniform: true, mode: first.mode, baselines: [], label: MAAP_BASELINE_MODES[first.mode].label + (first.mode === 'stable' ? '（人工审核推荐）' : '')};
+  return {uniform: true, mode: first.mode, baselines: [], label: MAAP_BASELINE_MODES[first.mode].label};
 }
 
 function renderMAAPBatchBar(selected) {
@@ -5312,8 +5277,8 @@ function renderMAAPBatchBar(selected) {
   }
   const consensus = maapBatchConsensus(maapProducts);
   bar.hidden = false;
-  bar.innerHTML = '<div class="maap-batch-info"><strong>MAAP 基线 · ' + maapProducts.length + ' 个产品</strong>' +
-    '<span class="maap-batch-consensus">当前：' + esc(consensus.label) + '</span></div>' +
+  bar.innerHTML = '<div class="maap-batch-info"><strong>' + maapProducts.length + ' 个 MAAP 产品</strong>' +
+    '<span>' + esc(consensus.label) + '</span></div>' +
     '<button type="button" class="maap-batch-btn" aria-haspopup="dialog" aria-controls="maap-picker" data-maap-batch="1">批量配置基线</button>';
 }
 
@@ -5356,6 +5321,15 @@ function maapChoiceList(products, feed, value, query = '', interval = null) {
 // Colours: the reviewed stable baselines, those reviewed on weak evidence, the
 // newest one when it is not among them, and every other version ESA still offers.
 const MAAP_TONES = {stable: '稳定推荐', weak: '依据偏弱', frontier: '前沿', older: '旧版'};
+function maapToneOf(type, feed = maapFeed) {
+  const policy = feed?.recommendations?.[type];
+  const stable = new Set(policy?.periods?.map(p => p.code));
+  const newest = (feed?.history?.[type] || []).filter(r => r.available)
+    .sort((a, b) => a.deployment.localeCompare(b.deployment)).at(-1)?.code;
+  return code => stable.has(code) ? (policy.evidence === 'weak' ? 'weak' : 'stable')
+    : !newest ? 'plain' : code === newest ? 'frontier' : 'older';
+}
+
 function maapTimeline(types, feed, query = '', width = 600) {
   const search = query.trim().toUpperCase();
   const names = [...types].sort().filter(type => {
@@ -5370,11 +5344,8 @@ function maapTimeline(types, feed, query = '', width = 600) {
       if (!r.available && last && !last.available) Object.assign(last, {to: r.code, end: r.end});
       else bars.push({...r, to: r.code});
     }
-    const policy = feed.recommendations?.[type];
-    const stable = new Set(policy?.periods?.map(p => p.code));
-    const recommended = policy?.evidence === 'weak' ? 'weak' : 'stable';
-    const newest = bars.findLast(r => r.available);
-    for (const r of bars) r.tone = !r.available ? 'off' : stable.has(r.code) ? recommended : r === newest ? 'frontier' : 'older';
+    const tone = maapToneOf(type, feed);
+    for (const r of bars) r.tone = r.available ? tone(r.code) : 'off';
     return {type, bars};
   });
   const all = rows.flatMap(row => row.bars);
@@ -5511,7 +5482,6 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
   const history = $('#maap-history');
   const chart = $('#maap-chart');
   const detail = $('#maap-period');
-  const advice = $('#maap-advice');
   const actions = $('#maap-actions');
   const applyBtn = $('#maap-apply');
   const cancelBtn = $('#maap-cancel');
@@ -5607,17 +5577,13 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
   let draftRefreshFeedRef = null;
   if (scope === 'filter') {
     const value = selectedDownloadBaseline();
-    $('#maap-kicker').textContent = '目录筛选 · EARTHCARE ESA MAAP';
     $('#maap-title').textContent = '按可用基线筛选目录';
-    $('#maap-context').textContent = types.size + ' 种产品 · 仅过滤筛选结果，不改变已选产品的下单基线策略';
+    $('#maap-context').textContent = '只影响产品列表，不改变已选产品的下载策略';
     orderPanel.hidden = true;
     actions.hidden = true;
     list.hidden = false;
     input.hidden = types.size <= 1;
     input.value = '';
-    advice.hidden = false;
-    advice.className = 'dl-advice';
-    advice.textContent = '这里列出全部官方可用基线，仅用于缩小目录范围。勾选产品后默认使用“最新基线”模式。';
     history.open = true;
 
     const renderFilter = () => {
@@ -5657,12 +5623,8 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
       seq: 0,
     };
 
-    $('#maap-kicker').textContent = isBatch ? '批量下载策略 · EARTHCARE ESA MAAP' : '下载基线策略 · EARTHCARE ESA MAAP';
-    $('#maap-title').textContent = isBatch ? '批量配置 MAAP 处理基线' : '配置 ' + (types.size === 1 ? [...types][0] : '产品') + ' 处理基线';
-    $('#maap-context').textContent = isBatch
-      ? orderProducts.length + ' 个已选产品' + (initial.uniform ? ' · 将应用同一基线策略' : ' · 当前各产品设置不一致，应用后统一覆盖')
-      : [...types][0] + ' · 预览来自官方目录，实际文件以检索结果为准';
-    advice.hidden = true;
+    $('#maap-title').textContent = isBatch ? '配置 ' + orderProducts.length + ' 个产品的处理基线' : '配置 ' + (types.size === 1 ? [...types][0] : '产品') + ' 处理基线';
+    $('#maap-context').textContent = isBatch && !initial.uniform ? '各产品当前设置不同，应用后会统一' : '';
     input.hidden = true;
     list.hidden = true;
     orderPanel.hidden = false;
@@ -5691,7 +5653,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
     const draftCompatibilityIssue = () => {
       if (!orderProducts.length) return '暂无可选基线，请先刷新目录。';
       if (draft.mode !== 'uniform') return '';
-      if (!draft.baselines.size) return '统一基线模式请至少勾选 1 个基线（绝不自动补其他基线）。';
+      if (!draft.baselines.size) return '统一基线模式请至少勾选 1 个基线。';
       const unsupported = orderProducts.filter(p => {
         const codes = new Set(maapFeedRevisions(p).map(r => r.code));
         return ![...draft.baselines].some(code => codes.has(code));
@@ -5708,7 +5670,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
         const checked = draft.mode === mode;
         return '<label class="maap-mode-card mode-' + mode + (checked ? ' active' : '') + '">' +
           '<span class="maap-mode-card-head"><input type="radio" name="maap-mode" value="' + mode + '"' + (checked ? ' checked' : '') + '>' +
-          '<strong>' + esc(meta.label) + '</strong><span class="maap-mode-badge">' + esc(meta.badge) + '</span></span>' +
+          '<strong>' + esc(meta.label) + '</strong></span>' +
           '<span class="maap-mode-card-desc">' + esc(meta.desc) + '</span></label>';
       }).join('');
     };
@@ -5722,10 +5684,10 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
         if (!items.some(item => item.code === code)) draft.baselines.delete(code);
       }
       const singleInterval = !isBatch && orderProducts[0] ? safeMAAPInterval(orderProducts[0], downloadSettings(orderProducts[0])) : null;
-      uniformCount.textContent = '已选 ' + draft.baselines.size + ' / ' + items.length + ' 个官方可用基线';
+      uniformCount.textContent = '已选 ' + draft.baselines.size + ' / ' + items.length;
       uniformList.innerHTML = items.map((item, idx) => {
         const checked = draft.baselines.has(item.code);
-        const dates = item.deployment ? '部署 ' + item.deployment + ' · 起始 ' + item.valid_from : '官方可用基线';
+        const dates = item.deployment ? item.valid_from + ' 起可用' : '官方可用基线';
         const begin = Date.parse(item.valid_from);
         const risk = singleInterval && Number.isFinite(begin) && Date.parse(singleInterval.start) < begin
           ? (Date.parse(singleInterval.end) <= begin ? '早于起始日' : '可能缺前段') : '';
@@ -5836,11 +5798,11 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
         const indexing = okItems.some(({preview}) => maapIndexing(preview));
         const delays = okItems.map(({preview}) => maapIndexDelay(preview)).filter(Boolean);
         if (delays.length) refreshLater(Math.min(...delays));
-        previewStatus.textContent = indexing ? '正在补查官方目录…' : anyBlocked ? '不可下单' : failItems.length ? '部分预览完成' : '已实时预览';
+        previewStatus.textContent = indexing ? '正在补查官方目录…' : anyBlocked ? '不可下单' : failItems.length ? '部分产品读取失败' : '';
         const html = [];
         if (mode === 'stable') {
-          html.push('<div class="maap-alert info"><span class="maap-alert-text">稳定业务：科学质量优先 · 推荐表人工审核 · 绝不自动换版。' +
-            (okItems[0]?.preview?.reviewed_on ? '审核日期 ' + esc(okItems[0].preview.reviewed_on) + '。' : '') + '</span></div>');
+          const reviewed = okItems[0]?.preview?.reviewed_on;
+          if (reviewed) html.push('<div class="maap-card-meta">人工审核于 ' + esc(reviewed) + '</div>');
         }
         const quickSwitches = '<div class="maap-quick-switches">' +
           '<button type="button" class="maap-quick-btn" data-maap-draft-switch="uniform">改选统一基线</button>' +
@@ -5853,28 +5815,28 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
             const blockHtml = mode === 'stable' && preview.blocked
               ? '<div class="maap-alert danger" role="alert"><span class="maap-alert-text">当前时段禁止使用稳定业务下单：' + esc(preview.reason || '无可用推荐基线') + '</span></div>' : '';
             const choiceHtml = mode === 'stable' && preview.requires_choice && !preview.blocked && !maapIndexing(preview)
-              ? '<div class="maap-choice-panel"><span>存在缺失或未收录日期，稳定业务绝不自动换版：</span>' +
+              ? '<div class="maap-choice-panel"><span>部分日期缺失或未收录。</span>' +
                 '<label class="maap-gap-confirm"><input type="checkbox" data-maap-draft-gap-skip="' + esc(pKey) + '"' + (draft.gapSkips.has(pKey) ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label></div>' : '';
             return '<div class="maap-batch-preview-item"><header><strong>' + esc(maapProductType(product)) + '</strong><span>' + esc(preview.segments.length + ' 段') + '</span></header>' +
-              renderMAAPSegmentedTimeline(preview, {mode}, {compact: true}) +
-              (preview.reason ? '<div class="maap-preview-reason">' + esc(preview.reason) + '</div>' : '') +
+              renderMAAPSegmentedTimeline(preview, maapProductType(product), {compact: true}) +
+              (preview.reason && mode === 'stable' ? '<div class="maap-preview-reason">' + esc(preview.reason) + '</div>' : '') +
               blockHtml + choiceHtml +
-              (warnings.length ? '<ul class="maap-warning-list">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
+              (warnings.length ? maapWarningList(warnings) : '') +
               '</div>';
           }).join('') + '</div>' + (anyBlocked ? quickSwitches : ''));
         } else {
           const {product, preview} = okItems[0];
           const warnings = maapEffectiveWarnings(preview, {mode});
-          html.push(renderMAAPSegmentedTimeline(preview, {mode}, {interactive: true}));
-          if (preview.reason) html.push('<div class="maap-preview-reason"><strong>策略说明：</strong>' + esc(preview.reason) + '</div>');
+          html.push(renderMAAPSegmentedTimeline(preview, maapProductType(product), {interactive: true}));
+          if (preview.reason && mode === 'stable') html.push('<div class="maap-preview-reason">' + esc(preview.reason) + '</div>');
           if (mode === 'stable' && preview.blocked) {
             html.push('<div class="maap-alert danger" role="alert"><span class="maap-alert-text">稳定业务当前禁止下单，请改选统一基线或最新基线。</span>' + quickSwitches + '</div>');
           } else if (mode === 'stable' && preview.requires_choice && !maapIndexing(preview)) {
-            html.push('<div class="maap-choice-panel"><span>当前时段存在缺失或未收录日期，稳定业务绝不自动换版。请确认跳过缺失或改选模式：</span>' +
+            html.push('<div class="maap-choice-panel"><span>部分日期缺失或未收录。请确认跳过，或改选其他策略。</span>' +
               '<label class="maap-gap-confirm"><input type="checkbox" data-maap-draft-gap-skip="' + esc(product.product_key) + '"' + (draft.gapSkips.has(product.product_key) ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label>' +
               quickSwitches + '</div>');
           }
-          if (warnings.length) html.push('<ul class="maap-warning-list">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>');
+          if (warnings.length) html.push(maapWarningList(warnings));
         }
         if (failItems.length) {
           html.push('<div class="maap-alert warn"><span class="maap-alert-text">' + esc(failItems.map(f => maapProductType(f.product) + ' 预览失败：' + f.error).join('；')) + '</span></div>');
@@ -5935,7 +5897,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
       else draft.baselines.delete(code);
       event.target.closest?.('.maap-check-row')?.classList?.toggle?.('checked', event.target.checked);
       const items = availableMap();
-      uniformCount.textContent = '已选 ' + draft.baselines.size + ' / ' + items.length + ' 个官方可用基线';
+      uniformCount.textContent = '已选 ' + draft.baselines.size + ' / ' + items.length;
       const err = draftCompatibilityIssue();
       uniformError.hidden = !err;
       uniformError.textContent = err;
@@ -5982,6 +5944,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
 
   json('/api/v1/downloads/maap-baselines', {signal: controller.signal}).then(feed => {
     if (!dialog.open || controller.signal.aborted || !feed?.products) return;
+    const uncoloured = !maapFeed?.recommendations && feed.recommendations;
     const changed = applyMAAPFeed(feed);
     if (changed) refreshDownloadFilters();
     else if (key) renderDownloadSelection();
@@ -5991,7 +5954,7 @@ function openMAAPPicker(trigger, initialModeOverride = '') {
       const focused = document.activeElement?.dataset?.maapCode;
       list.innerHTML = maapChoiceList(products, maapFeed, selectedDownloadBaseline(), input.value);
       if (focused != null) (list.querySelector('[data-maap-code="' + focused + '"]') || closeBtn)?.focus?.({preventScroll: true});
-    } else if (changed && !orderPanel.hidden && draftRefreshFeedRef) {
+    } else if ((changed || uncoloured) && !orderPanel.hidden && draftRefreshFeedRef) {
       draftRefreshFeedRef();
     }
   }).catch(() => {
@@ -6136,8 +6099,7 @@ function refreshDownloadFilters() {
   const expanded = holder.querySelector?.('.dl-extra')?.open;
   holder.innerHTML = controls.join('') + (extra.length ?
     '<details class="dl-extra"' + (expanded ? ' open' : '') + '><summary>更多筛选<span>' +
-    esc(active.join(' · ') || (items.some(p => p.source_id === 'earthcare') ? '渠道、集合、基线与版本' : '版本、区域、分辨率与时间')) +
-    '</span></summary><div class="download-product-filters">' + extra.join('') + '</div></details>' : '');
+    esc(active.join('，')) + '</span></summary><div class="download-product-filters">' + extra.join('') + '</div></details>' : '');
   if (focus) {
     const {downloadFilter, downloadFilterClear} = focus.dataset;
     if (downloadFilter === 'processing_baseline' || downloadFilter === 'processing_version') {
@@ -6175,7 +6137,7 @@ function earthcareCollectionLabel(product) {
 function earthcareCollectionOption(product) {
   const collection = earthcareCollection(product);
   const label = earthcareDistributor(product) === 'JAXA G-Portal' ? product.data_type : earthcareCollectionLabel(product);
-  return [...new Set([label, collection].filter(Boolean))].join(' · ');
+  return !label || label === collection ? collection : label + '（' + collection + '）';
 }
 
 function downloadCollectionIsExplicit(product) {
@@ -6212,7 +6174,7 @@ function downloadProductFields(product, band = 0, grouped = false) {
 
 function downloadProductCopy(fields, name, title = name) {
   return '<span class="download-product-copy"><span class="download-product-line">' +
-    fields.map(([label, value]) => '<span class="download-product-tag" title="' + esc(label + '：' + value) + '">' +
+    fields.map(([label, value]) => '<span class="download-product-tag' + (label === '产品' ? ' code' : '') + '" title="' + esc(label + '：' + value) + '">' +
       (label === '版本' || label === '目录版本' ? label + ' ' : '') + esc(value) + '</span>').join('') + '</span>' +
     (name ? '<span class="download-product-name" title="' + esc(title) + '">' + esc(name) + '</span>' : '') + '</span>';
 }
@@ -6308,42 +6270,31 @@ function downloadResultChoices(groups) {
   });
 }
 
-function guideDownload(selected, matches) {
+function guideDownload(selected) {
   let issue = '';
   for (const product of selected) {
     const settings = downloadSettings(product);
     if (!settings.start || !settings.end) {
-      issue = settings.customTime ? '展开该产品的时间设置，补齐单独日期。' : '设置统一起止日期，结束日也会包含在内。';
+      issue = settings.customTime ? downloadProductName(product) + '：请补齐单独日期' : '请设置开始和结束日期';
       break;
     }
     try { downloadProductInterval(product,settings); }
-    catch (error) { issue = downloadProductName(product) + ' · ' + error.message; break; }
+    catch (error) { issue = downloadProductName(product) + '：' + error.message; break; }
     if (isEarthCAREMAAP(product)) {
       const maapCfg = maapBaselineConfig(product);
       const maapErr = maapConfigValidationError(maapCfg);
-      if (maapErr) { issue = maapProductType(product) + ' · ' + maapErr; break; }
+      if (maapErr) { issue = maapProductType(product) + '：' + maapErr; break; }
       if (maapCfg.mode === 'stable') {
         const mp = getMatchingMAAPPreview(product, safeMAAPInterval(product, settings), maapCfg, Boolean(settings.relatedCollections));
-        if (mp?.blocked) { issue = maapProductType(product) + ' · 稳定业务不可下单，请改选统一基线或最新基线。'; break; }
+        if (mp?.blocked) { issue = maapProductType(product) + '：稳定业务不可下单，请改选统一基线或最新基线。'; break; }
         if (mp?.requires_choice && !hasConfirmedMAAPGapSkip(product.product_key, mp)) {
-          issue = maapProductType(product) + ' · 请勾选“仅下载推荐基线，缺失跳过”或改选其他基线。';
+          issue = maapProductType(product) + '：请勾选“仅下载推荐基线，缺失跳过”或改选其他基线。';
           break;
         }
       }
     }
   }
-  const step = !selected.length ? 0 : issue ? 1 : 2;
-  for (const button of document.querySelectorAll('[data-guide]')) {
-    const index = Number(button.dataset.guide);
-    button.disabled = index > step;
-    button.setAttribute('aria-current', index === step ? 'step' : 'false');
-    button.querySelector('b').textContent = index < step ? '✓' : index + 1;
-  }
-  const hint = !selected.length ? (matches || state.downloads.catalogLoading ?
-    '输入产品代码直接搜索，或按卫星、传感器逐步缩小范围。' : '没有匹配结果。清空筛选后，可尝试只输入产品代码。') :
-    issue || (selected.some(isEarthCAREMAAP) ?
-      '新订单默认“最新基线”模式。可在已选产品卡片中配置策略并核对分段预览，确认后再提交。' :
-      '预览中可核对产品、日期和预计容量。确认后才会提交。');
+  const hint = !selected.length ? '请选择产品' : issue;
   const next = $('#dl-next');
   if (next.textContent !== hint) next.textContent = hint;
 }
@@ -6356,9 +6307,8 @@ function renderDownloadSelection() {
   const choices = downloadResultChoices(groups);
   const selected = selectedDownloadProducts();
   $('#dl-filtered-count').textContent = String(groups.length);
-  $('#dl-selected-count').textContent = '已选 ' + selected.length + ' 个';
   $('#dl-basket-count').textContent = String(selected.length);
-  guideDownload(selected,groups.length);
+  guideDownload(selected);
   const resultsEl = $('#dl-product-results');
   const openedGroups = new Set([...(resultsEl.querySelectorAll?.('[data-download-family][open]') || [])]
     .map(node => node.dataset.downloadFamily));
@@ -6389,13 +6339,14 @@ function renderDownloadSelection() {
   }
   const opened = new Set([...($('#dl-selected-products').querySelectorAll?.('details[open]') || [])].map(node => node.dataset.downloadOptions));
   $('#dl-selected-products').innerHTML = selected.map(product => downloadProductRow(product, true)).join('') ||
-    '<div class="download-picker-empty">勾选产品后，可在这里统一设置日期，或单独调整每个产品。</div>';
+    '';
+  $('#dl-selected-panel').hidden = selected.length === 0;
   for (const editor of $('#dl-selected-products').querySelectorAll?.('details') || []) if (opened.has(editor.dataset.downloadOptions)) editor.open = true;
   const checked = choices.filter(product => state.downloads.selectedProducts.has(product.product_key)).length;
   $('#dl-select-results').checked = choices.length > 0 && checked === choices.length;
   $('#dl-select-results').indeterminate = checked > 0 && checked < choices.length;
   $('#dl-select-results').disabled = choices.length === 0;
-  $('#dl-clear-selection').disabled = selected.length === 0;
+  $('#dl-reset-filters').disabled = !$('#dl-search').value && !dlStages.some(([id]) => id !== 'distributor' && state.downloads.filters[id]?.size);
   $('#dl-submit').disabled = state.downloads.submitting || selected.length === 0;
   renderSharedDownloadOptions(selected);
   renderMAAPBatchBar(selected);
@@ -6423,12 +6374,12 @@ function renderSharedDownloadOptions(products) {
   const settings = products.map(downloadSettings);
   const commonMode = settings.length && settings.every(value => value.mode === settings[0].mode && (value.mode !== 'custom' || value.custom === settings[0].custom)) ? settings[0].mode : '';
   const commonBand = settings.length && settings.every(value => value.band === settings[0].band) ? String(settings[0].band) : '';
-  $('#dl-shared-options').innerHTML = '<label>统一时次<select data-shared-option="mode" aria-label="统一时次"' + (capabilities.time ? '' : ' disabled') + '>' +
-    (capabilities.time ? '<option value="" disabled' + (!commonMode ? ' selected' : '') + '>分别设置</option>' + downloadTimeModes(commonMode, first) : '<option>不可统一</option>') + '</select></label>' +
-    (capabilities.time && commonMode === 'custom' ? downloadTimePicker(first, settings[0], true) : '') +
-    '<label>统一波段<select data-shared-option="band" aria-label="统一波段"' + (capabilities.band ? '' : ' disabled') + '>' +
-    (capabilities.band ? '<option value="" disabled' + (commonBand === '' ? ' selected' : '') + '>分别设置</option><option value="0"' + (commonBand === '0' ? ' selected' : '') + '>全部波段</option>' +
-      first.bands.map(band => '<option value="' + band.number + '"' + (commonBand === String(band.number) ? ' selected' : '') + '>' + esc(downloadBandLabel(first,band.number)) + '</option>').join('') : '<option>不可统一</option>') + '</select></label>';
+  $('#dl-shared-options').innerHTML = (capabilities.time ? '<label>统一时次<select data-shared-option="mode">' +
+    '<option value="" disabled' + (!commonMode ? ' selected' : '') + '>分别设置</option>' + downloadTimeModes(commonMode, first) + '</select></label>' +
+    (commonMode === 'custom' ? downloadTimePicker(first, settings[0], true) : '') : '') +
+    (capabilities.band ? '<label>统一波段<select data-shared-option="band">' +
+    '<option value="" disabled' + (commonBand === '' ? ' selected' : '') + '>分别设置</option><option value="0"' + (commonBand === '0' ? ' selected' : '') + '>全部波段</option>' +
+      first.bands.map(band => '<option value="' + band.number + '"' + (commonBand === String(band.number) ? ' selected' : '') + '>' + esc(downloadBandLabel(first,band.number)) + '</option>').join('') + '</select></label>' : '');
 }
 
 function changeSharedDownloadOption(field, value) {
@@ -6598,7 +6549,7 @@ function downloadSettings(product) {
 function downloadBandLabel(product, number) {
   if (!number) return '全部波段';
   const band = product.bands?.find(b => b.number === Number(number));
-  return ['C' + String(number).padStart(2, '0'), band?.wavelength, band?.resolution].filter(Boolean).join(' · ');
+  return ['C' + String(number).padStart(2, '0'), band?.wavelength, band?.resolution].filter(Boolean).join(' ');
 }
 
 function downloadAllTimesLabel(profile) {
@@ -6655,11 +6606,11 @@ function downloadProductOptions(product) {
   const profile = downloadTimeProfile(product), zone = downloadPeriodProduct(product) ? 'UTC' : downloadInputZone();
   const granuleCount = state.downloads.productOptions[product.product_key]?.granules?.selected?.length || 0;
   const disabled = common ? ' disabled' : '';
-  const summary = [settings.start && settings.end ? downloadEntryPeriod({product, settings, zone}) : '待选日期',
+  const summary = [common ? '' : settings.start && settings.end ? downloadEntryPeriod({product, settings, zone}) : '待选日期',
     granuleCount ? granuleCount + ' 个实际可用场景' : profile.kind === 'scan' ? (settings.mode === 'custom' ? settings.custom || '指定时次' : ({all: downloadAllTimesLabel(profile), hourly: '每小时整点', synoptic: '00 / 06 / 12 / 18'})[settings.mode]) : '',
     product.bands?.length ? downloadBandLabel(product, settings.band) : '',
     settings.processingVersion ? '处理版本 ' + settings.processingVersion : '',
-    settings.relatedCollections && !product.shared_asset_family ? '查询同产品各集合' : ''].filter(Boolean).join(' · ');
+    settings.relatedCollections && !product.shared_asset_family ? '查询同产品各集合' : ''].filter(Boolean);
   const type = ['observation', 'orbit'].includes(profile.kind) || (profile.kind === 'scan' && settings.customTime) ? 'datetime-local' : profile.kind === 'monthly' ? 'month' : profile.kind === 'annual' ? 'number' : 'date';
   const coverage = profile.kind === 'composite';
   const rangeLabel = downloadRangeLabel(product);
@@ -6677,8 +6628,8 @@ function downloadProductOptions(product) {
       (type === 'number' ? ' min="1900" max="9998" step="1"' : type === 'datetime-local' ? ' step="1"' : '') + disabled + '></label>';
   };
   return '<details class="download-product-options" data-download-options="' + esc(product.product_key) + '">' +
-    '<summary><span class="download-options-heading">' + (product.bands?.length ? '时间与波段' : downloadProcessingVersions(product).length ? '时间与处理版本' : '时间设置') + '</span><span class="download-options-summary">' + esc(summary) + '</span>' +
-    '<span class="download-options-toggle"><span class="download-options-expand">展开设置⌄</span><span class="download-options-collapse">收起设置⌃</span></span></summary><div class="download-option-fields">' +
+    '<summary><span class="download-options-heading">' + (product.bands?.length ? '时间与波段' : downloadProcessingVersions(product).length ? '时间与处理版本' : '时间设置') + '</span><span class="download-options-summary">' +
+    summary.map(text => '<span>' + esc(text) + '</span>').join('') + '</span></summary><div class="download-option-fields">' +
     '<label class="download-option-inherit"><input type="checkbox" data-option-field="inherit"' + (common ? ' checked' : '') + '>使用统一日期</label>' +
     (!common ? dateField('start', startLabel) + dateField('end', endLabel) : '') +
     (profile.kind === 'scan' ? '<label>时次（' + zone + '）<select data-option-field="mode">' + downloadTimeModes(settings.mode, product) + '</select></label>' +
@@ -6973,7 +6924,7 @@ function downloadEntryPeriod(entry) {
   const {settings, zone} = entry;
   const format = value => value.replace('T', ' ');
   const exclusive = settings.end.includes('T') ? '（不含）' : '';
-  return format(settings.start) + ' 至 ' + format(settings.end) + exclusive + ' · ' + zone;
+  return format(settings.start) + ' 至 ' + format(settings.end) + ' ' + zone + exclusive;
 }
 
 function downloadRange(start, end, zone = downloadInputZone()) {
@@ -6990,10 +6941,9 @@ function downloadRange(start, end, zone = downloadInputZone()) {
 function syncDownloadTimezones() {
   const zone = downloadInputZone();
   $('#download-timezone').value = state.downloads.displayZone;
-  $('#dl-timezone').value = state.downloads.displayZone;
   $('#download-monitor-timezone').value = state.downloads.history.displayZone;
-  $('#dl-start-label').textContent = `统一开始日期（${zone}）`;
-  $('#dl-end-label').textContent = `统一结束日期（${zone}，含当天）`;
+  $('#dl-start-label').textContent = `开始日期（${zone}）`;
+  $('#dl-end-label').textContent = `结束日期（${zone}，含当天）`;
 }
 
 function setDownloadTimezone(zone) {
@@ -7099,7 +7049,7 @@ async function submitDownload(event) {
     $('#dl-confirm-error').textContent = '';
     $('#dl-confirm-estimate').textContent = '正在估算容量…';
     $('#dl-confirm-submit').disabled = true;
-    $('#dl-confirm-submit').textContent = '确认提交';
+    $('#dl-confirm-submit').textContent = '提交任务';
     status.textContent = '';
     dialog.showModal();
     await loadDownloadEstimate(snapshot);
@@ -7228,17 +7178,17 @@ async function loadDownloadEstimate(snapshot) {
       const estimate = byProduct.get(product.product_key);
       if (!Number.isFinite(estimate?.bytes) || estimate.bytes < 0) return '容量暂不可估算';
       known++;
-      return '约 ' + formatCapacity(estimate.bytes) + ' · ' + (basisLabels[estimate.basis] || '样本估算');
+      return '约 ' + formatCapacity(estimate.bytes) + '（' + (basisLabels[estimate.basis] || '样本估算') + '）';
     });
     for (const [index, row] of [...document.querySelectorAll('#dl-confirm-summary .download-confirm-product-capacity')].entries()) {
       row.textContent = rows[index];
     }
     const missing = rows.length - known;
     total.textContent = known === 0 ? '容量暂不可估算' : missing ?
-      '已估算部分约 ' + formatCapacity(data.estimated_bytes) + ' · ' + missing + ' 个产品待估' :
-      '所选数据约 ' + formatCapacity(data.estimated_bytes);
+      '约 ' + formatCapacity(data.estimated_bytes) + '，另有 ' + missing + ' 个产品无法估算' :
+      '约 ' + formatCapacity(data.estimated_bytes);
     total.title = '按所选数据估算，实际新增下载量会随归档复用而减少。';
-    button.textContent = missing ? '仍然提交' : '确认提交';
+    button.textContent = missing ? '仍然提交' : '提交任务';
     snapshot.estimateReady = true;
     updateConfirmSubmitState(snapshot);
   } catch (error) {
@@ -7259,11 +7209,8 @@ async function loadDownloadEstimate(snapshot) {
 }
 
 function downloadSubmissionSummary(snapshot) {
-  const {products, entries} = snapshot;
-  const satellites = [...new Set(products.map(product => product.satellite || product.source_id))].join('、');
-  return '<dl class="download-task-summary"><div><dt>卫星</dt><dd>' + esc(satellites) + '</dd></div>' +
-    '<div><dt>时间基准</dt><dd>' + esc([...new Set(entries.map(entry => entry.zone))].join(' / ')) + '</dd></div></dl>' +
-    '<h3>产品清单 · ' + products.length + ' 个</h3><ul class="download-confirm-products">' +
+  const {entries} = snapshot;
+  return '<ul class="download-confirm-products">' +
     entries.map(entry => { const {product, band, times, settings, maapConfig, maapPreview} = entry; const version=productVersion(product);
       const shared = product.shared_asset_family && !settings?.exactCollection;
       const channel = earthcareDistributor(product);
@@ -7274,24 +7221,29 @@ function downloadSubmissionSummary(snapshot) {
       const stableNeedsChoice = Boolean(maapConfig?.mode === 'stable' && maapPreview?.requires_choice && !maapPreview?.blocked && !maapIndexing(maapPreview));
       const confirmedSkip = opt.baseline_gap_action === 'skip';
       const maapPlan = maapConfig ? '<div class="maap-confirm-plan' + (maapWarnings.length || maapHasGap || stableBlocked || stableNeedsChoice ? ' has-warning' : '') + '">' +
-        '<div class="maap-confirm-plan-head"><span class="maap-mode-pill ' + (stableBlocked ? 'mode-error' : 'mode-' + esc(maapConfig.mode)) + '">' + esc(MAAP_BASELINE_MODES[maapConfig.mode].label) + (maapConfig.mode === 'stable' ? ' · 人工审核推荐' : '') + '</span>' +
-        '<b>' + esc(maapBaselineSummaryText(maapConfig, maapPreview)) + '</b></div>' +
-        (maapPreview ? renderMAAPSegmentedTimeline(maapPreview, maapConfig, {compact: true}) : '<div class="maap-card-meta">正在核对基线分段预览…</div>') +
-        (maapConfig.mode === 'stable' ? '<div class="maap-card-meta">科学质量优先 · 推荐表人工审核 · 绝不自动换版' + (maapPreview?.reviewed_on ? ' · 审核日期 ' + esc(maapPreview.reviewed_on) : '') + '</div>' : '') +
-        (maapPreview?.reason ? '<div class="maap-preview-reason">' + esc(maapPreview.reason) + '</div>' : '') +
+        '<div class="maap-confirm-plan-head"><strong>' + esc(MAAP_BASELINE_MODES[maapConfig.mode].label) + '</strong>' +
+        (maapConfig.mode === 'latest' ? '' : '<b>' + esc(maapBaselineSummaryText(maapConfig, maapPreview)) + '</b>') + '</div>' +
+        (maapPreview ? renderMAAPSegmentedTimeline(maapPreview, maapProductType(product), {compact: true}) : '<div class="maap-card-meta">正在读取分段预览…</div>') +
+        (maapConfig.mode === 'stable' && maapPreview?.reviewed_on ? '<div class="maap-card-meta">人工审核于 ' + esc(maapPreview.reviewed_on) + '</div>' : '') +
+        (maapPreview?.reason && maapConfig.mode === 'stable' ? '<div class="maap-preview-reason">' + esc(maapPreview.reason) + '</div>' : '') +
         (stableBlocked ? '<div class="maap-alert danger" role="alert"><span class="maap-alert-text">当前时段稳定业务禁止下单，请返回改选统一基线或最新基线。</span></div>' : '') +
-        (stableNeedsChoice ? '<div class="maap-choice-panel"><span>缺失或未收录日期不会自动换版。' + (confirmedSkip ? '已确认仅下载推荐基线，缺失跳过：' : '请确认跳过缺失，或返回改选模式：') + '</span>' +
+        (stableNeedsChoice ? '<div class="maap-choice-panel"><span>' + (confirmedSkip ? '部分日期缺失或未收录，将跳过。' : '部分日期缺失或未收录。请确认跳过，或返回改选其他策略。') + '</span>' +
           '<label class="maap-gap-confirm"><input type="checkbox" data-maap-confirm-gap-skip="' + esc(product.product_key) + '"' + (confirmedSkip ? ' checked' : '') + '><span>仅下载推荐基线，缺失跳过</span></label></div>' : '') +
-        (maapWarnings.length ? '<ul class="maap-warning-list">' + maapWarnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
+        (maapWarnings.length ? maapWarningList(maapWarnings) : '') +
         '</div>' : '';
-      return '<li><strong>' + esc([product.satellite, product.data_type, version && !shared ? (product.source_id === 'earthcare' ? '目录版本 ' : '版本 ') + version : ''].filter(Boolean).join(' · ')) +
-      '</strong><span>' + esc(shared ? downloadCommonProductName(product) : downloadProductName(product)) + '</span><span>' + esc(downloadEntryPeriod(entry)) + '</span>' +
-      (channel ? '<span>' + esc([channel, settings?.relatedCollections ? '同产品各集合' : earthcareCollectionOption(product)].filter(Boolean).join(' · ')) + '</span>' : '') +
-      '<span>' + esc(entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone)) +
-      (product.bands?.length ? ' · ' + esc(downloadBandLabel(product, band)) : '') +
-      (settings?.processingVersion ? ' · 处理版本 ' + esc(settings.processingVersion) : '') +
+      const details = [
+        downloadEntryPeriod(entry),
+        entry.granules?.length ? entry.granules.length + ' 个实际可用场景' : downloadQueueTimeSelection({selection: {times}, time_profile: downloadTimeProfile(product)}, entry.zone),
+        product.bands?.length ? downloadBandLabel(product, band) : '',
+        channel ? [channel, settings?.relatedCollections ? '同产品各集合' : earthcareCollectionOption(product)].filter(Boolean).join(' ') : '',
+        version && !shared ? (product.source_id === 'earthcare' ? '目录版本 ' : '版本 ') + version : '',
+        settings?.processingVersion ? '处理版本 ' + settings.processingVersion : '',
+      ].filter(Boolean);
+      return '<li><div class="download-confirm-heading"><strong>' + esc([product.satellite, product.data_type].filter(Boolean).join(' ')) +
+      '</strong><span class="download-confirm-product-capacity">正在估算容量…</span></div>' +
+      '<span>' + esc(shared ? downloadCommonProductName(product) : downloadProductName(product)) + '</span>' +
+      '<span class="download-inline-list">' + details.map(text => '<span>' + esc(text) + '</span>').join('') +
       '</span>' + maapPlan +
-      '<span class="download-confirm-product-capacity">正在估算容量…</span>' +
       (entry.granules?.length ? '<details><summary>场景明细</summary><div class="download-confirm-granules">' + entry.granules.map(item => '<div>' + esc(downloadGranuleTime(item.start, entry.zone)) + '</div>').join('') + '</div></details>' : '') + '</li>'; }).join('') + '</ul>';
 }
 
@@ -7324,8 +7276,7 @@ async function confirmDownloadSubmission() {
     const task = payload.task;
     if (!task?.id) throw new Error('提交结果缺少任务信息，请重试');
     const title = payload.created ? '下载任务 #' + task.id + ' 已提交' : '已复用下载任务 #' + task.id;
-    $('#dl-submit-status').textContent = title;
-    $('#dl-submit-result').innerHTML = '<h3>' + esc(title) + '</h3>' + downloadTaskDetails(task);
+    $('#dl-submit-result').textContent = title;
     $('#dl-submit-result').classList.remove('hidden');
     $('#download-confirm').close();
     clearDownloadConfirmation();
@@ -7374,13 +7325,12 @@ function downloadQueueStage(value) {
 }
 
 function downloadQueueCounts(item) {
-  const parts = [
-    '已发现 ' + (Number(item.assets_queued) || 0),
-    '已完成 ' + (Number(item.files_done) || 0),
-  ];
-  if (Number(item.files_failed) > 0) parts.push('失败 ' + item.files_failed);
-  if (Number(item.files_waiting_auth) > 0) parts.push('待认证 ' + item.files_waiting_auth);
-  return parts.join(' · ');
+  const count = value => (Number(value) || 0).toLocaleString('en-US');
+  const parts = Number(item.assets_queued) > 0 ?
+    ['<span title="已完成 / 已发现">' + count(item.files_done) + ' / ' + count(item.assets_queued) + ' 个文件</span>'] : [];
+  if (Number(item.files_failed) > 0) parts.push('<span class="bad">失败 ' + count(item.files_failed) + '</span>');
+  if (Number(item.files_waiting_auth) > 0) parts.push('<span class="bad">待授权 ' + count(item.files_waiting_auth) + '</span>');
+  return '<span class="download-inline-list">' + parts.join('') + '</span>';
 }
 
 function downloadQueueTimeSelection(item, zone = state.downloads.displayZone) {
@@ -7388,26 +7338,31 @@ function downloadQueueTimeSelection(item, zone = state.downloads.displayZone) {
   const days = Object.keys(item.selection?.scenes || {});
   if (days.length) {
     const slots = days.reduce((count, day) => count + (item.selection.scenes[day]?.length || 0), 0);
-    return days.length + ' 天 · ' + slots + ' 个指定时次';
+    return days.length + ' 天，共 ' + slots + ' 个指定时次';
   }
   if (item.selection?.times?.length) {
     const times = item.selection.times.map(time => zone === 'BJT' ?
       String((Number(time.slice(0, 2)) + 8) % 24).padStart(2, '0') + time.slice(2) : time).sort();
-    if (times.length === 24 && times.every(time => time.endsWith(':00'))) return '每小时整点 · ' + zone;
-    return times.join(' / ') + ' · ' + zone;
+    if (times.length === 24 && times.every(time => time.endsWith(':00'))) return '每小时整点 ' + zone;
+    return times.join('、') + ' ' + zone;
   }
   const profile = item.time_profile;
   return profile?.kind === 'scan' ? downloadAllTimesLabel(profile) : profile?.semantic_label ||
     (profile?.kind === 'orbit' ? '沿轨观测' : profile?.kind === 'observation' ? '按时间范围查询' : profile?.label || '按时间范围查询');
 }
 
-function downloadQueueCard(key, stage, title, overview, content, expanded) {
+function downloadQueueStageLabel(state) {
+  const [label, tone] = downloadQueueStage(state);
+  return '<span class="download-queue-stage ' + tone + '">' + esc(label) + '</span>';
+}
+
+function downloadQueueCard(key, task, label, title, content, expanded) {
   return '<div class="download-queue-card' + (expanded ? ' expanded' : '') + '" data-queue-key="' + esc(key) + '">' +
     '<button class="download-queue-toggle" type="button" aria-expanded="' + expanded + '">' +
-    '<span class="download-queue-chevron" aria-hidden="true">›</span>' +
-    '<span class="download-queue-stage ' + esc(stage[1]) + '">' + esc(stage[0]) + '</span>' +
-    '<span class="download-queue-title" title="' + esc(title) + '">' + esc(title) + '</span>' +
-    '<span class="download-task-overview">' + overview + '</span></button>' +
+    '<span class="download-queue-chevron" aria-hidden="true"></span>' +
+    '<span class="download-queue-title" title="' + esc(title) + '"><span>' + esc(label) + '</span> ' + esc(title) + '</span>' +
+    '<span class="download-task-overview">' + downloadQueueCounts(task) + '</span>' +
+    downloadQueueStageLabel(task.state) + '</button>' +
     '<div class="download-queue-details">' + content + '</div></div>';
 }
 
@@ -7430,7 +7385,7 @@ function downloadTaskPeriod(task) {
   const items = task.downloads || [];
   if (!items.length) return '—';
   const start = items.map(item => item.start).sort()[0], end = items.map(item => item.end).sort().at(-1);
-  return downloadTimestamp(start, state.downloads.displayZone, true, true) + ' → ' + downloadTimestamp(end, state.downloads.displayZone, true, true);
+  return downloadTimestamp(start, state.downloads.displayZone, true, true) + ' 至 ' + downloadTimestamp(end, state.downloads.displayZone, true, true);
 }
 
 function downloadTaskDetails(task) {
@@ -7441,14 +7396,14 @@ function downloadTaskDetails(task) {
     : '';
   return '<dl class="download-task-summary"><div><dt>时间范围</dt><dd>' + esc(downloadTaskPeriod(task)) + '</dd></div>' +
     '<div><dt>提交时间</dt><dd>' + esc(downloadTimestamp(task.created_at, state.downloads.displayZone)) + '</dd></div>' +
-    '<div><dt>文件</dt><dd>' + esc(downloadQueueCounts(task)) + progressBar + '</dd></div></dl>' +
-    '<div class="download-queue-children">' + (task.downloads || []).map(item => {
-      const stage = downloadQueueStage(item.state);
+    (progressBar ? '<div><dt>归档进度</dt><dd><span class="download-task-counts">' + downloadQueueCounts(task) + '</span>' + progressBar + '</dd></div>' : '') + '</dl>' +
+    '<div class="download-queue-children">' + (task.downloads || []).map((item, i, items) => {
+      const several = items.length > 1;
       const catalogProduct = item.source_id === 'earthcare' &&
         state.downloads.catalog.find(product => product.product_key === item.collection_id);
       const product = catalogProduct || item;
       const channel = earthcareDistributor(product);
-      const name = [item.satellite, item.product_code, item.version ? (channel ? '目录版本 ' : '版本 ') + item.version : ''].filter(Boolean).join(' · ') || downloadProductName(item);
+      const name = [item.satellite, item.product_code, item.version ? (channel ? '目录版本 ' : '版本 ') + item.version : ''].filter(Boolean).join(' ') || downloadProductName(item);
       const zone = ['daily','composite','monthly','annual'].includes(item.time_profile?.kind) ? 'UTC' : state.downloads.displayZone;
       const scenes = Object.entries(item.selection?.scenes || {}).map(([day, times]) =>
         times.map(time => downloadTimestamp(day + 'T' + time + ':00Z', state.downloads.displayZone)).join(' / ')).join('；');
@@ -7462,12 +7417,13 @@ function downloadTaskDetails(task) {
         item.selection?.processing_version ? '处理版本 ' + item.selection.processing_version : ''].filter(Boolean);
       return '<div class="download-queue-child"><div class="download-task-product"><strong>' + esc(name) + '</strong>' +
         (item.product_name && item.product_name !== name ? '<span>' + esc(item.product_name) + '</span>' : '') +
-        (channel ? '<span>' + esc(earthcareDetails.join(' · ')) + '</span>' : '') +
-        '<span>' + esc(downloadTimestamp(item.start, zone, true, true) + ' → ' + downloadTimestamp(item.end, zone, true, true)) + '</span>' +
-        '<span>' + esc(scenes || downloadQueueTimeSelection(item, zone)) +
-        (item.selection?.band ? ' · C' + esc(String(item.selection.band).padStart(2, '0')) : '') + '</span></div>' +
-        '<span class="download-queue-stage ' + esc(stage[1]) + '">' + esc(stage[0]) + '</span>' +
-        '<span class="download-queue-child-count">' + esc(downloadQueueCounts(item)) + '</span>' +
+        '<span class="download-inline-list">' + [
+          several ? downloadTimestamp(item.start, zone, true, true) + ' 至 ' + downloadTimestamp(item.end, zone, true, true) : '',
+          scenes || downloadQueueTimeSelection(item, zone),
+          item.selection?.band ? 'C' + String(item.selection.band).padStart(2, '0') : '',
+          ...(channel ? earthcareDetails : []),
+        ].filter(Boolean).map(text => '<span>' + esc(text) + '</span>').join('') + '</span></div>' +
+        (several ? '<span class="download-queue-child-count">' + downloadQueueCounts(item) + '</span>' + downloadQueueStageLabel(item.state) : '') +
         (item.last_error ? '<div class="download-queue-error">' + esc(item.last_error) + '</div>' : '') + '</div>';
     }).join('') + '</div>';
 }
@@ -7553,7 +7509,7 @@ function drawDownloadChart(id, points, metric, bucketSeconds, windowName) {
     cursor.setAttribute('x1', xx.toFixed(1));
     cursor.setAttribute('x2', xx.toFixed(1));
     cursor.setAttribute('visibility', 'visible');
-    tip.textContent = downloadMonitorTime(nearest.at) + ' · ' + (metric === 'rate'
+    tip.textContent = downloadMonitorTime(nearest.at) + '  ' + (metric === 'rate'
       ? downloadRate(nearest.rate) : `${nearest.active} 活动 / ${nearest.limit} 上限`);
     tip.classList.remove('hidden');
     tip.style.left = Math.max(4, Math.min(bounds.width - tip.offsetWidth - 4, xx / width * bounds.width + 8)) + 'px';
@@ -7579,15 +7535,12 @@ function renderDownloadMonitor(statuses, liveAvailable) {
   const rate = selected.reduce((sum, item) => sum + satelliteTransferRate(item), 0);
   const queued = selected.reduce((sum, item) => sum + satelliteQueuedTransfers(item), 0);
   const hasLive = liveAvailable && selected.length > 0;
-  $('#download-kpi-rate').textContent = hasLive ? downloadRate(rate) : '—';
-  $('#download-kpi-active').textContent = hasLive ? `${active} / ${allowed}` : '—';
-  $('#download-kpi-queued').textContent = hasLive ? String(queued) : '—';
+  $('#download-kpi-queued').textContent = hasLive ? queued.toLocaleString('en-US') : '—';
   $('#download-chart-rate-now').textContent = hasLive ? downloadRate(rate) : '—';
   $('#download-chart-active-now').textContent = hasLive ? `${active} / ${allowed}` : '—';
   const samples = history.selected === 'all' ? historical : historical.filter(item => item.source_id === history.selected);
   const last = Math.max(0, ...samples.map(item => new Date(item.latest?.sampled_at).getTime() || 0));
-  const age = Date.now() - last;
-  $('#download-kpi-sampled').textContent = !last ? '等待样本' : age > 45_000 ? '采样中断' : downloadMonitorTime(last);
+  $('#download-kpi-sampled').textContent = last && Date.now() - last > 45_000 ? '采样中断，最后更新 ' + downloadMonitorTime(last) : '';
   const chartKey = `${history.window}|${history.selected}|${history.displayZone}|${history.payload?.generated_at || ''}`;
   if (history.chartKey !== chartKey) {
     const points = downloadHistoryPoints(historical, history.selected);
@@ -7652,7 +7605,7 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
   renderDownloadMonitor(statuses, liveAvailable);
   const providers = satelliteDownloadProviders(statuses);
   const list = $('#download-providers');
-  const html = providers.map(item => {
+  const rows = providers.map(item => {
     const states = item.states || {};
     const transferLimit = item.adaptive_concurrency || item.transfer_concurrency || 0;
     const rate = satelliteTransferRate(item);
@@ -7662,20 +7615,18 @@ function renderDownloadProviders(statuses, liveAvailable = true) {
     const verifyPending = (states.verifying || 0) + (states.verify_wait || 0);
     const archiveChecks = (states.archive_check || 0) + (states.archive_checking || 0);
     const archiveReview = states.archive_review || 0;
-    const chip = (label, value, tone = '') =>
-      '<span class="download-provider-chip ' + tone + '"><b>' + esc(label) + '</b><span>' + esc(value) + '</span></span>';
-    return '<div class="download-provider satellite-provider"><strong class="download-provider-name">' + esc(accessSourceName(item.source_id)) + '</strong>' +
-      chip('速度', downloadRate(rate), rate > 0 ? 'info' : '') +
-      chip('传输', active + ' / ' + transferLimit, active > 0 ? 'info' : '') +
-      chip('校验', verifying + ' / ' + (item.verify_concurrency || 0), verifying > 0 ? 'info' : '') +
-      chip('排队', waiting, waiting > 0 ? 'wait' : '') +
-      chip('待校验', verifyPending, verifyPending > 0 ? 'wait' : '') +
-      chip('归档核销', archiveChecks, archiveChecks > 0 ? 'info' : '') +
-      chip('待复核', archiveReview, archiveReview > 0 ? 'bad' : '') +
-      chip('完成', states.done || 0, states.done > 0 ? 'good' : '') +
-      chip('失败', states.failed || 0, states.failed > 0 ? 'bad' : '') +
-      chip('待授权', states.waiting_auth || 0, states.waiting_auth > 0 ? 'bad' : '') + '</div>';
-  }).join('') || '<div class="pool-empty">暂无数据源状态</div>';
+    const count = (value, tone = '') => '<td class="' + (value ? tone : 'zero') + '">' + (Number(value) || 0).toLocaleString('en-US') + '</td>';
+    const ratio = (value, limit) => '<td class="' + (value ? '' : 'zero') + '">' + value + ' / ' + limit + '</td>';
+    return '<tr><th scope="row">' + esc(accessSourceName(item.source_id)) + '</th>' +
+      '<td class="' + (rate ? '' : 'zero') + '">' + esc(downloadRate(rate)) + '</td>' +
+      ratio(active, transferLimit) + ratio(verifying, item.verify_concurrency || 0) +
+      count(waiting) + count(verifyPending) + count(archiveChecks) + count(archiveReview, 'bad') +
+      count(states.done) + count(states.failed, 'bad') + count(states.waiting_auth, 'bad') + '</tr>';
+  }).join('');
+  const html = rows ? '<table class="download-provider-table"><thead><tr>' +
+    ['数据源', '速度', '传输', '校验', '排队', '待校验', '归档核销', '待复核', '完成', '失败', '待授权']
+      .map(label => '<th scope="col">' + label + '</th>').join('') + '</tr></thead><tbody>' + rows + '</tbody></table>' :
+    '<div class="pool-empty">暂无数据源状态</div>';
   if (list.innerHTML !== html) {
     const offset = list.scrollLeft;
     list.innerHTML = html;
@@ -7691,21 +7642,18 @@ function renderDownloadTasks(items) {
     const satellites = [...new Set(products.map(item => item.satellite ||
       state.sources.find(source => source.id === item.source_id)?.name || item.source_id).filter(Boolean))];
     const names = [...new Set(products.map(item => item.product_code || downloadProductName(item)).filter(Boolean))];
-    const title = [satellites.join(' / '), names.slice(0, 3).join('、')].filter(Boolean).join(' · ') +
+    const title = [satellites.join('、'), names.slice(0, 3).join('、')].filter(Boolean).join(' ') +
       (names.length > 3 ? ' 等 ' + names.length + ' 个产品' : '');
-    const overview = esc(downloadQueueCounts(task));
-    const legacy = task.kind === 'legacy', id = legacy ? task.request_id : task.id;
+    const legacy = task.kind === 'legacy';
     const key = task.key || 'task-' + task.id;
-    const label = legacy ? '历史请求 #' + id : '任务 #' + id;
-    const details = '<div class="download-queue-detail-title">' + esc(label) + ' · ' + products.length + ' 个产品</div>' + downloadTaskDetails(task);
-    return downloadQueueCard(key, downloadQueueStage(task.state), (legacy ? label : '#' + id) + ' · ' + title,
-      overview, details, expandedDownloadTasks.has(key));
+    const label = legacy ? '历史请求 #' + task.request_id : '#' + task.id;
+    return downloadQueueCard(key, task, label, title, downloadTaskDetails(task), expandedDownloadTasks.has(key));
   }).join('') || '<div class="pool-empty">暂无下载任务</div>';
   bindDownloadQueue(holder, expandedDownloadTasks);
   const {page, pages, total, hasMore, nextCursor} = state.downloads;
   const pager = $('#download-pages');
   pager.classList.toggle('hidden', total <= 30 && !hasMore);
-  $('#download-page-summary').textContent = `共 ${total} 个任务，每页最多 ${limit} 项`;
+  $('#download-page-summary').textContent = `共 ${total} 个任务`;
   $('#download-page-current').textContent = `第 ${page} / ${Math.max(1, pages)} 页`;
   $('#download-page-prev').disabled = page <= 1;
   $('#download-page-next').disabled = page >= pages;
@@ -9043,24 +8991,6 @@ function bind() {
     localStorage.setItem('satellite-data-download-window', button.dataset.downloadWindow);
     state.downloads.history.chartKey = '';
     loadDownloads(true, true);
-  });
-  $('#dl-timezone').addEventListener('change', event => setDownloadTimezone(event.target.value));
-  $('#dl-guide').addEventListener('click', event => {
-    const step = event.target.closest('[data-guide]')?.dataset.guide;
-    if (step === '0') $('#dl-search').focus();
-    if (step === '1') {
-      const custom = selectedDownloadProducts().find(p => {
-        const settings = downloadSettings(p);
-        if (!settings.customTime) return false;
-        try { downloadProductInterval(p,settings); return false; } catch { return true; }
-      });
-      const editor = custom && [...document.querySelectorAll('[data-download-options]')].find(n => n.dataset.downloadOptions === custom.product_key);
-      if (editor) {
-        editor.open = true;
-        editor.querySelector('summary').focus();
-      } else ($('#dl-start').value && !$('#dl-end').value ? $('#dl-end') : $('#dl-start')).focus();
-    }
-    if (step === '2') $('#dl-submit').click();
   });
   $('#download-submit-form').addEventListener('click', event => {
     const sw = event.target.closest('[data-maap-switch]');

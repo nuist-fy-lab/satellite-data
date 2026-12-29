@@ -57,7 +57,7 @@ test('downloads default UTC and transfer monitoring defaults BJT, independent of
   h.context.syncDownloadTimezones();
   assert.equal(h.element('#download-timezone').value, 'UTC');
   assert.equal(h.element('#download-monitor-timezone').value, 'BJT');
-  assert.equal(h.element('#dl-start-label').textContent, '统一开始日期（UTC）');
+  assert.equal(h.element('#dl-start-label').textContent, '开始日期（UTC）');
   assert.match(html, /id="download-timezone"[^>]*>[\s\S]*?<option value="UTC">UTC<\/option>/);
   assert.match(html, /id="download-monitor-timezone"[^>]*>[\s\S]*?<option value="BJT" selected>BJT<\/option>/);
 });
@@ -79,7 +79,7 @@ test('task control updates the form and cached request list immediately without 
   h.element('#download-timezone').listeners.change({target: {value: 'BJT'}});
   assert.match(h.element('#download-tasks').innerHTML, /2027-01-01 04:00 BJT/);
   assert.match(h.element('#download-tasks').innerHTML, /2027-01-01 10:00 BJT/);
-  assert.equal(h.element('#dl-start-label').textContent, '统一开始日期（BJT）');
+  assert.equal(h.element('#dl-start-label').textContent, '开始日期（BJT）');
   assert.equal(h.storage.get('satellite-data-download-zone'), 'BJT');
   assert.equal(h.run('state.downloads.history.displayZone'), 'BJT');
   h.element('#download-timezone').listeners.change({target: {value: 'UTC'}});
@@ -118,8 +118,8 @@ test('satellite transfer monitoring excludes ERA5 and CAMS from totals, charts a
     renderDownloadProviders(live);
   `);
   assert.deepEqual(h.element('#download-monitor-provider').options.map(option => option.value), ['all', 'goes']);
-  assert.equal(h.element('#download-kpi-active').textContent, '1 / 5');
-  assert.equal(h.element('#download-kpi-rate').textContent, '1.0 KiB/s');
+  assert.equal(h.element('#download-chart-active-now').textContent, '1 / 5');
+  assert.equal(h.element('#download-chart-rate-now').textContent, '1.0 KiB/s');
   assert.equal(h.element('#download-chart-rate').textContent, 1024);
   assert.doesNotMatch(h.element('#download-providers').innerHTML, /ERA5|CAMS/i);
 });
@@ -142,26 +142,27 @@ test('transfer monitor includes archive checks in its summary, history and provi
     document.querySelector('#' + id).textContent = points[0]?.[metric === 'rate' ? 'bytes_per_second' : 'active_transfers'];
   };
   renderDownloadProviders(providers);`);
-  const rows = h.element('#download-providers').innerHTML.split('<div class="download-provider satellite-provider">').slice(1);
+  const table = h.element('#download-providers').innerHTML;
+  const heads = [...table.matchAll(/<th scope="col">([^<]+)/g)].map(match => match[1]);
+  const rows = table.split('<th scope="row">').slice(1).map(row =>
+    Object.fromEntries([...row.matchAll(/<td class="([^"]*)">([^<]*)/g)].map((cell, i) => [heads[i + 1], cell.slice(1)])));
   assert.equal(rows.length, 2);
-  const labels = row => [...row.matchAll(/<b>([^<]+)<\/b>/g)].map(match => match[1]);
-  assert.deepEqual(labels(rows[0]), labels(rows[1]));
-  assert.match(rows[0], /<b>归档核销<\/b><span>0<\/span>/);
-  assert.match(rows[1], /<b>归档核销<\/b><span>13<\/span>/);
-  assert.match(rows[1], /<b>速度<\/b><span>3\.0 MiB\/s<\/span>/);
-  assert.match(rows[1], /<b>传输<\/b><span>3 \/ 3<\/span>/);
-  assert.equal(h.element('#download-kpi-rate').textContent, '4.0 MiB/s');
-  assert.equal(h.element('#download-kpi-active').textContent, '4 / 7');
+  assert.deepEqual(rows[0]['归档核销'], ['zero', '0']);
+  assert.equal(rows[1]['归档核销'][1], '13');
+  assert.deepEqual(rows[1]['待复核'], ['bad', '1']);
+  assert.equal(rows[1]['速度'][1], '3.0 MiB/s');
+  assert.equal(rows[1]['传输'][1], '3 / 3');
+  assert.equal(h.element('#download-chart-active-now').textContent, '4 / 7');
   assert.equal(h.element('#download-kpi-queued').textContent, '11');
   assert.equal(h.element('#download-chart-rate-now').textContent, '4.0 MiB/s');
   assert.equal(h.element('#download-chart-rate').textContent, 4194304);
   assert.equal(h.element('#download-chart-active').textContent, 4);
   h.run("state.downloads.history.selected='earthcare';renderDownloadMonitor(providers,true)");
-  assert.equal(h.element('#download-kpi-rate').textContent, '3.0 MiB/s');
+  assert.equal(h.element('#download-chart-rate-now').textContent, '3.0 MiB/s');
   assert.equal(h.element('#download-chart-rate').textContent, 3145728);
   assert.equal(h.element('#download-chart-active').textContent, 3);
   h.run('renderDownloadMonitor(providers,false)');
-  assert.equal(h.element('#download-kpi-rate').textContent, '—');
+  assert.equal(h.element('#download-chart-rate-now').textContent, '—');
 });
 
 test('timestamps handle offsets and date rollover without using the browser timezone', () => {
@@ -178,10 +179,10 @@ test('download tasks show at most 30 items per page', () => {
     files_done:0, assets_queued:1, start:'2023-01-01T00:00:00Z',end:'2023-01-02T00:00:00Z'}]}));
   h.context.applyDownloadPage({tasks:items, page:1, pages:2, total:33});
   assert.equal(h.run('state.downloads.tasks.length'), 30);
-  assert.match(h.element('#download-page-summary').textContent, /33 个任务，每页最多 30 项/);
+  assert.match(h.element('#download-page-summary').textContent, /共 33 个任务/);
   assert.equal(h.element('#download-page-prev').disabled, true);
   assert.equal(h.element('#download-page-next').disabled, false);
-  assert.doesNotMatch(h.element('#download-tasks').innerHTML, /任务 #1 ·/);
+  assert.doesNotMatch(h.element('#download-tasks').innerHTML, /<span>#1<\/span>/);
   h.context.changeDownloadPage(1);
   assert.equal(h.run('state.downloads.page'), 2);
   h.context.applyDownloadPage({tasks:items.slice(30), page:2, pages:2, total:33});
@@ -211,12 +212,11 @@ test('task cards expose satellite, product, time selection and progress before e
   const closed = h.element('#download-tasks').innerHTML;
   assert.match(closed, /download-queue-toggle/);
   assert.match(closed, /aria-expanded="false"/);
-  assert.match(closed, /任务 #43 · 1 个产品/);
-  assert.match(closed, /Aqua · MYD06_L2/);
-  assert.match(closed, /00:00 \/ 12:00 · UTC/);
+  assert.match(closed, /<span>#43<\/span> Aqua MYD06_L2/);
+  assert.match(closed, /00:00、12:00 UTC/);
   assert.doesNotMatch(closed, /批量|下载请求/);
   assert.match(closed, /执行中/);
-  assert.match(closed, /已发现 6 · 已完成 2/);
+  assert.match(closed, /2 \/ 6 个文件/);
   assert.match(closed, /CMR MODIS search returned HTTP 502/);
   assert.doesNotMatch(closed.split('</button>', 1)[0], /<progress\b|download-task-progress/);
   h.run('expandedDownloadTasks.add("task-43")');
@@ -260,9 +260,9 @@ test('BJT dates and custom times submit corresponding UTC values including previ
   await h.context.submitDownload({preventDefault() {}});
   assert.equal(h.requests.length, 0);
   assert.equal(h.previews.length, 1);
-  assert.match(h.element('#dl-confirm-estimate').textContent, /所选数据约 1 MB/);
+  assert.match(h.element('#dl-confirm-estimate').textContent, /约 1 MB/);
   assert.equal(h.element('#download-confirm').open, true);
-  assert.match(h.element('#dl-confirm-summary').innerHTML, /2027-01-01 至 2027-01-01 · BJT/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML, /2027-01-01 至 2027-01-01 BJT/);
   await h.context.confirmDownloadSubmission();
   assert.equal(h.requests.length, 1);
   assert.deepEqual(JSON.parse(h.requests[0].body), {
@@ -272,7 +272,7 @@ test('BJT dates and custom times submit corresponding UTC values including previ
   });
   assert.equal(h.requests[0].url, '/api/v1/download-tasks');
   assert.equal(h.requests[0].body, h.previews[0].body);
-  assert.equal(h.element('#dl-submit-status').textContent, '下载任务 #7 已提交');
+  assert.equal(h.element('#dl-submit-result').textContent, '下载任务 #7 已提交');
   assert.equal(h.element('#download-confirm').open, false);
 });
 
@@ -289,7 +289,7 @@ test('CDS input dates remain explicitly UTC without restricting BJT list display
   h.run("state.downloads.catalog=[{product_key:'era5:sample',source_id:'era5'}];state.downloads.selectedProducts.add('era5:sample')");
   h.context.setDownloadTimezone('BJT');
   assert.equal(h.element('#download-timezone').value, 'BJT');
-  assert.equal(h.element('#dl-start-label').textContent, '统一开始日期（UTC）');
+  assert.equal(h.element('#dl-start-label').textContent, '开始日期（UTC）');
   assert.equal(h.context.downloadRange('2026-10-06', '2026-10-06').start, '2026-10-06T00:00:00.000Z');
   assert.deepEqual([...h.context.downloadTimes({mode:'synoptic'})], ['00:00', '06:00', '12:00', '18:00']);
 });
@@ -328,7 +328,7 @@ test('cascading multi-satellite filters retain the selected basket across search
   h.element('#dl-search').value = 'MYD06';
   h.context.renderDownloadSelection();
   assert.equal(h.element('#dl-filtered-count').textContent, '1');
-  assert.equal(h.element('#dl-selected-count').textContent, '已选 3 个');
+  assert.equal(h.element('#dl-basket-count').textContent, '3');
   h.context.selectDownloadResults(false);
   assert.equal(h.run('state.downloads.selectedProducts.size'), 2);
   assert.equal(h.run("state.downloads.selectedProducts.has('goes:rad')"), true);
@@ -362,8 +362,8 @@ test('confirmation can be cancelled and submits the reviewed snapshot exactly on
   for (const [id,value] of Object.entries({start:'2026-01-01',end:'2026-01-02'})) h.element('#dl-'+id).value=value;
   await h.context.submitDownload({preventDefault(){}});
   assert.equal(h.requests.length,0);
-  assert.match(h.element('#dl-confirm-summary').innerHTML,/Aqua、GOES-18/);
-  assert.match(h.element('#dl-confirm-summary').innerHTML,/00:00 \/ 06:00 \/ 12:00 \/ 18:00/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML,/Aqua MYD06_L2.*GOES-18 ABI-L1b-RadF/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML,/00:00、06:00、12:00、18:00/);
   h.context.closeDownloadConfirmation();
   await h.context.confirmDownloadSubmission();
   assert.equal(h.requests.length,0);
@@ -382,7 +382,7 @@ test('confirmation can be cancelled and submits the reviewed snapshot exactly on
   respond({ok:true,json:async()=>({created:true,task:{id:12,downloads:[]}})});
   await Promise.all([first,second]);
   assert.equal(h.element('#download-confirm').open,false);
-  assert.match(h.element('#dl-submit-result').innerHTML,/下载任务 #12 已提交/);
+  assert.match(h.element('#dl-submit-result').textContent,/下载任务 #12 已提交/);
 });
 
 test('failed submission retains the reviewed selection for an explicit retry', async () => {
@@ -451,8 +451,8 @@ test('mixed temporal products submit independent observation windows and UTC cal
   assert.equal(opts['modis:monthly'].end,'2024-03-01T00:00:00.000Z');
   assert.equal(opts['modis:annual'].start,'2024-01-01T00:00:00.000Z');
   assert.equal(opts['modis:annual'].end,'2025-01-01T00:00:00.000Z');
-  assert.match(h.element('#dl-confirm-summary').innerHTML,/C02 · 0.64 µm · 0.5 km/);
-  assert.match(h.element('#dl-confirm-summary').innerHTML,/2024-02-29 08:30 至 2024-02-29 09:15（不含） · BJT/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML,/C02 0.64 µm 0.5 km/);
+  assert.match(h.element('#dl-confirm-summary').innerHTML,/2024-02-29 08:30 至 2024-02-29 09:15 BJT（不含）/);
   assert.equal(h.requests.length,0);
 });
 
@@ -475,8 +475,8 @@ test('each product exposes only applicable controls and independent band definit
   assert.equal(h.run("downloadSettings(state.downloads.catalog[0]).start"),'2026-01-01');
   assert.equal(h.run("downloadSettings(state.downloads.catalog[0]).band"),2);
   assert.equal(h.run("downloadSettings(state.downloads.catalog[0]).mode"),'custom');
-  assert.equal(h.run("downloadBandLabel(state.downloads.catalog[0],2)"),'C02 · 0.64 µm · 0.5 km');
-  assert.equal(h.run("downloadBandLabel(state.downloads.catalog[1],2)"),'C02 · 0.51 µm · 1 km');
+  assert.equal(h.run("downloadBandLabel(state.downloads.catalog[0],2)"),'C02 0.64 µm 0.5 km');
+  assert.equal(h.run("downloadBandLabel(state.downloads.catalog[1],2)"),'C02 0.51 µm 1 km');
   const render=kind=>h.run(`downloadProductOptions(state.downloads.catalog.find(p=>p.time_profile.kind==='${kind}'))`);
   assert.match(render('scan'),/data-option-field="mode"/);
   for(const kind of ['observation','orbit','daily','monthly']) assert.doesNotMatch(render(kind),/data-option-field="mode"|data-option-field="band"/);
