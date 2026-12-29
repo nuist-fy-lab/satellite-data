@@ -6007,16 +6007,30 @@ function closeDownloadFilters(except = null) {
   for (const filter of document.querySelectorAll('.download-filter[open]')) if (filter !== except) filter.open = false;
 }
 
-// Cal/Val and commissioning collections only appear once they are picked in the
-// collection filter. Their files mostly repeat the open collections.
-function downloadAccessAllowed(product) {
-  return !['calval', 'commissioning'].includes(product.metadata?.access_class) ||
-    !!state.downloads.filters.collection?.has(earthcareCollection(product));
+// Open collections start ticked. Cal/Val and commissioning collections mostly
+// repeat their files and start unticked. The filter holds the collections that
+// the user switched away from that default.
+function downloadCollectionDefault(product) {
+  return !['calval', 'commissioning'].includes(product.metadata?.access_class);
 }
 
-function filteredDownloadProducts({ignoreBaseline = false, ignoreAccess = false} = {}) {
+function downloadCollectionShown(product) {
+  return downloadCollectionDefault(product) !== !!state.downloads.filters.collection?.has(earthcareCollection(product));
+}
+
+function changeDownloadCollection(collection, shown) {
+  const product = state.downloads.catalog.find(product => earthcareCollection(product) === collection);
+  if (!product) return;
+  const changed = new Set(state.downloads.filters.collection);
+  if (shown === downloadCollectionDefault(product)) changed.delete(collection); else changed.add(collection);
+  state.downloads.filters.collection = changed;
+  refreshDownloadFilters();
+}
+
+function filteredDownloadProducts({ignoreBaseline = false, ignoreCollection = false} = {}) {
   const search = ($('#dl-search').value || '').trim().toLowerCase();
-  return state.downloads.catalog.filter(product => distributorOnline(product) && (ignoreAccess || downloadAccessAllowed(product)) && dlStages.every(([id, , field]) => {
+  return state.downloads.catalog.filter(product => distributorOnline(product) && (ignoreCollection || downloadCollectionShown(product)) && dlStages.every(([id, , field]) => {
+    if (id === 'collection') return true;
     if (ignoreBaseline && id === 'processing_baseline') return true;
     const selected = state.downloads.filters[id];
     return !selected?.size || downloadFilterValues(id, product, field).some(value => selected.has(value));
@@ -6051,7 +6065,8 @@ function refreshDownloadFilters() {
   const focus = holder.contains?.(document.activeElement) ? document.activeElement : null;
   const opened = new Set([...(holder.querySelectorAll?.('details[open]') || [])].map(node => node.dataset.filter));
   let listed = state.downloads.catalog.filter(distributorOnline);
-  let items = listed.filter(downloadAccessAllowed);
+  let items = listed.filter(downloadCollectionShown);
+  let collectionSummary = '';
   const controls = [];
   let primaryCount = 0;
   const explanations = {
@@ -6065,7 +6080,7 @@ function refreshDownloadFilters() {
     }
     const earthcareOnly = items.length > 0 && items.every(product => product.source_id === 'earthcare');
     const label = id === 'version' && earthcareOnly ? '目录版本' : name;
-    const values = uniqueSorted((id === 'collection' ? listed : items).flatMap(product => downloadFilterValues(id, product, field)));
+    const values = uniqueSorted(items.flatMap(product => downloadFilterValues(id, product, field)));
     const keepUnmatched = state.downloads.catalogLoading || id === 'distributor' || id === 'collection';
     const selected = new Set([...(state.downloads.filters[id] || [])].filter(value => keepUnmatched || values.includes(value)));
     if (id !== 'distributor') state.downloads.filters[id] = selected;
@@ -6084,14 +6099,28 @@ function refreshDownloadFilters() {
           esc(value) + '</option>').join('') + '</select></label>');
       continue;
     }
+    if (id === 'collection') {
+      const order = product => earthcareAccessOrder.indexOf(product.metadata?.access_class);
+      const choices = [...new Map(listed.filter(earthcareCollection).map(product => [earthcareCollection(product), product])).values()]
+        .sort((a, b) => order(a) - order(b) || earthcareCollection(a).localeCompare(earthcareCollection(b)));
+      if (!choices.length) continue;
+      const optionName = product => earthcareDistributor(product) === 'JAXA G-Portal' ? product.data_type : earthcareCollectionLabel(product);
+      collectionSummary = [...new Set(choices.filter(downloadCollectionShown).map(optionName))].join('、') || '未选择';
+      controls.push('<div class="download-filter-field"><span>' + label + '</span><details class="download-filter" data-filter="collection"' + (opened.has(id) ? ' open' : '') + '>' +
+        '<summary aria-label="' + esc(label + '：' + collectionSummary) + '"><span>' + esc(collectionSummary) + '</span></summary><div class="download-filter-options">' +
+        choices.map(product => '<label><input type="checkbox" data-download-filter="collection" value="' + esc(earthcareCollection(product)) + '"' +
+          (downloadCollectionShown(product) ? ' checked' : '') + '><span>' + esc(optionName(product)) +
+          (optionName(product) === earthcareCollection(product) ? '' : '<small class="download-filter-hint">' + esc(earthcareCollection(product)) + '</small>') +
+          '</span></label>').join('') + '</div></details></div>');
+      continue;
+    }
     if (!values.length && !selected.size) continue;
-    const collectionLabels = id === 'collection' ? new Map(listed.map(product => [earthcareCollection(product), earthcareCollectionOption(product)])) : null;
     const optionName = value => id === 'source' ? sourceFamilyLabels[value] || value :
-      collectionLabels?.get(value) || downloadFieldLabel(value);
-    const summary = selected.size ? [...selected].map(optionName).join('、') : id === 'collection' ? '公开集合' : '全部';
+      downloadFieldLabel(value);
+    const summary = selected.size ? [...selected].map(optionName).join('、') : '全部';
     controls.push('<div class="download-filter-field"><span' + (explanations[id] ? ' title="' + esc(explanations[id]) + '"' : '') + '>' + esc(label) + '</span><details class="download-filter" data-filter="' + id + '"' + (opened.has(id) ? ' open' : '') + '>' +
       '<summary aria-label="' + esc(label + '：' + summary) + '"><span>' + esc(summary) + '</span></summary><div class="download-filter-options">' +
-      '<button type="button" data-download-filter-clear="' + id + '">' + (id === 'collection' ? '仅公开集合' : '全部' + esc(label)) + '</button>' +
+      '<button type="button" data-download-filter-clear="' + id + '">' + '全部' + esc(label) + '</button>' +
       uniqueSorted([...values, ...selected]).map(value => '<label><input type="' + (id === 'distributor' ? 'radio" name="dl-distributor' : 'checkbox') + '" data-download-filter="' + id + '" value="' + esc(value) + '"' +
         (selected.has(value) ? ' checked' : '') + '><span>' + esc(optionName(value)) +
         (id === 'temporal' ? '<small class="download-filter-hint">' + esc(downloadTemporalOptionHint(value)) + '</small>' : '') +
@@ -6107,7 +6136,7 @@ function refreshDownloadFilters() {
   }
   const extra = controls.splice(primaryCount);
   const active = dlStages.slice(dlStages.findIndex(([id]) => id === 'distributor')).filter(([id]) => state.downloads.filters[id]?.size).map(([id,label]) =>
-    label + ' ' + [...state.downloads.filters[id]].join('、'));
+    label + ' ' + (id === 'collection' ? collectionSummary : [...state.downloads.filters[id]].join('、')));
   const expanded = holder.querySelector?.('.dl-extra')?.open;
   holder.innerHTML = controls.join('') + (extra.length ?
     '<details class="dl-extra"' + (expanded ? ' open' : '') + '><summary>更多筛选<span>' +
@@ -6314,7 +6343,7 @@ function renderDownloadSelection() {
   const chunkSize = 60;
   if (!groups.length) {
     resultsEl.innerHTML = '<div class="download-picker-empty">' + (state.downloads.catalogLoading ? '正在读取产品目录…' :
-      filteredDownloadProducts({ignoreAccess: true}).length ? '公开集合中没有匹配的产品，可在“更多筛选”的“访问集合”中选择其他集合' : '没有匹配的产品') + '</div>';
+      filteredDownloadProducts({ignoreCollection: true}).length ? '所选集合中没有匹配的产品，可在“更多筛选”的“访问集合”中勾选其他集合' : '没有匹配的产品') + '</div>';
   } else {
     resultsEl.innerHTML = renderGroups(groups.slice(0, chunkSize));
     restoreProductFocus();
@@ -9002,6 +9031,10 @@ function bind() {
     }
     if (id === 'distributor') {
       changeDownloadDistributor(event.target.value);
+      return;
+    }
+    if (id === 'collection') {
+      changeDownloadCollection(event.target.value, event.target.checked);
       return;
     }
     const selected = state.downloads.filters[id] || new Set();

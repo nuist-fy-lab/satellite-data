@@ -21,28 +21,34 @@ test('EarthCARE lists open collections until another collection is picked', asyn
       {product_key:'modis:c7',data_type:'MYD03',version:'7',version_alternatives:[{product_key:'modis:c61'}]},
     ];refreshDownloadFilters();`);
   const results = () => h.element('#dl-product-results').innerHTML;
-  const collections = values => {
-    h.run(`state.downloads.filters.collection=new Set(${JSON.stringify(values)})`);
-    h.context.refreshDownloadFilters();
-  };
+  const pick = h.context.changeDownloadCollection;
   assert.equal(h.element('#dl-filtered-count').textContent, '2');
   assert.match(results(), /data-download-product="earthcare:EarthCAREL2Validated_MAAP:AC__TC__2B".*公开集合/);
   assert.doesNotMatch(results(), /Cal\/Val|Commissioning/);
   assert.match(results(), /版本 6\.1/);
   // The other collections stay available as choices.
   const filters = h.element('#dl-filters').innerHTML;
-  assert.match(filters, /访问集合：公开集合".*>仅公开集合<.*value="EarthCAREL2InstChecked_MAAP".*Cal\/Val.*value="EarthCAREL2Products_MAAP".*Commissioning/);
+  assert.match(filters, /访问集合：公开集合".*value="EarthCAREL2Validated_MAAP" checked>.*公开集合.*value="EarthCAREL2InstChecked_MAAP">.*Cal\/Val.*value="EarthCAREL2Products_MAAP">.*Commissioning/);
+  assert.doesNotMatch(filters, /data-download-filter-clear="collection"/);
   assert.doesNotMatch(filters, /CPR_APC_2A/);
   h.element('#dl-search').value = 'CPR_APC_2A';
   h.context.renderDownloadSelection();
-  assert.match(results(), /公开集合中没有匹配的产品/);
-  collections(['EarthCAREL2InstChecked_MAAP']);
+  assert.match(results(), /所选集合中没有匹配的产品/);
+  pick('EarthCAREL2InstChecked_MAAP', true);
   assert.match(results(), /data-download-product="earthcare:EarthCAREL2InstChecked_MAAP:CPR_APC_2A"/);
   h.element('#dl-search').value = '';
 
-  collections(['EarthCAREL2InstChecked_MAAP', 'EarthCAREL2Products_MAAP', 'EarthCAREL2Validated_MAAP']);
+  pick('EarthCAREL2Products_MAAP', true);
   assert.match(results(), /download-product-family-summary.*3 个集合/);
-  collections([]);
+  assert.match(h.element('#dl-filters').innerHTML, /访问集合：公开集合、Cal\/Val、Commissioning"/);
+  pick('EarthCAREL2Validated_MAAP', false);
+  assert.match(results(), /2 个集合/);
+  assert.doesNotMatch(results(), /公开集合/);
+  pick('EarthCAREL2InstChecked_MAAP', false);
+  pick('EarthCAREL2Products_MAAP', false);
+  assert.match(h.element('#dl-filters').innerHTML, /访问集合：未选择"/);
+  pick('EarthCAREL2Validated_MAAP', true);
+  assert.equal(h.run('state.downloads.filters.collection.size'), 0, 'back to the default');
   h.context.selectDownloadResults(true);
   assert.deepEqual([...h.run('state.downloads.selectedProducts')].sort(), [open, 'modis:c61', 'modis:c7']);
   h.context.selectDownloadProduct('modis:c61', false);
@@ -93,12 +99,11 @@ test('EarthCARE filters keep distributor, collection and file processing version
     ];
     state.downloads.filters.source=new Set(['earthcare']);`);
   h.context.changeDownloadDistributor('');
-  const all = "state.downloads.filters.collection=new Set(['EarthCAREL2Validated_MAAP','EarthCAREL2InstChecked_MAAP','16042001']);";
-  h.run(all);
+  h.run("state.downloads.filters.collection=new Set(['EarthCAREL2InstChecked_MAAP']);");
   h.context.refreshDownloadFilters();
   const filters = h.element('#dl-filters').innerHTML;
   assert.match(filters, /分发渠道.*ESA MAAP.*JAXA G-Portal/);
-  assert.match(filters, /访问集合.*16042001.*Cal\/Val（EarthCAREL2InstChecked_MAAP）/);
+  assert.match(filters, /访问集合.*value="16042001" checked>.*Cal\/Val<small[^>]*>EarthCAREL2InstChecked_MAAP</);
   assert.match(filters, /目录版本.*value="2\.0".*value="4\.0"/);
   assert.match(filters, /可用基线<\/span><button[^>]*aria-haspopup="dialog"[^>]*data-maap-key=""/);
   assert.match(filters, /处理版本<select[^>]*>.*value="vCb"/);
@@ -109,7 +114,7 @@ test('EarthCARE filters keep distributor, collection and file processing version
   assert.doesNotMatch(h.element('#dl-product-results').innerHTML, /EarthCAREL2Validated_MAAP/);
   h.run("state.downloads.filters.version.clear();");
   h.run(`state.downloads.filters.distributor=new Set(['ESA MAAP']);
-    state.downloads.filters.collection=new Set(['EarthCAREL2InstChecked_MAAP']);
+    state.downloads.filters.collection=new Set(['EarthCAREL2InstChecked_MAAP','EarthCAREL2Validated_MAAP']);
     state.downloads.filters.processing_baseline=new Set(['CB']);`);
   h.context.refreshDownloadFilters();
   assert.deepEqual([...h.run('filteredDownloadProducts().map(p=>p.product_key)')], [calval]);
@@ -168,7 +173,7 @@ test('EarthCARE downloads default to MAAP and show only that channel\'s version 
   source('goes');
   assert.deepEqual(keys(), ['ABI-L1b-RadF'], 'the default does not follow the user to another source');
   source('earthcare');
-  h.run("state.downloads.filters.collection=new Set(['EarthCAREL2Validated_MAAP'])");
+  h.context.changeDownloadCollection('EarthCAREL2Validated_MAAP', false);
   h.context.changeDownloadDistributor('JAXA G-Portal');
   assert.deepEqual(keys(), ['GPortal'], 'a collection of the other channel is dropped');
   assert.match(html(), /处理版本<select[^>]*>.*value="vCb"/);
