@@ -249,6 +249,7 @@ func (i *Indexer) Run(ctx context.Context) {
 	go i.automaticCalendarLoop(ctx)
 	go i.capacityLoop(ctx)
 	go i.earthcareBaselineLoop(ctx)
+	go i.maapListingLoop(ctx)
 	go i.archiveCapacityLoop(ctx)
 	i.officialRuntime.ctx = ctx
 	i.officialRuntime.path = officialIndexConfigPath()

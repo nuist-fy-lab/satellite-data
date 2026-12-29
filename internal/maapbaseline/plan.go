@@ -46,6 +46,9 @@ func Observation(start time.Time, id string) string {
 	return key
 }
 
+// Item is one catalogue entry. Observation is the key described above.
+type Item struct{ Product, Observation, Code string }
+
 type Day struct {
 	Known        bool
 	Observations map[string][]string

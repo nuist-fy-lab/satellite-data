@@ -83,72 +83,131 @@ func (s *Store) PreviewMAAP(ctx context.Context, key string, from, until time.Ti
 	return p, sel, nil
 }
 
-// Read day completeness and granule keys in one statement. Never scan assets
-// or infer absence from a gap in the index.
+// maapDays prefers the catalogue listing and reads the per-day index only for
+// days it does not cover. Never infer absence from a gap in either.
 func (s *Store) maapDays(ctx context.Context, keys []string, from, until time.Time) (map[string]*maapbaseline.Day, error) {
-	table := "official_slots"
-	if s.postgres {
-		table = "pg_official_granule_keys"
-	}
-	in := "(" + strings.Repeat("?,", len(keys)-1) + "?)"
-	first, last := dayFloor(from), dayFloor(until.Add(-time.Nanosecond)).AddDate(0, 0, 1)
-	var args []any
-	for _, key := range keys {
-		args = append(args, key)
-	}
-	args = append(args, first.Format(time.DateOnly), last.Format(time.DateOnly))
-	for _, key := range keys {
-		args = append(args, key)
-	}
-	args = append(args, first.Format(time.DateOnly), last.Format(time.DateOnly))
-	rows, err := s.db.QueryContext(ctx, `SELECT day,'' AS item FROM official_days
- WHERE product_key IN `+in+` AND day>=? AND day<? AND state IN ('present','official_missing')
- UNION ALL SELECT slot_ts,granule_id FROM `+table+`
- WHERE product_key IN `+in+` AND slot_ts>=? AND slot_ts<?`, args...)
+	listed, err := s.maapCoverage(ctx, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	result := map[string]*maapbaseline.Day{}
 	count := map[string]int{}
 	invalid := map[string]bool{}
-	for rows.Next() {
-		var slot, id string
-		if err := rows.Scan(&slot, &id); err != nil {
-			return nil, err
-		}
-		if len(slot) < 10 {
-			return nil, errors.New("invalid MAAP slot")
-		}
-		date := slot[:10]
+	at := func(date string) *maapbaseline.Day {
 		d := result[date]
 		if d == nil {
 			d = &maapbaseline.Day{Observations: map[string][]string{}}
 			result[date] = d
 		}
-		if len(slot) == 10 {
-			count[date]++
+		return d
+	}
+	add := func(date, observation, code string) {
+		d := at(date)
+		if !slices.Contains(d.Observations[observation], code) {
+			d.Observations[observation] = append(d.Observations[observation], code)
+		}
+	}
+	first, last := dayFloor(from), dayFloor(until.Add(-time.Nanosecond))
+	// Index bounds for the days that remain.
+	var openFirst, openLast time.Time
+	covered := map[string]map[string]bool{}
+	for _, key := range keys {
+		covered[key] = map[string]bool{}
+		for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
+			if listed.has(key, day) {
+				date := day.Format(time.DateOnly)
+				covered[key][date] = true
+				at(date)
+				count[date]++
+				continue
+			}
+			if openFirst.IsZero() || day.Before(openFirst) {
+				openFirst = day
+			}
+			if day.After(openLast) {
+				openLast = day
+			}
+		}
+		if len(covered[key]) == 0 {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339Nano, slot)
-		if err != nil {
+		var timeErr error
+		if err := s.maapListed(ctx, key, first, last, func(observation, code string) {
+			stamp, _, _ := strings.Cut(observation, "/")
+			start, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil {
+				timeErr = err
+			} else if date := stamp[:10]; covered[key][date] && !start.Before(from) && start.Before(until) {
+				add(date, observation, code)
+			}
+		}); err != nil || timeErr != nil {
+			return nil, errors.Join(err, timeErr)
+		}
+	}
+	if !openFirst.IsZero() {
+		if err := s.maapIndexedDays(ctx, keys, openFirst, openLast.AddDate(0, 0, 1), func(key, slot, id string) error {
+			if len(slot) < 10 {
+				return errors.New("invalid MAAP slot")
+			}
+			date := slot[:10]
+			if covered[key][date] {
+				return nil
+			}
+			at(date)
+			if len(slot) == 10 {
+				count[date]++
+				return nil
+			}
+			start, err := time.Parse(time.RFC3339Nano, slot)
+			if err != nil {
+				return err
+			}
+			if start.Before(from) || !start.Before(until) {
+				return nil
+			}
+			channel, code := earthcarearchive.FileEdition(strings.TrimPrefix(id, "earthcare:"))
+			if channel != earthcarearchive.MAAP {
+				invalid[date] = true
+				return nil
+			}
+			add(date, maapbaseline.Observation(start, id), code)
+			return nil
+		}); err != nil {
 			return nil, err
-		}
-		if at.Before(from) || !at.Before(until) {
-			continue
-		}
-		channel, code := earthcarearchive.FileEdition(strings.TrimPrefix(id, "earthcare:"))
-		if channel != earthcarearchive.MAAP {
-			invalid[date] = true
-			continue
-		}
-		k := maapbaseline.Observation(at, id)
-		if !slices.Contains(d.Observations[k], code) {
-			d.Observations[k] = append(d.Observations[k], code)
 		}
 	}
 	for date, d := range result {
 		d.Known = count[date] == len(keys) && !invalid[date]
 	}
-	return result, rows.Err()
+	return result, nil
+}
+
+// Read day completeness and granule keys in one statement. Never scan assets.
+func (s *Store) maapIndexedDays(ctx context.Context, keys []string, first, last time.Time, each func(key, slot, id string) error) error {
+	table := "official_slots"
+	if s.postgres {
+		table = "pg_official_granule_keys"
+	}
+	in := "(" + strings.Repeat("?,", len(keys)-1) + "?)"
+	var args []any
+	for range 2 {
+		for _, key := range keys {
+			args = append(args, key)
+		}
+		args = append(args, first.Format(time.DateOnly), last.Format(time.DateOnly))
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT product_key,day,'' AS item FROM official_days
+ WHERE product_key IN `+in+` AND day>=? AND day<? AND state IN ('present','official_missing')
+ UNION ALL SELECT product_key,slot_ts,granule_id FROM `+table+`
+ WHERE product_key IN `+in+` AND slot_ts>=? AND slot_ts<?`, args...)
+	if err != nil {
+		return err
+	}
+	return scanRows(rows, func() error {
+		var key, slot, id string
+		if err := rows.Scan(&key, &slot, &id); err != nil {
+			return err
+		}
+		return each(key, slot, id)
+	})
 }

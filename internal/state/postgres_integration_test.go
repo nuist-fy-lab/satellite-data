@@ -11,6 +11,7 @@ import (
 
 	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
+	"github.com/nuist-fy-lab/satellite-data/internal/maapbaseline"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 )
 
@@ -80,6 +81,19 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	}
 	if _, err := s.writer.ExecContext(ctx, `DELETE FROM official_work WHERE product_key=?`, earthCARECollection); err != nil {
 		t.Fatal(err)
+	}
+	listedMonth := MAAPMonth{Collection: "EarthCAREL2Products_MAAP", Month: at, Matched: 1, CheckedAt: time.Now()}
+	for range 2 {
+		if err := s.SaveMAAPMonth(ctx, listedMonth, []maapbaseline.Item{{Product: "AC__TC__2B", Observation: maapbaseline.Observation(at, "x_12055C"), Code: "BC"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ConfirmMAAPMonth(ctx, listedMonth); err != nil {
+		t.Fatal(err)
+	}
+	preview, _, err = s.PreviewMAAP(ctx, earthCARECollection, at, at.Add(time.Hour), downloadfilter.Selection{BaselineMode: "latest"})
+	if err != nil || len(preview.Segments) != 1 || preview.Segments[0].Unknown || strings.Join(preview.Segments[0].Baselines, ",") != "BC" {
+		t.Fatalf("PostgreSQL MAAP listing preview %+v %v", preview, err)
 	}
 	if maap, jaxa := s.EarthCAREBaselines(earthCARECollection), s.EarthCAREProcessingVersions(jaxaCollection); strings.Join(maap, ",") != "BD" || strings.Join(jaxa, ",") != "vCa" {
 		t.Fatalf("PostgreSQL indexed EarthCARE revisions, MAAP=%v JAXA=%v", maap, jaxa)

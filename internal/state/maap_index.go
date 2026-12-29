@@ -40,7 +40,8 @@ func (s *Store) maapKeys(ctx context.Context, key string, related bool) ([]strin
 }
 
 // QueueMAAPPreview asks the official indexer for the days a preview cannot
-// answer yet. Background indexing only follows the local archive range, so
+// answer yet. The catalogue listing normally answers all of them, so this only
+// matters until a month is listed. Background indexing only follows the local archive range, so
 // any other date is filled on demand. Days indexed within a month of their
 // observation are rechecked daily because products are published late.
 // Existing work keeps its state and failure backoff.
@@ -63,9 +64,13 @@ func (s *Store) QueueMAAPPreview(ctx context.Context, key string, related bool, 
 	if err != nil {
 		return progress, err
 	}
+	listed, err := s.maapCoverage(ctx, now)
+	if err != nil {
+		return progress, err
+	}
 	pending, failed := map[string]bool{}, map[string]bool{}
 	for _, product := range keys {
-		if err := s.queueMAAPDays(ctx, product, from, until, now, pending, failed); err != nil {
+		if err := s.queueMAAPDays(ctx, product, from, until, now, listed, pending, failed); err != nil {
 			return progress, err
 		}
 	}
@@ -78,10 +83,19 @@ func (s *Store) QueueMAAPPreview(ctx context.Context, key string, related bool, 
 	return progress, nil
 }
 
-func (s *Store) queueMAAPDays(ctx context.Context, product string, from, until, now time.Time, pending, failed map[string]bool) error {
+func (s *Store) queueMAAPDays(ctx context.Context, product string, from, until, now time.Time, listed maapCoverage, pending, failed map[string]bool) error {
 	last := dayFloor(until.Add(-time.Nanosecond)).AddDate(0, 0, 1)
 	bounds := []any{product, from.Format(time.DateOnly), last.Format(time.DateOnly)}
 	settled := map[string]bool{}
+	open := false
+	for at := from; at.Before(last); at = at.AddDate(0, 0, 1) {
+		covered := listed.has(product, at)
+		settled[at.Format(time.DateOnly)] = covered
+		open = open || !covered
+	}
+	if !open {
+		return nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT day,refreshed_at FROM official_days WHERE product_key=? AND day>=? AND day<?`, bounds...)
 	if err != nil {
 		return err
@@ -93,7 +107,7 @@ func (s *Store) queueMAAPDays(ctx context.Context, product string, from, until, 
 		}
 		observed, dayErr := time.Parse(time.DateOnly, day)
 		stamp, stampErr := time.Parse(time.RFC3339Nano, refreshed)
-		settled[day] = dayErr == nil && stampErr == nil &&
+		settled[day] = settled[day] || dayErr == nil && stampErr == nil &&
 			(now.Sub(stamp) < 24*time.Hour || !stamp.Before(observed.AddDate(0, 0, 30)))
 		return nil
 	}); err != nil {
