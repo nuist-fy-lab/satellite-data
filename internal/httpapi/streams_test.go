@@ -40,6 +40,7 @@ func TestPortalRoutesPreActivateTargetView(t *testing.T) {
 		{"/downloads", "downloads-view", false},
 		{"/era5", "era5-view", false},
 		{"/catalog", "catalog-view", false},
+		{"/timeline", "timeline-view", false},
 		{"/monitor", "monitor-view", false},
 		{"/access", "access-view", false},
 	}

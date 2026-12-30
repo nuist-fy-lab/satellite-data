@@ -48,6 +48,7 @@ type Server struct {
 	ecMeta        earthcareArchiveMetaCache
 	ecPanels      earthcarePanelCache
 	inventory     reanalysisInventoryCache
+	timelines     timelineCache
 }
 
 func New(registry *provider.Registry, store *state.Store, clients ...*downloader.Client) http.Handler {
@@ -153,6 +154,7 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 	mux.HandleFunc("GET /api/calendar/overview", s.calendarOverview)
 	mux.HandleFunc("GET /api/calendar/stream", s.calendarStream)
 	mux.HandleFunc("GET /api/day", s.day)
+	mux.HandleFunc("GET /api/timeline", s.timeline)
 	mux.HandleFunc("GET /api/coverage/year", s.coverageYear)
 	mux.HandleFunc("GET /api/coverage/month", s.coverageMonth)
 	mux.HandleFunc("GET /api/coverage/day", s.coverageDay)
@@ -182,6 +184,7 @@ func newHandler(runtime context.Context, registry *provider.Registry, store *sta
 		"/downloads": "downloads-view",
 		"/era5":      "era5-view",
 		"/catalog":   "catalog-view",
+		"/timeline":  "timeline-view",
 		"/monitor":   "monitor-view",
 		"/access":    "access-view",
 	}

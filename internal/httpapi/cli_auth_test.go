@@ -196,7 +196,7 @@ func TestPortalLoginCoversEntireWebsiteAndCredentialsNeedNoSecondLogin(t *testin
 	if index.Code != http.StatusOK || strings.Contains(index.Body.String(), "access-login-form") || !strings.Contains(index.Body.String(), "portal-logout") {
 		t.Fatal("portal HTML missing or credentials still request a second password")
 	}
-	for _, path := range []string{"/calendar", "/catalog", "/era5", "/downloads", "/monitor", "/access"} {
+	for _, path := range []string{"/calendar", "/timeline", "/catalog", "/era5", "/downloads", "/monitor", "/access"} {
 		page := request(http.MethodGet, path, "", cookie)
 		if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "id=\"calendar-view\"") {
 			t.Fatalf("portal module path %s status=%d", path, page.Code)

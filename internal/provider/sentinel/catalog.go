@@ -179,3 +179,12 @@ func (p productSpec) lookback() time.Duration {
 		return 2 * time.Hour
 	}
 }
+
+// Filter returns the catalogue condition that selects one product.
+func Filter(collectionID string) (string, bool) {
+	mission, product, ok := findProduct(collectionID)
+	if !ok {
+		return "", false
+	}
+	return mission.filter(product), true
+}

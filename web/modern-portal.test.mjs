@@ -67,13 +67,13 @@ function createHarness({pathname = '/', fetchImpl, hasEventSource = true} = {}) 
         return this.children.find(c => c.dataset?.day && sel.includes(c.dataset.day)) || null;
       },
       querySelectorAll(sel) {
-        if (sel === '.view') return ['calendar-view', 'downloads-view', 'era5-view', 'catalog-view', 'monitor-view', 'access-view'].map(id => {
+        if (sel === '.view') return ['calendar-view', 'timeline-view', 'downloads-view', 'era5-view', 'catalog-view', 'monitor-view', 'access-view'].map(id => {
           const el = getEl('#' + id);
           el.id = id;
           return el;
         });
         if (sel === '.nav-item') return [
-          ['calendar-view', '/calendar'], ['downloads-view', '/downloads'], ['era5-view', '/era5'],
+          ['calendar-view', '/calendar'], ['timeline-view', '/timeline'], ['downloads-view', '/downloads'], ['era5-view', '/era5'],
           ['catalog-view', '/catalog'], ['monitor-view', '/monitor'], ['access-view', '/access'],
         ].map(([view, href]) => {
           const el = getEl('a[data-view="' + view + '"]');
@@ -198,7 +198,7 @@ test('modernized HTML keeps unified icons, native overlays, and pre-paint view a
     assert.match(indexHTML, new RegExp(`id="${guideID}" popover="auto" class="guide-popover"`));
     assert.match(indexHTML, new RegExp(`popovertarget="${guideID}"`));
   }
-  for (const sym of ['menu', 'calendar', 'download', 'layers', 'book', 'activity', 'key', 'help', 'globe']) {
+  for (const sym of ['menu', 'calendar', 'timeline', 'download', 'layers', 'book', 'activity', 'key', 'help', 'globe']) {
     assert.match(iconsSVG, new RegExp(`id="${sym}"`));
   }
   const stylesheet = /href="(\/styles\.css\?v=\d+)"/;

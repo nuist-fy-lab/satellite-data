@@ -110,18 +110,19 @@ func (c *Config) DirectProxy() string {
 	return ""
 }
 
-// EarthCAREClient reaches the EarthCARE catalogues and the ESA baseline
-// timeline over the same fixed route as the downloads. A configured site never falls back to another route. Nil
+// FixedClient reaches the EarthCARE catalogues, the ESA baseline timeline and
+// the day listings of every other archive over the route that also carries the
+// EarthCARE downloads. A configured site never falls back to another route. Nil
 // means no egress is configured and the provider default applies.
-func (c *Config) EarthCAREClient() *http.Client {
+func (c *Config) FixedClient() *http.Client {
 	if c == nil {
 		return nil
 	}
 	proxy := func(*http.Request) (*url.URL, error) {
-		return nil, errors.New("EarthCARE requires the " + earthcareRoute + " download route")
+		return nil, errors.New("this request requires the " + fixedRoute + " download route")
 	}
 	for _, route := range c.Routes {
-		if route.ID == earthcareRoute && !route.Backup {
+		if route.ID == fixedRoute && !route.Backup {
 			if target, err := url.Parse(route.Proxy); err == nil {
 				proxy = http.ProxyURL(target)
 			}
@@ -345,11 +346,11 @@ type routeSelection struct {
 const primaryThroughput = "primary_throughput"
 
 // EarthCARE uses one fixed route for downloads, catalogue queries and the
-// daily baseline timeline.
-const earthcareRoute = "east-hpc"
+// daily baseline timeline. The product timelines share it.
+const fixedRoute = "east-hpc"
 
 func routeAllowedForSource(source string, route Route) bool {
-	return source != "earthcare" || route.ID == earthcareRoute
+	return source != "earthcare" || route.ID == fixedRoute
 }
 
 func (p *Pool) routeAvailableLocked(source string, route Route, now time.Time) bool {

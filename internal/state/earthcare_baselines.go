@@ -126,7 +126,7 @@ func (s *Store) EarthCAREProcessingVersions(product string) []string {
 // local_slots records the product matches established by archive reconciliation,
 // including verified MAAP aliases. Keep native G-Portal versions separate.
 const archivedEarthCAREItems = `
-    SELECT l.product_key, substr(l.slot_ts,1,4) AS yr,l.path,l.size,
+    SELECT l.product_key, substr(l.slot_ts,1,4) AS yr,substr(l.slot_ts,1,10) AS day,l.path,l.size,
            coalesce(e.official_item,v.official_item) AS item
     FROM products p JOIN local_slots l ON l.product_key=p.product_key
     LEFT JOIN earthcare_local_archive_files e

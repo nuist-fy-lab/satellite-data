@@ -14,8 +14,9 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
 )
 
-// RMCP filenames encode calendar periods, unlike orbit granule filenames.
-func rmcpCoverage(name, product string) (time.Time, time.Time, bool) {
+// DerivedPeriod reads the months a derived RMCP file covers. RMCP filenames
+// encode calendar periods, unlike orbit granule filenames.
+func DerivedPeriod(name, product string) (time.Time, time.Time, bool) {
 	parts := strings.SplitN(path.Base(name), "_", 4)
 	if len(parts) < 4 || parts[1] != "CS" || parts[2] != strings.SplitN(product, ".", 2)[0] || !strings.HasSuffix(name, ".nc") {
 		return time.Time{}, time.Time{}, false
@@ -91,7 +92,7 @@ func (p *Provider) searchRMCP(ctx context.Context, q model.Query, product string
 			if item.Name == "" || item.URLPath == "" || seen[item.URLPath] {
 				continue
 			}
-			start, end, ok := rmcpCoverage(item.Name, product)
+			start, end, ok := DerivedPeriod(item.Name, product)
 			if !ok {
 				return nil, fmt.Errorf("unrecognized CloudSat RMCP filename: %s", item.Name)
 			}

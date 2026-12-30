@@ -81,7 +81,7 @@ test('login retains authentication controls in the NSMC compact form', () => {
 });
 
 test('all portal pages and independent scientific visualizations remain present', () => {
-  for (const id of ['calendar-view', 'catalog-view', 'era5-view', 'downloads-view', 'monitor-view', 'cli-panel', 'access-view', 'coverage-views', 'month-grid', 'coverage-matrix', 'satellite-timelines', 'era5-form']) {
+  for (const id of ['calendar-view', 'timeline-view', 'catalog-view', 'era5-view', 'downloads-view', 'monitor-view', 'cli-panel', 'access-view', 'coverage-views', 'month-grid', 'coverage-matrix', 'satellite-timelines', 'era5-form']) {
     assert.ok(page.ids.has(id), `Missing view or visualization: ${id}`);
   }
   for(const id of ['sync-view','sources-view','cli-view'])assert.equal(page.ids.has(id),false,`Redundant page: ${id}`);

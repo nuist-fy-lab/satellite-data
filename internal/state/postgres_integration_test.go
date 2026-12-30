@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	dataplanemodel "github.com/nuist-fy-lab/satellite-data/internal/dataplane/model"
+	"github.com/nuist-fy-lab/satellite-data/internal/daylist"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadfilter"
 	"github.com/nuist-fy-lab/satellite-data/internal/maapbaseline"
 	"github.com/nuist-fy-lab/satellite-data/internal/model"
@@ -45,6 +47,18 @@ func TestPostgresCompactStateRoundTrip(t *testing.T) {
 	}
 	if digest, err := s.EarthCAREArchiveSHA256(ctx, archiveProof); err != nil || digest != strings.Repeat("ab", 32) {
 		t.Fatalf("PostgreSQL archive proof=%q, err=%v", digest, err)
+	}
+	saved := Timeline{Days: map[string]daylist.Runs{"BA": {{19800, 19805}, {19900, 19900}}}, CheckedAt: time.Unix(1700000000, 0).UTC(), ListedAt: time.Unix(1690000000, 0).UTC()}
+	for range 2 {
+		if err := s.SaveTimeline(ctx, earthCARECollection, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.Timelines(ctx); err != nil || !reflect.DeepEqual(got[earthCARECollection], saved) {
+		t.Fatalf("PostgreSQL timeline %+v %v", got, err)
+	}
+	if _, err := s.ArchivedDays(ctx); err != nil {
+		t.Fatal(err)
 	}
 	const jaxaCollection = "earthcare:GPortal:AUX__3D"
 	at := time.Date(2026, 1, 1, 0, 3, 0, 0, time.UTC)

@@ -19,6 +19,7 @@ import (
 	"github.com/nuist-fy-lab/satellite-data/internal/authstore"
 	"github.com/nuist-fy-lab/satellite-data/internal/central"
 	"github.com/nuist-fy-lab/satellite-data/internal/config"
+	"github.com/nuist-fy-lab/satellite-data/internal/daylist"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadcoord"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloader"
 	"github.com/nuist-fy-lab/satellite-data/internal/downloadmon"
@@ -127,8 +128,8 @@ func main() {
 		slog.Error("configure satellite download SSH egress", "error", err)
 		os.Exit(1)
 	}
-	earthcareClient := egressConfig.EarthCAREClient()
-	registry, err := app.NewRegistryWithClients(central.NewCloudSatMetadataClient(runtimeConfig.CentralSocket), earthcareClient)
+	fixedClient := egressConfig.FixedClient()
+	registry, err := app.NewRegistryWithClients(central.NewCloudSatMetadataClient(runtimeConfig.CentralSocket), fixedClient)
 	if err != nil {
 		slog.Error("initialize providers", "error", err)
 		os.Exit(1)
@@ -166,9 +167,10 @@ func main() {
 		os.Exit(1)
 	}
 	linkMonitor.Run(ctx)
-	store.MAAPTimeline.Start(ctx, filepath.Join(filepath.Dir(defaultStateDB()), "maap-baselines.json"), earthcareClient)
+	store.MAAPTimeline.Start(ctx, filepath.Join(filepath.Dir(defaultStateDB()), "maap-baselines.json"), fixedClient)
 	archiveIndexer := indexer.New(registry, store, *archiveRoot,
 		os.Getenv("SATELLITED_EARTHCARE_ARCHIVE"), os.Getenv("SATELLITED_ERA5_ARCHIVE"), os.Getenv("SATELLITED_HIMAWARI_ARCHIVE"))
+	archiveIndexer.DayLister = daylist.New(fixedClient)
 	archiveIndexer.Run(ctx)
 	downloaderClient := downloader.New(runtimeConfig.DownloaderSocket)
 	downloadmon.New(store, downloaderClient).Run(ctx)

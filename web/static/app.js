@@ -245,9 +245,21 @@ function setSidebar(expanded, persist = false) {
   if (persist) localStorage.setItem(SIDEBAR_KEY, expanded ? '1' : '0');
 }
 
+let timelineModule;
+function loadTimeline() {
+  timelineModule ||= import('/timeline.js?v=1');
+  timelineModule.then(module => {
+    if ($('#timeline-view').classList.contains('active')) module.show($('#timeline-view'), json);
+  }).catch(error => {
+    timelineModule = undefined;
+    $('#timeline-status').textContent = error.message;
+  });
+}
+
 function setView(id) {
   if (document.documentElement?.dataset) document.documentElement.dataset.view = id;
   $('main').classList.toggle('calendar-wide', id === 'calendar-view');
+  if (id !== 'timeline-view') timelineModule?.then(module => module.hide()).catch(() => {});
   if (id !== 'access-view') {
     clearCLIKey();
     clearTimeout(accessEgressTimer);
@@ -276,6 +288,7 @@ function setView(id) {
 
 const viewPaths = Object.freeze({
   'calendar-view': '/calendar',
+  'timeline-view': '/timeline',
   'downloads-view': '/downloads',
   'era5-view': '/era5',
   'catalog-view': '/catalog',
@@ -297,6 +310,7 @@ function viewFromPath(pathname = location.pathname) {
 function loadViewContent(id) {
   if (id === 'calendar-view') return resumeCalendar();
   if (id === 'access-view') { if (state.access.user?.role === 'admin') loadAccess(); loadCLIKeys().catch(error => { $('#cli-key-error').textContent = error.message; }); }
+  if (id === 'timeline-view') loadTimeline();
   if (id === 'monitor-view') loadMonitor(true);
   if (id === 'downloads-view') { initializeDownloadSubmit(); loadDownloads(true); }
   if (id === 'era5-view') {

@@ -117,6 +117,7 @@ All portal pages and API endpoints require either an authenticated web session (
 | `GET /api/v1/search?...` | Interactive granule search (up to 7-day window) |
 | `POST /api/v1/download-tasks` | Submit one task with independent settings for each product |
 | `GET /api/v1/download-tasks?page=1` | List tasks, at most 30 per page |
+| `GET /api/timeline` | Days with official and archived data for every satellite product ([product timelines](docs/product-timelines.md)) |
 | `GET /api/v1/archive/index-status` | Local archive scan status, year coverage, and index queue state |
 | `GET /api/v1/monitor/downloads?window=1h` | Provider-isolated transfer throughput and worker metrics (`realtime` to `1w`) |
 | `GET /api/v1/reanalysis/schema` | Request schema for ERA5, ERA5-Land and CAMS EAC4 |

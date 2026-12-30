@@ -38,6 +38,8 @@ type Indexer struct {
 	localWake       chan struct{}
 	officialRuntime officialConfigRuntime
 	archiveDays     archiveDayCache
+	// DayLister fills the product timelines. Set it before Run.
+	DayLister dayLister
 }
 
 var earthCAREDate = regexp.MustCompile(`_(\d{8})T(?:\d{6}Z|\d{4}_)`)
@@ -250,6 +252,7 @@ func (i *Indexer) Run(ctx context.Context) {
 	go i.capacityLoop(ctx)
 	go i.earthcareBaselineLoop(ctx)
 	go i.maapListingLoop(ctx)
+	i.timelineLoops(ctx)
 	go i.archiveCapacityLoop(ctx)
 	i.officialRuntime.ctx = ctx
 	i.officialRuntime.path = officialIndexConfigPath()

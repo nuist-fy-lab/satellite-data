@@ -12,7 +12,7 @@ func TestEarthCARECatalogueUsesOnlyEastHPC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		target, err := c.EarthCAREClient().Transport.(*http.Transport).Proxy(req)
+		target, err := c.FixedClient().Transport.(*http.Transport).Proxy(req)
 		if err != nil {
 			return "", err
 		}
@@ -21,7 +21,7 @@ func TestEarthCARECatalogueUsesOnlyEastHPC(t *testing.T) {
 	// The process-wide proxy must not leak into the fixed route.
 	t.Setenv("HTTPS_PROXY", "socks5h://127.0.0.1:14880")
 	direct := Route{ID: "direct", Proxy: "socks5://127.0.0.1:14880", PublicIP: "203.0.113.1"}
-	fixed := Route{ID: earthcareRoute, Proxy: "socks5://127.0.0.1:17985", PublicIP: "203.0.113.2"}
+	fixed := Route{ID: fixedRoute, Proxy: "socks5://127.0.0.1:17985", PublicIP: "203.0.113.2"}
 	if got, err := proxyFor(&Config{Routes: []Route{direct, fixed}}); err != nil || got != fixed.Proxy {
 		t.Fatalf("catalogue proxy %q %v", got, err)
 	}
@@ -29,12 +29,12 @@ func TestEarthCARECatalogueUsesOnlyEastHPC(t *testing.T) {
 		t.Fatalf("fell back to %q without east-hpc", got)
 	}
 	for _, route := range []Route{direct, fixed} {
-		if routeAllowedForSource("earthcare", route) != (route.ID == earthcareRoute) {
+		if routeAllowedForSource("earthcare", route) != (route.ID == fixedRoute) {
 			t.Fatalf("download and catalogue routes differ for %s", route.ID)
 		}
 	}
 	var unset *Config
-	if unset.EarthCAREClient() != nil {
+	if unset.FixedClient() != nil {
 		t.Fatal("unconfigured site must keep the provider default")
 	}
 }

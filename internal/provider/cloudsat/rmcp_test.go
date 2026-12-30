@@ -29,7 +29,7 @@ func TestRMCPCoverage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s, e, ok := rmcpCoverage(tc.name+"_CS_3F-RMCP_10x10_R05_V0002_U001.nc", "3F-RMCP.R05_V0002")
+			s, e, ok := DerivedPeriod(tc.name+"_CS_3F-RMCP_10x10_R05_V0002_U001.nc", "3F-RMCP.R05_V0002")
 			if ok != tc.ok || ok && (s.Format("2006-01-02") != tc.start || e.Format("2006-01-02") != tc.end) {
 				t.Fatalf("got %v %v %v", s, e, ok)
 			}

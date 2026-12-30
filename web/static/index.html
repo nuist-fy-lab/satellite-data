@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
-  <script>(function(){var m={'/calendar':'calendar-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=69">
+  <script>(function(){var m={'/calendar':'calendar-view','/timeline':'timeline-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
+  <link rel="stylesheet" href="/styles.css?v=70">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -19,6 +19,7 @@
     </div>
     <nav class="sidebar-nav">
       <a class="nav-item active" href="/calendar" data-view="calendar-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#calendar"/></svg><span class="nav-label">数据日历</span></a>
+      <a class="nav-item" href="/timeline" data-view="timeline-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#timeline"/></svg><span class="nav-label">产品时间线</span></a>
       <a class="nav-item" href="/downloads" data-view="downloads-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#download"/></svg><span class="nav-label">下载任务</span></a>
       <a class="nav-item" href="/era5" data-view="era5-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#layers"/></svg><span class="nav-label">再分析数据</span></a>
       <a class="nav-item" href="/catalog" data-view="catalog-view"><svg class="nav-icon icon" aria-hidden="true"><use href="/icons.svg#book"/></svg><span class="nav-label">产品目录</span></a>
@@ -366,6 +367,34 @@
       </section>
     </section>
 
+    <section class="view" id="timeline-view">
+      <header class="simple-header">
+        <div class="brand">产品时间线</div>
+        <div class="tl-tools">
+          <input id="timeline-search" type="search" placeholder="搜索" aria-label="搜索产品、仪器或级别">
+          <select id="timeline-satellite" aria-label="卫星"><option value="">全部卫星</option></select>
+          <label><input id="timeline-local" type="checkbox">仅本地已归档</label>
+          <div id="timeline-range" class="coverage-switch" role="group" aria-label="时间范围">
+            <button type="button" data-zoom="1.6" aria-label="缩小" title="缩小">−</button><button type="button" data-zoom="0.625" aria-label="放大" title="放大，也可按住 Ctrl 或 ⌘ 滚动">+</button><button type="button" data-days="31">1 月</button><button type="button" data-days="366">1 年</button><button type="button" data-days="1827">5 年</button><button type="button">全部</button>
+          </div>
+        </div>
+      </header>
+      <div class="tl-legend">
+        <span><i style="background:#a3b8cc"></i>官方有数据</span><span><i class="local"></i>本地已归档</span>
+        <span data-tone="stable" hidden><i style="background:#21864a"></i>稳定推荐</span><span data-tone="weak" hidden><i style="background:#dba53a"></i>依据偏弱</span><span data-tone="frontier" hidden><i style="background:#8ec5fb"></i>前沿</span><span data-tone="older" hidden><i style="background:#a5dcb6"></i>旧版</span>
+        <span id="timeline-status" role="status"></span>
+      </div>
+      <div id="timeline-board" class="tl-board">
+        <div class="tl-corner"><button id="timeline-fold" type="button" hidden>全部收起</button></div>
+        <canvas id="timeline-head" aria-hidden="true"></canvas>
+        <div id="timeline-body" class="tl-body" tabindex="0" role="region" aria-label="产品时间线，方向键移动，加减键缩放">
+          <canvas id="timeline-plot" aria-hidden="true"></canvas>
+          <div id="timeline-rows" class="tl-rows"></div>
+        </div>
+        <div id="timeline-tip" class="tl-tip" hidden></div>
+      </div>
+    </section>
+
     <section class="view" id="catalog-view">
       <header class="simple-header"><div class="brand">产品目录</div><div class="catalog-head-controls"><div class="coverage-switch" role="tablist" aria-label="目录视图"><button type="button" data-catalog-tab="products" class="active" role="tab" aria-selected="true">产品目录</button><button type="button" data-catalog-tab="sources" role="tab" aria-selected="false">数据源</button></div><label class="catalog-search"><input id="catalog-search" type="search" placeholder="搜索" aria-label="搜索卫星、仪器、产品"></label><button id="refresh-sources" class="icon-button hidden" type="button" title="刷新数据源" aria-label="刷新数据源"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div></header>
       <div id="catalog-status" class="form-error" role="status"></div>
@@ -701,6 +730,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=188cb92ae434"></script>
+  <script type="module" src="/app.js?v=60fee35fbd34"></script>
 </body>
 </html>

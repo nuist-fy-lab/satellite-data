@@ -580,7 +580,7 @@ func Open(path string) (*Store, error) {
 		_ = writer.Close()
 		return nil, fmt.Errorf("initialize download monitor schema: %w", err)
 	}
-	if _, err := writer.Exec(regionalOfficialSchema + ";" + maapListingSchema); err != nil {
+	if _, err := writer.Exec(regionalOfficialSchema + ";" + maapListingSchema + timelineSchema); err != nil {
 		_ = writer.Close()
 		return nil, err
 	}
@@ -637,7 +637,7 @@ func openPostgres(dsn, tempTablespace string) (*Store, error) {
 	stateDDL := pgSlotDDL.ReplaceAllString(schema, "")
 	stateDDL = pgAssetDDL.ReplaceAllString(stateDDL, "")
 	for _, ddl := range []string{postgresDDL(stateDDL), postgresCompactSchema, postgresDDL(downloadSchema), postgresDDL(downloadGroupsSchema),
-		postgresDDL(era5OrderSchema), regionalOfficialSchema, postgresDDL(maapListingSchema)} {
+		postgresDDL(era5OrderSchema), regionalOfficialSchema, postgresDDL(maapListingSchema), timelineSchema} {
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("initialize PostgreSQL satellite state: %w", err)
