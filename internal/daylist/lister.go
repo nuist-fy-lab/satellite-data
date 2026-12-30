@@ -243,10 +243,12 @@ func (l *Lister) cdse(ctx context.Context, p model.Product, first, last int) (Ru
 	}
 	search := func(top int, sample string, windows ...string) ([]span, error) {
 		query := url.Values{
-			"$filter":  {filter + sample + " and Online eq true and (" + strings.Join(windows, " or ") + ")"},
-			"$select":  {"ContentDate"},
-			"$orderby": {"ContentDate/Start asc"},
-			"$top":     {strconv.Itoa(top)},
+			"$filter": {filter + sample + " and Online eq true and (" + strings.Join(windows, " or ") + ")"},
+			"$select": {"ContentDate"},
+			"$top":    {strconv.Itoa(top)},
+		}
+		if top > 1 {
+			query.Set("$orderby", "ContentDate/Start asc")
 		}
 		var reply struct{ Value []span }
 		err := l.json(ctx, "https://catalogue.dataspace.copernicus.eu/odata/v1/Products?"+query.Encode(), &reply)
@@ -257,9 +259,17 @@ func (l *Lister) cdse(ctx context.Context, p model.Product, first, last int) (Ru
 		return "(ContentDate/Start ge " + at.Format("2006-01-02T15:04:05.000Z") + " and ContentDate/Start lt " +
 			at.Add(length).Format("2006-01-02T15:04:05.000Z") + ")"
 	}
-	oldest, err := search(1, "", window(first, 0, time.Duration(last+1-first)*24*time.Hour))
-	if err != nil || len(oldest) == 0 {
-		return nil, err
+	// Sorting a whole archive to find its first file takes the server more than a
+	// minute for some products, so look for the first year holding any file.
+	first = max(first, Day(time.Date(2014, 1, 1, 0, 0, 0, 0, time.UTC)))
+	for ; first <= last; first += 365 {
+		found, err := search(1, "", window(first, 0, time.Duration(min(365, last+1-first))*24*time.Hour))
+		if err != nil {
+			return nil, err
+		}
+		if len(found) > 0 {
+			break
+		}
 	}
 	days := map[int]bool{}
 	mark := func(items []span) {
@@ -285,7 +295,7 @@ func (l *Lister) cdse(ctx context.Context, p model.Product, first, last int) (Ru
 		// grid zone still passes under the satellites each day.
 		steps = []step{{0, 24 * time.Hour, 1000, " and contains(Name,'NA_2')"}, steps[2]}
 	}
-	for month := Day(oldest[0].ContentDate.Start); month <= last; month += 30 {
+	for month := first; month <= last; month += 30 {
 		for _, step := range steps {
 			for at := month; ; {
 				var windows []string

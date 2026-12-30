@@ -198,7 +198,7 @@ func TestSentinelFindsEveryDay(t *testing.T) {
 	if err != nil || text(runs) != "2024-01-02/2024-01-26 2024-06-01/2024-06-10" {
 		t.Fatalf("%s %v", text(runs), err)
 	}
-	if calls > 25 {
+	if calls > 36 {
 		t.Fatalf("%d requests for six months", calls)
 	}
 }

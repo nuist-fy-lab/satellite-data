@@ -63,6 +63,13 @@ single timestamp may still be selected using a requested time interval;
 this grouping describes the catalogue retrieval controls rather than
 promising a continuous observation record.
 
+The common dates take an optional time. A start time alone also fills the end,
+which orders that one time. The end time is included: a scan covers its whole
+nominal slot (03:20 on a ten-minute scan requests 03:20 to 03:30), and a file
+with a time range is selected when it covers the requested minute. Period
+products keep whole UTC dates. Products marked `file_start` (CloudSat) match
+only files that start within the requested range.
+
 `产品类别` is based on the scientific semantic family (observation,
 retrieval/derived, event, accumulation, composite, statistics, reanalysis,
 ancillary, etc.). It replaces the ambiguous former `时间属性` filter:

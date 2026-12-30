@@ -6442,7 +6442,28 @@ function changeSharedDownloadOption(field, value) {
 }
 
 function commonDownloadSettings() {
-  return {start: $('#dl-start').value, end: $('#dl-end').value};
+  return {start: $('#dl-start').value, end: $('#dl-end').value,
+    startTime: $('#dl-start-time').value || '', endTime: $('#dl-end-time').value || ''};
+}
+
+// A start time alone asks for that one time, so the end follows it until the
+// user picks another end.
+function followDownloadStartTime() {
+  const {start, end, startTime, endTime} = commonDownloadSettings(), previous = state.downloads.startTime || '';
+  state.downloads.startTime = startTime;
+  if (startTime && start && !end) $('#dl-end').value = start;
+  if ($('#dl-end').value === start && endTime === previous) $('#dl-end-time').value = startTime;
+}
+
+// The end is the last time wanted. Orders end just after it, and scans cover
+// their whole nominal slot because the real start lags by seconds or minutes.
+function downloadBoundary(day, time, end, slot = 0) {
+  if (!time) return (end ? downloadNextDay(day) : day) + 'T00:00';
+  const at = new Date(day + 'T' + time + ':00Z');
+  if (!Number.isFinite(at.getTime())) return '';
+  const minute = at.getUTCHours() * 60 + at.getUTCMinutes();
+  at.setUTCHours(0, slot ? minute - minute % slot + (end ? slot : 0) : minute + (end ? 1 : 0));
+  return at.toISOString().slice(0, 16);
 }
 
 function downloadTimeProfile(product) {
@@ -6562,7 +6583,9 @@ function downloadSettings(product) {
     if (!day) return '';
     if (profile.kind === 'monthly') return day.slice(0, 7);
     if (profile.kind === 'annual') return day.slice(0, 4);
-    if (['observation', 'orbit'].includes(profile.kind)) return (end ? downloadNextDay(day) : day) + 'T00:00';
+    const time = end ? common.endTime : common.startTime;
+    if (['observation', 'orbit'].includes(profile.kind)) return downloadBoundary(day, time, end);
+    if (profile.kind === 'scan' && (common.startTime || common.endTime)) return downloadBoundary(day, time, end, profile.cadence_minutes || 1);
     return day;
   };
   const exactScan = (value,end) => profile.kind === 'scan' && saved.customTime && /^\d{4}-\d{2}-\d{2}$/.test(value || '') ? (end ? downloadNextDay(value) : value) + 'T00:00' : value;
@@ -6970,6 +6993,16 @@ function setDownloadTimezone(zone) {
   if (zone !== 'UTC' && zone !== 'BJT') return;
   const previous = downloadInputZone();
   if (zone !== previous) {
+    const common = commonDownloadSettings();
+    if (common.startTime || common.endTime) for (const [id, open] of [['#dl-start', '00:00'], ['#dl-end', '23:59']]) {
+      const day = $(id), time = $(id + '-time');
+      if (!day.value) continue;
+      time.value ||= open;
+      const at = new Date(day.value + 'T' + time.value + ':00Z');
+      at.setUTCHours(at.getUTCHours() + (zone === 'BJT' ? 8 : -8));
+      [day.value, time.value] = [at.toISOString().slice(0, 10), at.toISOString().slice(11, 16)];
+    }
+    state.downloads.startTime = $('#dl-start-time').value || '';
     const asWall = (instant, precision) => new Date(Date.parse(instant)+(zone === 'BJT' ? 8*3600000 : 0)).toISOString().slice(0,precision);
     const convertBound = value => {
       if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value || '')) return value;
@@ -9156,7 +9189,8 @@ function bind() {
     state.downloads.productOptions = {};
     renderDownloadSelection();
   });
-  for (const id of ['dl-start','dl-end']) $('#' + id).addEventListener('change', () => {
+  for (const id of ['dl-start','dl-start-time','dl-end','dl-end-time']) $('#' + id).addEventListener('change', () => {
+    if (id.startsWith('dl-start')) followDownloadStartTime();
     discardAllStaleMAAPPreviews();
     renderDownloadSelection();
   });

@@ -500,10 +500,9 @@ button.year-product-heading:hover{color:var(--info-fg)}
 .download-submit-form .download-check-all input{width:16px;height:16px;margin:0}
 .download-product-results{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .download-product-results{max-height:360px;border-bottom:1px solid var(--line)}
-.download-common-dates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.download-common-dates{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
 .download-common-dates label{min-width:0;font-size:12px}
 .download-common-dates input,.download-common-dates select{background:#fff}
-@media(max-width:480px){.download-common-dates{grid-template-columns:minmax(0,1fr)}}
 .download-submit-form .download-product-row,.download-selected-product,.download-product-family-summary{display:flex;align-items:flex-start;gap:8px;padding:8px 4px;border-bottom:1px solid var(--line);color:var(--fg);font-size:12px}
 .download-submit-form .download-product-row,.download-product-family-summary{cursor:pointer}
 .download-product-results>.download-product-row:last-child,.download-product-family:last-child>.download-product-family-summary{border-bottom:0}

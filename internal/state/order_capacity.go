@@ -449,7 +449,10 @@ func (r capacityRates) fileCount(start, end time.Time, selection downloadfilter.
 	if r.filesPerDay <= 0 {
 		return -1
 	}
-	return days * r.filesPerDay
+	if files := days * r.filesPerDay; days >= 1 || files >= 1 {
+		return files
+	}
+	return 1 // The file being observed at that time.
 }
 
 // Use a sampled clock distribution for recurring selections; whole days use

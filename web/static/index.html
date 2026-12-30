@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Satellite Data</title>
   <script>(function(){var m={'/calendar':'calendar-view','/timeline':'timeline-view','/downloads':'downloads-view','/era5':'era5-view','/catalog':'catalog-view','/monitor':'monitor-view','/access':'access-view'};document.documentElement.dataset.view=m[location.pathname]||'calendar-view';})();</script>
-  <link rel="stylesheet" href="/styles.css?v=70">
+  <link rel="stylesheet" href="/styles.css?v=71">
 </head>
 <body class="with-sidebar sidebar-collapsed">
   <script>try{if(localStorage.getItem("satellite-data-sidebar-expanded")==="1")document.body.classList.remove("sidebar-collapsed")}catch{}</script>
@@ -431,7 +431,9 @@
               <section id="dl-selected-panel" class="download-product-panel" hidden><header><h3>已选产品 <span id="dl-basket-count">0</span></h3><div id="dl-shared-options" class="download-shared-options"></div><button id="dl-clear-selection" type="button">清空</button></header>
                 <div class="download-common-dates" aria-label="统一日期">
                   <label><span id="dl-start-label">开始日期（UTC）</span><input id="dl-start" type="date"></label>
+                  <label title="不填时从当天 00:00 开始">时刻（可选）<input id="dl-start-time" type="time" aria-label="开始时刻（可选）"></label>
                   <label><span id="dl-end-label">结束日期（UTC，含当天）</span><input id="dl-end" type="date"></label>
+                  <label title="不填时到当天结束；填写后包含该时次">时刻（可选）<input id="dl-end-time" type="time" aria-label="结束时刻（可选）"></label>
                 </div>
                 <div id="dl-maap-batch" class="maap-batch-bar" hidden></div>
                 <div id="dl-selected-products" class="download-selected-products" aria-label="已选产品"></div>
@@ -730,6 +732,6 @@
   <script>(function(){var v=document.documentElement.dataset.view||'calendar-view',m=document.querySelector('main');if(m)m.classList.toggle('calendar-wide',v==='calendar-view');document.querySelectorAll('.view').forEach(function(n){n.classList.toggle('active',n.id===v)});document.querySelectorAll('.nav-item').forEach(function(n){n.classList.toggle('active',n.dataset.view===v)});})();</script>
 
   <div id="tip" class="tip hidden"></div>
-  <script type="module" src="/app.js?v=60fee35fbd34"></script>
+  <script type="module" src="/app.js?v=163c7a93c002"></script>
 </body>
 </html>

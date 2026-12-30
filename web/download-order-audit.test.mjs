@@ -1424,3 +1424,42 @@ test('MAAP preview refreshes until official dates are indexed and never pins an 
   assert.equal(option.baseline_revision, 'rev-done');
   assert.equal(option.baseline_gap_action, 'skip');
 });
+
+test('one time can be ordered from the common dates', () => {
+  const h = harness();
+  h.run(`state.downloads.catalog=[
+    {product_key:'full',time_profile:{kind:'scan',cadence_minutes:10,selection_minutes:5}},
+    {product_key:'rain',time_profile:{kind:'scan',cadence_minutes:30,selection_minutes:30}},
+    {product_key:'orbit',time_profile:{kind:'orbit'}},
+    {product_key:'day',time_profile:{kind:'daily'}}];
+    for (const product of state.downloads.catalog) state.downloads.selectedProducts.add(product.product_key);`);
+  const value = (id, text) => { if (text !== undefined) h.element(id).value = text; return h.element(id).value; };
+  const range = key => h.run(`(() => { const p=state.downloads.catalog.find(p=>p.product_key==='${key}'), r=downloadProductInterval(p,downloadSettings(p)); return r.start.slice(5,16)+' '+r.end.slice(5,16); })()`);
+  h.context.setDownloadTimezone('UTC');
+  value('#dl-start', '2024-12-31');
+  value('#dl-start-time', '20:40');
+  h.context.followDownloadStartTime();
+  assert.deepEqual([value('#dl-end'), value('#dl-end-time')], ['2024-12-31', '20:40']);
+  assert.equal(range('full'), '12-31T20:40 12-31T20:50');
+  assert.equal(range('rain'), '12-31T20:30 12-31T21:00');
+  assert.equal(range('orbit'), '12-31T20:40 12-31T20:41');
+  assert.equal(range('day'), '12-31T00:00 01-01T00:00');
+
+  h.context.setDownloadTimezone('BJT');
+  assert.deepEqual([value('#dl-start'), value('#dl-start-time'), value('#dl-end-time')], ['2025-01-01', '04:40', '04:40']);
+  assert.equal(range('full'), '12-31T20:40 12-31T20:50');
+  h.context.setDownloadTimezone('UTC');
+
+  // An end the user chose stays, and the last slot of a day ends at midnight.
+  value('#dl-end-time', '23:55');
+  value('#dl-start-time', '21:00');
+  h.context.followDownloadStartTime();
+  assert.equal(range('full'), '12-31T21:00 01-01T00:00');
+  value('#dl-end-time', '');
+  assert.equal(range('orbit'), '12-31T21:00 01-01T00:00');
+  h.context.setDownloadTimezone('BJT');
+  assert.equal(range('orbit'), '12-31T21:00 01-01T00:00');
+  h.context.setDownloadTimezone('UTC');
+  value('#dl-start-time', ''); value('#dl-end-time', '');
+  assert.equal(range('full'), '12-31T00:00 01-01T00:00');
+});
